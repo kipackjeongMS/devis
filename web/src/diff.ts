@@ -37,41 +37,46 @@ export function renderFile(pr: PR, detail: Detail, file: FileChange, threads: Th
   );
   const body = el(`<div class="file-body"></div>`);
   let loaded = false;
+  async function open() {
+    if (loaded) return;
+    loaded = true;
+    if (!box.classList.contains("open")) box.classList.add("open");
+    body.innerHTML = '<div class="diff-note"><span class="spinner"></span> Loading diff…</div>';
+    try {
+      const diff = await getJSON(
+        `/api/diff?org=${encodeURIComponent(pr.org)}&project=${encodeURIComponent(pr.project)}` +
+          `&repoId=${encodeURIComponent(pr.repoId)}&path=${encodeURIComponent(file.path)}` +
+          `&src=${detail.commits.source || ""}&base=${detail.commits.base || ""}` +
+          `&changeType=${encodeURIComponent(file.changeType)}`
+      );
+      body.innerHTML = "";
+      file._diff = diff; // cache for bridge
+      const staged = stagedForFile(pr, file.path);
+      if (staged.length && !head.querySelector(".file-ai-dot")) {
+        head.querySelector(".file-path")!.after(
+          el(`<span class="file-ai-dot" title="${staged.length} staged AI comment(s)">✦ ${staged.length}</span>`)
+        );
+      }
+      // File-level threads (no line) render above the diff; line threads render inline.
+      const fileLevel = threads.filter((t) => t.line == null);
+      const lineThreads = threads.filter((t) => t.line != null);
+      const stagedFile = staged.filter((f) => f.line == null);
+      const stagedLine = staged.filter((f) => f.line != null);
+      for (const t of fileLevel) body.appendChild(renderThread(pr, t));
+      for (const f of stagedFile) body.appendChild(renderStagedFinding(pr, file, f));
+      body.appendChild(renderDiff(pr, detail, file, diff, lineThreads, stagedLine));
+    } catch (e: any) {
+      body.innerHTML = '<div class="diff-note">Could not load diff: ' + esc(e.message) + "</div>";
+    }
+  }
   head.addEventListener("click", async () => {
     box.classList.toggle("open");
-    if (box.classList.contains("open") && !loaded) {
-      loaded = true;
-      body.innerHTML = '<div class="diff-note"><span class="spinner"></span> Loading diff…</div>';
-      try {
-        const diff = await getJSON(
-          `/api/diff?org=${encodeURIComponent(pr.org)}&project=${encodeURIComponent(pr.project)}` +
-            `&repoId=${encodeURIComponent(pr.repoId)}&path=${encodeURIComponent(file.path)}` +
-            `&src=${detail.commits.source || ""}&base=${detail.commits.base || ""}` +
-            `&changeType=${encodeURIComponent(file.changeType)}`
-        );
-        body.innerHTML = "";
-        file._diff = diff; // cache for bridge
-        const staged = stagedForFile(pr, file.path);
-        if (staged.length && !head.querySelector(".file-ai-dot")) {
-          head.querySelector(".file-path")!.after(
-            el(`<span class="file-ai-dot" title="${staged.length} staged AI comment(s)">✦ ${staged.length}</span>`)
-          );
-        }
-        // File-level threads (no line) render above the diff; line threads render inline.
-        const fileLevel = threads.filter((t) => t.line == null);
-        const lineThreads = threads.filter((t) => t.line != null);
-        const stagedFile = staged.filter((f) => f.line == null);
-        const stagedLine = staged.filter((f) => f.line != null);
-        for (const t of fileLevel) body.appendChild(renderThread(pr, t));
-        for (const f of stagedFile) body.appendChild(renderStagedFinding(pr, file, f));
-        body.appendChild(renderDiff(pr, detail, file, diff, lineThreads, stagedLine));
-      } catch (e: any) {
-        body.innerHTML = '<div class="diff-note">Could not load diff: ' + esc(e.message) + "</div>";
-      }
-    }
+    if (box.classList.contains("open")) await open();
   });
   box.appendChild(head);
   box.appendChild(body);
+  // Auto-expand files that have staged AI findings so their inline comments show immediately.
+  if (stagedForFile(pr, file.path).length > 0) open();
   return box;
 }
 
