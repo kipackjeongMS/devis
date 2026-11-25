@@ -48,8 +48,8 @@ import {
 } from "./needsChat.js";
 import { loadModelCatalog, modelCatalog } from "./modelCatalog.js";
 import { SlashList, commandHint } from "./chatSlash.js";
-import { NOTES_KEPT, composerIntent, noteFromOutcome, type ChatCommand, type ChatNote, type CommandOutcome } from "./taskChatModel.js";
-import { ImageDraft, paintTray, sameImages, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
+import { NOTES_KEPT, composerIntent, noteFromOutcome, pendingShown, type ChatCommand, type ChatNote, type CommandOutcome } from "./taskChatModel.js";
+import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
 import { effortLabel, nextChoice, type PickerState } from "./modelChoice.js";
 import { MODEL_FIELDS, chosenModel, wireModelFields } from "./modelFields.js";
 import { createTodoList, onTodosChanged, type TodoList } from "./todoList.js";
@@ -250,11 +250,26 @@ let lead: LeadChat | null = null;
 let leadSent = "";
 /** The images sent with leadSent. */
 let leadSentImages: ChatImage[] = [];
+/** When leadSent was sent, so an earlier message with the same words doesn't count as it. */
+let leadSentAt = 0;
 /** Images waiting to go with the next message to Devis. */
 let leadDraft: ImageDraft | null = null;
 const uploadImage = uploadWith((path, body) => postJSON(path, body));
 /** Something sent to Devis is on its way or starting its turn. */
 const leadSending = (): boolean => !!leadSent || leadSentImages.length > 0;
+/** Hold what was just sent, to show until Devis's transcript has it. */
+function holdLeadSent(text: string, images: ChatImage[]): void {
+  leadSent = text;
+  leadSentImages = images;
+  leadSentAt = Date.now();
+}
+/**
+ * What was just sent is still missing from the transcript. It counts as in once any user message
+ * since the send has the same words and images, not only the last message: Devis's replies follow
+ * it mid-turn, and checking only the last one showed the prompt a second time under them.
+ */
+const leadSentMissing = (messages: LeadChat["messages"]): boolean =>
+  leadSending() && pendingShown(messages, { text: leadSent, at: leadSentAt, images: leadSentImages });
 let leadNote = "";
 /** What slash commands answered in Devis's chat, kept in the thread after the message they followed. */
 let leadCommandNotes: Array<{ note: ChatNote; after: string }> = [];
@@ -982,6 +997,7 @@ async function loadLead(): Promise<void> {
   if (!visible) return;
   // Only the latest load schedules the next one, so two can't run as parallel loops.
   const token = ++leadToken;
+  const askedAt = Date.now();
   try {
     const next = await getJSON("/api/jarvis/lead");
     if (token !== leadToken) return;
@@ -995,7 +1011,9 @@ async function loadLead(): Promise<void> {
     return;
   }
   leadNote = "";
-  if (!lead!.pending) {
+  // Once the transcript has what was sent, the chat shows it from there. A read with no turn
+  // running clears it too, unless the read was asked for before the send: then it can't know.
+  if ((!lead!.pending && askedAt >= leadSentAt) || !leadSentMissing(lead!.messages)) {
     leadSent = "";
     leadSentImages = [];
   }
@@ -1035,11 +1053,10 @@ function renderLead(): void {
   if (sig === leadSig) return renderLeadPicker();
   leadSig = sig;
   const messages = chat?.messages || [];
-  const last = messages[messages.length - 1];
   // A turn is running (or the one just sent is starting): what's sent now is queued, or steered in.
   const working = !!chat?.pending || leadSending();
   // What was just sent shows until the transcript has it: the same words and images.
-  const shownSent = leadSending() && !(last?.role === "user" && last.content === leadSent && sameImages(last.images, leadSentImages));
+  const shownSent = leadSentMissing(messages);
   const welcome = emptyHtml(
     "Ask Devis",
     `I watch your Workspace and keep its history: tasks, the workers on them, the pull requests waiting for you, and your to-dos and quick note when you ask.${needsPanelOn() ? "" : " What needs you shows up here too."}`,
@@ -1186,10 +1203,7 @@ async function runLeadSlash(text: string): Promise<void> {
   try {
     const res: { outcome: CommandOutcome } = await postJSON("/api/jarvis/lead/command", { text });
     // A prompt command started a turn: show it as sent, like a message, until the chat has it.
-    if (res.outcome.kind === "sent") {
-      leadSent = res.outcome.display;
-      leadSentImages = [];
-    }
+    if (res.outcome.kind === "sent") holdLeadSent(res.outcome.display, []);
     const note = noteFromOutcome(res.outcome, text, `ln${++leadNoteSeq}`, new Date().toISOString());
     if (note) addNote(note);
     leadNote = "";
@@ -1240,20 +1254,14 @@ async function sendToLead(text: string, how: "send" | "now" = "send"): Promise<v
   const working = !!lead?.pending || leadSending();
   const mode = working ? (how === "now" ? "now" : "queue") : undefined;
   leadPosting = true;
-  if (!working) {
-    leadSent = message;
-    leadSentImages = images;
-  }
+  if (!working) holdLeadSent(message, images);
   leadPane.input.value = "";
   autoSize(leadPane.input);
   renderLead();
   try {
     const res: { result?: string } = await postJSON("/api/jarvis/lead", { text: message, ...(mode ? { mode } : {}), ...(images.length ? { images } : {}) });
     // The turn ended on the way: it started as a new one.
-    if (res.result === "sent") {
-      leadSent = message;
-      leadSentImages = images;
-    }
+    if (res.result === "sent") holdLeadSent(message, images);
     leadDraft?.release(taken);
     leadNote = "";
     if (about && leadAbout === about) {

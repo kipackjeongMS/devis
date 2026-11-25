@@ -138,7 +138,10 @@ export function chatItems(messages: ChatMessage[], notes: ChatNote[]): ChatItem[
  * A message the user just sent shows until the transcript has it: the same words and the same
  * images. The transcript stores a command as what it displayed ("/skill args").
  */
-export function pendingShown(messages: ChatMessage[], pending: { text: string; at: number; images?: ChatImage[] } | null): boolean {
+export function pendingShown(
+  messages: ReadonlyArray<Pick<ChatMessage, "role" | "content" | "images"> & { timestamp?: string }>,
+  pending: { text: string; at: number; images?: ChatImage[] } | null
+): boolean {
   if (!pending) return false;
   const want = pending.text.trim();
   return !messages.some(
@@ -146,7 +149,7 @@ export function pendingShown(messages: ChatMessage[], pending: { text: string; a
       m.role === "user" &&
       m.content.trim() === want &&
       sameImages(m.images, pending.images) &&
-      (Date.parse(m.timestamp) || pending.at) >= pending.at - 5000
+      (Date.parse(m.timestamp || "") || pending.at) >= pending.at - 5000
   );
 }
 
