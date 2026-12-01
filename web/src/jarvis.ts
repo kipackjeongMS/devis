@@ -3619,6 +3619,10 @@ function confirmNewLead(): void {
     confirmLabel: "Start over",
     onConfirm: async () => {
       await postJSON("/api/jarvis/lead/new", {});
+      // Clear what the page holds now, so the old chat never shows while the new read is out.
+      lead = null;
+      leadSent = "";
+      leadSentImages = [];
       leadCommandNotes = [];
       leadSlash.reset();
       leadSig = "";

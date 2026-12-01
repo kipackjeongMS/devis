@@ -515,11 +515,13 @@ class LeadReleased extends JarvisError {
 
 async function acquireOnce(create: boolean): Promise<CopilotSession | null> {
     if (lead.session) return lead.session;
+    // Taken before the id is read: a reset that lands while it is read makes that id stale, and bumps this.
+    const generation = lead.generation;
     const saved = asJarvisId(await getMeta(LEAD_KEY));
     // Another read may have started the resume while the id was read; never resume twice.
     if (lead.session) return lead.session;
+    if (generation !== lead.generation) throw new LeadReleased();
     if (!saved && !create) return null;
-    const generation = lead.generation;
     const pending: Promise<CopilotSession> = (async () => {
         const model = await savedModel();
         const effort = await savedEffort();
@@ -987,8 +989,10 @@ async function release(): Promise<void> {
     lead.cache = null;
     for (const off of lead.off) off();
     lead.off = [];
-    const session = await pending?.catch(() => null);
-    await session?.disconnect().catch(() => undefined);
+    // A resume or disconnect that hangs must not hold up starting over; a resume that lands late lets go itself.
+    const wait = (ms: number) => new Promise<null>((resolve) => setTimeout(() => resolve(null), ms));
+    const session = await Promise.race([pending?.catch(() => null) ?? null, wait(5_000)]);
+    await Promise.race([session?.disconnect().catch(() => undefined), wait(5_000)]);
 }
 
 /** Start the Lead over in a new session. Its history of events stays. */
