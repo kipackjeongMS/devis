@@ -3624,6 +3624,10 @@ function confirmNewLead(): void {
       leadSent = "";
       leadSentImages = [];
       leadCommandNotes = [];
+      // Receipts of asks already gone are chat history too; asks still open stay.
+      const kept = Object.fromEntries(Object.entries(noticeLedger).filter(([, t]) => t.goneAt === undefined));
+      noticeLedger = kept;
+      writePref(NOTICE_LEDGER_KEY, JSON.stringify(kept));
       leadSlash.reset();
       leadSig = "";
       await loadLead();
