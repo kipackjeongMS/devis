@@ -14,7 +14,7 @@ import { effortProblem, carriedEffort, getModelCatalog, sessionModelState, switc
 import { MessageQueue, sendMode, steer, type QueuedMessage } from "./chat-queue.mjs";
 import { imageAttachments, requestImages, type ChatImage } from "./chat-images.mjs";
 import { promptFor } from "./chat-transcript.mjs";
-import { applyCommandResult, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
+import { applyCommandResult, askAside, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
 import { chatMessagesFromEvents, type ChatMessage } from "./reviewer-session.mjs";
 import {
     JarvisError,
@@ -927,6 +927,7 @@ export async function runLeadCommand(text: unknown): Promise<CommandOutcome> {
         busy: () => lead.busy,
     });
     if (command.name === "model") return switchLeadModelCommand(input);
+    if (command.name === "btw") return note(await askAside(await commandSession(), input), true);
     let result: CommandResult;
     try {
         const session = await commandSession();

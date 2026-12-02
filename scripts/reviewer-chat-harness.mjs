@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const { chatMessagesFromEvents, ensureInteractiveMode, REVIEW_TASK_LABEL } = await import("../reviewer-session.mjs");
-const { chatItems, chatFingerprint } = await import("../web/reviewerChatModel.js");
+const { askReviewerAside, chatMessagesFromEvents, ensureInteractiveMode, REVIEW_TASK_LABEL } = await import("../reviewer-session.mjs");
+const { askAside } = await import("../chat-commands.mjs");
+const { ASIDES_KEPT, asideQuestion, chatItems, chatFingerprint } = await import("../web/reviewerChatModel.js");
 
 // ---- server: session events -> chat messages ----
 const events = [
@@ -103,6 +104,51 @@ assert.equal(chatItems(echoed, "Follow-up?").filter((item) => item.text === "Fol
 
 assert.notEqual(chatFingerprint(settled), chatFingerprint(streaming));
 assert.equal(chatFingerprint(settled), chatFingerprint({ ...settled }));
+
+// ---- web: /btw side questions ----
+assert.equal(asideQuestion("/btw why line 4?"), "why line 4?");
+assert.equal(asideQuestion("  /BTW  multi\nline "), "multi\nline");
+assert.equal(asideQuestion("/btw"), "", "no question yet");
+assert.equal(asideQuestion("/btwx hi"), null);
+assert.equal(asideQuestion("by the way /btw hi"), null, "only a leading /btw is a side question");
+// Each sits after the messages there when it was asked; the reply in flight stays last.
+const asides = [
+    { id: 1, question: "early?", after: 2, answer: "Yes.", error: "" },
+    { id: 2, question: "now?", after: 4, answer: "", error: "" },
+];
+assert.deepEqual(
+    chatItems({ ...settled, pending: true, partial: "" }, "", asides).map((item) => item.kind),
+    ["task", "assistant", "aside", "user", "assistant", "aside", "thinking"],
+);
+assert.deepEqual(chatItems(settled, "", asides)[2], { kind: "aside", question: "early?", answer: "Yes.", error: "" });
+assert.equal(chatItems(settled, "", [{ id: 3, question: "q", after: 99, answer: "", error: "" }]).at(-1).kind, "aside", "never past the end");
+const answered = asides.map((a) => (a.id === 2 ? { ...a, answer: "Fine." } : a));
+assert.notEqual(chatFingerprint(settled, "", asides), chatFingerprint(settled, "", answered), "an answer repaints");
+assert.notEqual(chatFingerprint(settled), chatFingerprint(settled, "", asides));
+assert.ok(ASIDES_KEPT > 0);
+
+// ---- server: /btw asks the session from its history, and refuses an empty one ----
+function fakeAsideSession(events) {
+    const asked = [];
+    return {
+        asked,
+        getEvents: async () => events,
+        rpc: { ui: { ephemeralQuery: async ({ question }) => (asked.push(question), { answer: `Aside: ${question}` }) } },
+    };
+}
+const withHistory = fakeAsideSession(events);
+assert.equal(await askAside(withHistory, "  Why line 4?  "), "Aside: Why line 4?");
+assert.deepEqual(withHistory.asked, ["Why line 4?"]);
+const empty = fakeAsideSession([{ id: "e1", type: "session.start", data: {} }]);
+await assert.rejects(askAside(empty, "Anything?"), /nothing in this chat to ask about yet/);
+assert.deepEqual(empty.asked, [], "the runtime isn't asked");
+await assert.rejects(askAside(withHistory, "  "), /needs a question/);
+const failing = { ...fakeAsideSession(events), rpc: { ui: { ephemeralQuery: async () => Promise.reject(new Error("400 nope")) } } };
+await assert.rejects(askAside(failing, "Why?"), (e) => e.status === 502 && /Could not answer: 400 nope/.test(e.message));
+await assert.rejects(askReviewerAside("not-a-session", {}, "Why?"), /invalid reviewer session id/);
+const chatUi = await readFile(new URL("../web/src/reviewerChat.ts", import.meta.url), "utf8");
+assert.match(chatUi, /\/api\/reviewer-chat\/btw/);
+assert.match(chatUi, /if \(question !== null\) return ask\(question\);\s*if \(pending\) return;/, "a side question goes out even while the reviewer replies");
 
 // ---- wiring: the done panel offers chat + terminal only with a reviewer session ----
 const panel = await readFile(new URL("../web/src/reviewPanel.ts", import.meta.url), "utf8");

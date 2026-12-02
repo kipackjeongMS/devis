@@ -1581,6 +1581,9 @@ body.layout-stacked .pane-back { display: inline-grid; }
 .rev-chat-msg.assistant > :last-child { margin-bottom: 0; }
 .rev-chat-msg.streaming { border-style: dashed; }
 .rev-chat-msg.thinking { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); }
+/* A /btw side question: command output (.chat-out), not a message in the conversation. */
+.rev-chat-log .rev-chat-aside { align-self: stretch; margin: 0; }
+.rev-chat-aside-wait { display: inline-flex; align-items: center; gap: 8px; color: var(--text-3); }
 .rev-chat-status { padding: 0 16px 8px; color: var(--text-3); font-size: var(--fs-caption); }
 .rev-chat-status:empty { display: none; }
 .rev-chat-status.err { color: var(--critical); }

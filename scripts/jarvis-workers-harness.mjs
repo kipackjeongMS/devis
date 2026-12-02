@@ -78,7 +78,18 @@ class FakeSession {
         this.inTurn = false;
         this.invoked = [];
         this.lists = 0;
+        /** What getEvents returns; /btw questions, and an error to fail the next one with. */
+        this.history = [];
+        this.asides = [];
+        this.asideFails = null;
         this.rpc = {
+            ui: {
+                ephemeralQuery: async ({ question }) => {
+                    this.asides.push(question);
+                    if (this.asideFails) throw this.asideFails;
+                    return { answer: `Aside: ${question}` };
+                },
+            },
             commands: {
                 list: async (options) => {
                     this.lists++;
@@ -137,7 +148,7 @@ class FakeSession {
         this.disconnected++;
     }
     async getEvents() {
-        return [];
+        return this.history;
     }
     ask(request) {
         return this.config.onPermissionRequest(request, { sessionId: this.sessionId });
@@ -625,7 +636,7 @@ try {
     assert.deepEqual(live.listOptions, { includeBuiltins: true, includeSkills: true, includeClientCommands: false });
     assert.deepEqual(
         commands.map((c) => c.name),
-        ["blame", "compact", "mcp", "model", "research", "session", "usage", "no-ai-slop"],
+        ["blame", "btw", "compact", "mcp", "model", "research", "session", "usage", "no-ai-slop"],
         "built-ins first, then skills; folder, mode, schedule and extension commands are left out",
     );
     const modelCommand = commands.find((c) => c.name === "model");
@@ -659,6 +670,21 @@ try {
     const sentBefore = live.sent.length;
     assert.match((await workers.runWorkerCommand(plain.sessionId, "/blame")).text, /needs plan mode/);
     assert.equal(live.sent.length, sentBefore, "a prompt for another mode isn't sent");
+
+    // /btw answers from the conversation as a note; it starts no turn and isn't saved.
+    await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/btw what's left?"), /nothing in this chat to ask about yet/);
+    assert.equal(live.asides.length, 0, "with no messages yet, the runtime isn't asked");
+    live.history = [
+        { id: "h1", type: "user.message", data: { content: "Fix the bug" } },
+        { id: "h2", type: "assistant.message", data: { messageId: "a1", content: "Fixed." } },
+    ];
+    assert.deepEqual(await workers.runWorkerCommand(plain.sessionId, "/btw what's left?"), { kind: "note", text: "Aside: what's left?", markdown: true, url: null });
+    assert.deepEqual(live.asides, ["what's left?"]);
+    assert.equal(live.sent.length, sentBefore, "a side question isn't sent");
+    live.asideFails = new Error("model busy");
+    await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/btw again?"), /Could not answer: model busy/);
+    live.asideFails = null;
+    live.history = [];
 
     // A skill starts a turn shown as the command, not its expanded instructions.
     assert.deepEqual(await workers.runWorkerCommand(plain.sessionId, "/no-ai-slop tighten the intro"), {
@@ -734,6 +760,12 @@ try {
     await workers.messageWorker(plain.sessionId, "Hold on");
     await until(() => workers.isWorkerBusy(plain.sessionId), "busy");
     assert.equal((await workers.runWorkerCommand(plain.sessionId, "/usage")).kind, "note", "/usage runs mid-turn");
+    relive.history = [{ id: "h1", type: "user.message", data: { content: "Hold on" } }];
+    const sentMidTurn = relive.sent.length;
+    assert.equal((await workers.runWorkerCommand(plain.sessionId, "/btw are you stuck?")).text, "Aside: are you stuck?", "/btw runs mid-turn");
+    assert.equal(relive.sent.length, sentMidTurn, "and isn't sent into the turn");
+    assert.ok(workers.isWorkerBusy(plain.sessionId), "the turn keeps going");
+    relive.history = [];
     await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/no-ai-slop x"), /is working/);
     assert.match((await workers.runWorkerCommand(plain.sessionId, "/model gpt-5-mini")).text, /switches to gpt-5-mini when this turn ends/);
     assert.equal((await workers.setWorkerModel(plain.sessionId, "gpt-5-mini", "medium")).deferred, true);

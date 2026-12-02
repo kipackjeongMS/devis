@@ -3,6 +3,8 @@
 // differs (how the model switches, how a prompt command starts a turn).
 
 import type { CopilotSession } from "@github/copilot-sdk";
+import { explainCopilotError } from "./copilot-runtime.mjs";
+import { chatMessagesFromEvents, type EventLike } from "./chat-transcript.mjs";
 import { JarvisError } from "./jarvis-store.mjs";
 
 export interface ChatCommand {
@@ -80,13 +82,56 @@ function toCommand(info: CommandInfo, noun: string): ChatCommand {
     return command;
 }
 
+/** /btw, the app's own command: the runtime answers side questions but doesn't list a command for them. */
+export const BTW_COMMAND: ChatCommand = {
+    name: "btw",
+    aliases: [],
+    description: "Ask a side question about this chat. The agent doesn't see it, and it isn't saved",
+    kind: "builtin",
+    hint: "question",
+    required: true,
+    choices: [],
+    duringTurn: true,
+};
+
 /** The session's commands the chat offers: built-ins first, then skills. */
 export async function readSessionCommands(session: CopilotSession, chat: string): Promise<ChatCommand[]> {
     const { commands } = await session.rpc.commands.list({ includeBuiltins: true, includeSkills: true, includeClientCommands: false });
     return commands
-        .filter((c) => c.kind !== "client" && !unsupportedReason(c.name.toLowerCase(), chat))
+        .filter((c) => c.kind !== "client" && c.name.toLowerCase() !== BTW_COMMAND.name && !unsupportedReason(c.name.toLowerCase(), chat))
         .map((c) => toCommand(c, chat === "worker chat" ? "worker" : "chat"))
+        .concat({ ...BTW_COMMAND })
         .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "builtin" ? -1 : 1));
+}
+
+const ASIDE_TIMEOUT_MS = 2 * 60_000;
+
+/**
+ * /btw: answer a side question from the session's conversation. The runtime answers it in one
+ * model call with no tools, beside any turn in flight, and neither the question nor the answer
+ * joins the session's history, so the agent never sees them.
+ */
+export async function askAside(session: CopilotSession, question: string): Promise<string> {
+    const asked = question.trim();
+    if (!asked) throw new JarvisError("/btw needs a question.");
+    // Before the first message there is nothing to answer from, and the runtime refuses the call.
+    const events = (await session.getEvents()) as unknown as EventLike[];
+    if (!chatMessagesFromEvents(events).length) throw new JarvisError("There's nothing in this chat to ask about yet.", 409);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const { answer } = await Promise.race([
+            session.rpc.ui.ephemeralQuery({ question: asked }),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error("no answer after 2 minutes")), ASIDE_TIMEOUT_MS);
+            }),
+        ]);
+        if (!answer?.trim()) throw new Error("the answer was empty");
+        return answer;
+    } catch (error) {
+        throw new JarvisError(`Could not answer: ${explainCopilotError((error as Error).message || String(error))}`, 502);
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 export function note(text: string, markdown = false, url: string | null = null): CommandOutcome {

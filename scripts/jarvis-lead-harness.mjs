@@ -33,6 +33,7 @@ const LEAD_COMMANDS = [
     { name: "model", description: "Select model", kind: "builtin", input: { hint: "model" }, allowDuringAgentExecution: true },
     { name: "no-ai-slop", description: "Edit writing", kind: "skill", input: { hint: "instructions for the skill" }, allowDuringAgentExecution: false },
     { name: "ext-thing", description: "From an extension", kind: "client", allowDuringAgentExecution: true },
+    { name: "btw", description: "The runtime's own", kind: "builtin", allowDuringAgentExecution: false },
 ];
 const LEAD_COMMAND_RESULTS = {
     usage: { kind: "text", text: "\u001b[1mSession Usage\u001b[0m" },
@@ -58,7 +59,17 @@ class FakeLead {
         this.inTurn = false;
         this.lists = 0;
         this.invoked = [];
+        /** /btw questions, and an error to fail the next one with. */
+        this.asides = [];
+        this.asideFails = null;
         this.rpc = {
+            ui: {
+                ephemeralQuery: async ({ question }) => {
+                    this.asides.push(question);
+                    if (this.asideFails) throw this.asideFails;
+                    return { answer: `Aside: ${question}` };
+                },
+            },
             commands: {
                 list: async () => {
                     this.lists++;
@@ -670,10 +681,17 @@ try {
     assert.equal(created.length + resumed.length, sessionsBefore, "a refused command never starts a session");
     const leadCommands = await lead.listLeadCommands();
     const cmdLead = created.at(-1);
-    assert.deepEqual(leadCommands.map((c) => c.name), ["model", "usage", "no-ai-slop"], "built-ins, then skills; folder, mode, schedule and extension commands are left out");
+    assert.deepEqual(leadCommands.map((c) => c.name), ["btw", "model", "usage", "no-ai-slop"], "built-ins, then skills; folder, mode, schedule and extension commands are left out");
     assert.match(leadCommands.find((c) => c.name === "model").description, /this chat's model/);
+    const btw = leadCommands.find((c) => c.name === "btw");
+    assert.deepEqual([btw.duringTurn, btw.required, btw.hint], [true, true, "question"], "/btw is the app's, even when the runtime lists one");
+    assert.match(btw.description, /side question/);
     await lead.listLeadCommands();
     assert.equal(cmdLead.lists, 1, "the list is read once per session");
+    // /btw before the first message has nothing to answer from, and never reaches the runtime.
+    await assert.rejects(lead.runLeadCommand("/btw what now?"), /nothing in this chat to ask about yet/);
+    await assert.rejects(lead.runLeadCommand("/btw"), /\/btw needs question/);
+    assert.equal(cmdLead.asides.length, 0);
     assert.deepEqual(await lead.runLeadCommand("/usage"), { kind: "note", text: "Session Usage", markdown: false, url: null });
     await assert.rejects(lead.runLeadCommand("/nope"), /Unknown command \/nope\. Type \/ to see what Devis can run/);
     // A skill starts a turn, shown in the chat as the command rather than its instructions.
@@ -681,6 +699,17 @@ try {
     await until(async () => !(await lead.getLeadChat()).pending && cmdLead.prompts.at(-1) === "SKILL BODY tighten it", "skill turn");
     assert.deepEqual(cmdLead.invoked.at(-1), ["no-ai-slop", "tighten it"]);
     assert.equal((await lead.getLeadChat()).messages.filter((m) => m.role === "user").at(-1).content, "/no-ai-slop tighten it");
+    // /btw answers from the conversation as a note: no turn, and nothing joins the history.
+    const eventsBefore = cmdLead.events.length;
+    const promptsBefore = cmdLead.prompts.length;
+    assert.deepEqual(await lead.runLeadCommand("/btw what did I ask?"), { kind: "note", text: "Aside: what did I ask?", markdown: true, url: null });
+    assert.deepEqual(cmdLead.asides, ["what did I ask?"]);
+    assert.equal(cmdLead.invoked.filter(([n]) => n === "btw").length, 0, "the runtime's /btw never runs");
+    assert.deepEqual([cmdLead.events.length, cmdLead.prompts.length], [eventsBefore, promptsBefore], "a side question isn't sent or saved");
+    assert.equal((await lead.getLeadChat()).pending, false);
+    cmdLead.asideFails = new Error("model busy");
+    await assert.rejects(lead.runLeadCommand("/btw again?"), /Could not answer: model busy/);
+    cmdLead.asideFails = null;
     // /model is the app's: Current is what the session runs, then a switch.
     cmdLead.model = "claude-y";
     const leadPicker = await lead.runLeadCommand("/model");
@@ -694,6 +723,8 @@ try {
     await lead.sendLead("wait");
     await until(() => held, "busy turn");
     assert.equal((await lead.runLeadCommand("/usage")).kind, "note", "/usage runs mid-turn");
+    assert.equal((await lead.runLeadCommand("/btw are you stuck?")).text, "Aside: are you stuck?", "/btw runs mid-turn");
+    assert.equal(cmdLead.steered.length, 0, "and isn't steered into the turn");
     await assert.rejects(lead.runLeadCommand("/no-ai-slop x"), /Devis is working/);
     held("ok");
     await until(async () => !(await lead.getLeadChat()).pending, "busy turn done");

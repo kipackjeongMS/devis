@@ -16,6 +16,7 @@ import { scanInbox, recordWatchFromAdoWrite } from "./inbox.mjs";
 import { rephraseComment, buildRephrasePrompt, cleanRephrase, REPHRASE_INSTRUCTIONS_MAX } from "./rephrase.mjs";
 import { voiceGuide } from "./user-skills.mjs";
 import {
+    askReviewerAside,
     asReviewerSessionId,
     getReviewerChat,
     reviewerSessionExists,
@@ -72,7 +73,7 @@ import { getModelCatalog } from "./models.mjs";
 import { handleJarvisApi } from "./jarvis-api.mjs";
 import { pipelineRunOptions } from "./jarvis-validation.mjs";
 import { notePrActivity, rememberPrs } from "./jarvis-today.mjs";
-import { recordEvent } from "./jarvis-store.mjs";
+import { JarvisError, recordEvent } from "./jarvis-store.mjs";
 import {
     getPrDescriptionImage,
     PrDescriptionImageError,
@@ -591,6 +592,21 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             if (!sessionId) return sendJson(res, 404, { error: "The Copilot session that reviewed this PR is no longer available." });
             sendReviewerChat(sessionId, identity, text);
             return sendJson(res, 200, { ok: true });
+        }
+        // A /btw side question: answered beside any reply in flight, and not saved to the session.
+        if (p === "/api/reviewer-chat/btw" && req.method === "POST") {
+            const b = await readBody(req);
+            const question = typeof b.question === "string" ? b.question.trim() : "";
+            if (!question) return sendJson(res, 400, { error: "/btw needs a question." });
+            if (question.length > 20_000) return sendJson(res, 400, { error: "The question is too long." });
+            const identity = asReviewIdentity(b);
+            const sessionId = await reviewerSessionFor(identity);
+            if (!sessionId) return sendJson(res, 404, { error: "The Copilot session that reviewed this PR is no longer available." });
+            try {
+                return sendJson(res, 200, { answer: await askReviewerAside(sessionId, identity, question) });
+            } catch (e) {
+                return sendJson(res, e instanceof JarvisError ? e.status : 502, { error: (e as Error).message });
+            }
         }
         if (p === "/api/reviewer-terminal" && req.method === "POST") {
             const b = await readBody(req);

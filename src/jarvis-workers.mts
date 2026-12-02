@@ -23,6 +23,7 @@ import { sharedMcpServers } from "./shared-playwright.mjs";
 import { effortProblem, carriedEffort, getModelCatalog, sessionModelState, switchSessionModel, type ModelChoice, type ModelState } from "./models.mjs";
 import {
     applyCommandResult,
+    askAside,
     note,
     parseSlash,
     pickCommand,
@@ -2342,6 +2343,13 @@ export async function runWorkerCommand(sessionId: unknown, text: unknown): Promi
         busy: () => isWorkerBusy(worker.sessionId),
     });
     if (command.name === "model") return switchWorkerModel(worker, input);
+    if (command.name === "btw") {
+        try {
+            return note(await askAside(await attach(worker.sessionId), input), true);
+        } catch (error) {
+            throw failure(worker, "answer /btw", error);
+        }
+    }
     let result: CommandResult;
     try {
         const session = await attach(worker.sessionId);
