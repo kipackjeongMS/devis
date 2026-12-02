@@ -3,8 +3,10 @@
 // own branch, the branch's changes and sensitive files are found, the checks
 // tell a new harness failure from one master already has, the ship gate
 // refuses a dirty or off-master source, a ship fast-forwards master, tags it
-// and starts the updater (faked here), a failed start puts master back, the
-// updater's result settles the ship, and the banner and Undo read the record.
+// and starts the updater (faked here), a failed start puts master back, Ship now
+// stops a ship's wait for the workers, the updater's result settles the ship (one
+// that only met a busy Devis isn't the change's fault), and the banner and Undo
+// read the record.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
@@ -236,19 +238,46 @@ assert.deepEqual(ship1.checks, { passed: 1, total: 2, preexisting: ["old-harness
 assert.equal(ship1.updaterPid, 4242);
 assert.equal(launched.length, 1);
 const line = launched[0];
-for (const part of [`-Ship 1`, `-Commit ${ship1.commit}`, `-Before ${masterBefore}`, `-Mode idle`, `-Source "${source}"`, "-NpmInstall"]) {
+for (const part of [`-Ship 1`, `-Commit ${ship1.commit}`, `-Before ${masterBefore}`, `-Mode idle`, `-WaitMinutes ${devis.SHIP_WAIT_MINUTES}`, `-Source "${source}"`, "-NpmInstall"]) {
     assert.ok(line.includes(part), `the updater gets ${part}`);
 }
+assert.equal(devis.SHIP_WAIT_MINUTES, 720, "a ship waits for the workers as long as a turn may run");
 const updater = readFileSync(join(devis.devisDir(), "updater-1.ps1"), "utf8");
 assert.ok(updater.startsWith("\uFEFF# updater v1\r\nparam()"), "the updater from the commit before the ship, with a BOM and CRLF");
 assert.equal(devis.getShip(1).state, "deploying");
 assert.equal(devis.shipBusy(), true);
 await assert.rejects(devis.shipGate({ sensitive: [], ack: false }), /Ship 1 is still deploying/);
-assert.deepEqual(devis.devisBanner(), { n: 1, state: "deploying", mode: "idle", title: "Fix the banner", note: null, at: ship1.shippedAt });
+assert.deepEqual(devis.devisBanner(), {
+    n: 1,
+    state: "deploying",
+    mode: "idle",
+    title: "Fix the banner",
+    note: null,
+    at: ship1.shippedAt,
+    waitingOn: [],
+    nowAt: null,
+    busy: false,
+});
 await assert.rejects(
     devis.withShipLock(() => devis.withShipLock(async () => 0)),
     /Another ship is under way/,
 );
+
+// ---- waiting for the workers, and Ship now -------------------------------------------
+const inFlight = { work: async () => [{ kind: "worker", label: "nova" }, { kind: "worker", label: "dune (waiting for you)" }] };
+assert.deepEqual(await devis.readShipWait(inFlight), ["nova", "dune (waiting for you)"]);
+assert.deepEqual(devis.devisBanner().waitingOn, ["nova", "dune (waiting for you)"], "the banner says what the ship waits for");
+const nowSignal = join(devis.devisDir(), "ship-1.now");
+assert.ok(!existsSync(nowSignal));
+const goingNow = await devis.shipNow(1);
+assert.ok(goingNow.nowAt);
+assert.ok(existsSync(nowSignal), "the deploy's signal to stop waiting");
+assert.equal(devis.getShip(1).nowAt, goingNow.nowAt);
+assert.deepEqual(devis.devisBanner().waitingOn, [], "nothing to wait for once you said now");
+assert.equal(devis.devisBanner().nowAt, goingNow.nowAt);
+assert.deepEqual(await devis.readShipWait(inFlight), [], "and it stops reading the work in flight");
+assert.equal((await devis.shipNow(1)).nowAt, goingNow.nowAt, "a second click changes nothing");
+await assert.rejects(devis.shipNow(99), /There's no ship 99/);
 
 // ---- settling ------------------------------------------------------------------------
 const told = [];
@@ -268,6 +297,9 @@ assert.equal(told.length, 1);
 assert.match(told[0].message, /Ship 1 didn't go live\. The new build didn't answer in 90 seconds\./);
 assert.match(told[0].message, /Master is back at/);
 assert.match(told[0].message, /call devis_ready_to_ship again/);
+assert.match(told[0].message, /Find the cause/, "a failure that isn't only a busy Devis is the worker's to fix");
+assert.equal(settled[0].busy, false);
+await assert.rejects(devis.shipNow(1), /isn't waiting any more/);
 assert.equal(devis.shipBusy(), false);
 let banner = devis.devisBanner();
 assert.equal(banner.state, "rolled-back");
@@ -285,6 +317,7 @@ const ship2 = await devis.withShipLock(() => devis.completeShip({ ...shipInput, 
 assert.equal(ship2.n, 2);
 assert.equal(ship2.state, "deploying");
 assert.ok(launched[1].includes("-Mode now"));
+assert.ok(!launched[1].includes("-WaitMinutes"), "a ship now doesn't wait");
 running = ship2.commit;
 assert.deepEqual(await devis.settleShips(hooks), [], "the new build is up, but give the updater time to say so");
 settled = await devis.settleShips(hooks, Date.now() - 6 * 60_000);
@@ -337,6 +370,35 @@ assert.equal(git(source, "rev-parse", "master"), masterNow, "master is reset");
 assert.equal(devis.getShip(4).state, "failed");
 assert.ok(!launched.some((l) => l.includes("-Ship 4")));
 launchError = null;
+
+// ---- a ship that only met a busy Devis -----------------------------------------------
+const ship5 = await devis.withShipLock(() =>
+    devis.completeShip({ ...shipInput, worktree: wt4.path, branch: wt4.branch, taskId: "task-4", title: "Small tweak" }),
+);
+assert.equal(ship5.n, 5);
+alive.add(4242);
+const shipsPath = join(devis.devisDir(), "ships.json");
+const shipsData = JSON.parse(readFileSync(shipsPath, "utf8"));
+shipsData.ships.find((x) => x.n === 5).shippedAt = new Date(Date.now() - 4 * 3_600_000).toISOString();
+writeFileSync(shipsPath, JSON.stringify(shipsData));
+assert.deepEqual(await devis.settleShips(hooks), [], "four hours in, a ship waiting for the workers is still waiting");
+writeFileSync(
+    join(devis.devisDir(), "ship-5.result.json"),
+    JSON.stringify({ state: "failed", logTail: "Waiting for work in flight: dune", note: "Devis was still busy after 12 hours, so nothing was replaced.", retry: true }),
+);
+git(source, "reset", "-q", "--keep", ship5.before);
+told.length = 0;
+settled = await devis.settleShips(hooks);
+assert.equal(settled[0].n, 5);
+assert.equal(settled[0].state, "failed");
+assert.equal(settled[0].busy, true);
+assert.equal(told.length, 1);
+assert.match(told[0].message, /Ship 5 didn't go live: Devis was still busy after 12 hours/);
+assert.match(told[0].message, /Nothing in your change needs fixing/);
+assert.match(told[0].message, /call devis_ready_to_ship again/i);
+assert.doesNotMatch(told[0].message, /Find the cause/, "a busy Devis isn't a fault in the change");
+assert.equal(devis.devisBanner().busy, true);
+alive.delete(4242);
 
 // ---- turning it off ------------------------------------------------------------------
 s = await devis.saveDevisSettings({ enabled: false });

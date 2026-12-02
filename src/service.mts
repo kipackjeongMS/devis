@@ -314,6 +314,7 @@ async function main(): Promise<void> {
     stopShipWatch = watchShips({
         notGoneLive: (ship, message) =>
             void messageWorker(ship.sessionId, message, undefined, "queue").catch((error: Error) => console.warn(`[devis] ship ${ship.n}: ${error.message}`)),
+        work: () => lifecycle.work(),
     });
     // Releases from GitHub: settle an install that just ran, then look for a newer one now and then.
     startUpdates();

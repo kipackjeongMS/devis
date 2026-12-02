@@ -120,7 +120,7 @@ import {
     setPrCommentsAuto,
 } from "./jarvis-pr-comments.mjs";
 import { acceptPrBuilds, auditPrBuildsNow, dismissPrBuilds, prBuildsView } from "./jarvis-pr-builds.mjs";
-import { devisBanner, devisOverview, dismissShip, markUndo, saveDevisSettings, undoTask } from "./devis-self.mjs";
+import { devisBanner, devisOverview, dismissShip, markUndo, saveDevisSettings, shipNow, undoTask } from "./devis-self.mjs";
 import { checkForUpdates, dismissUpdate, installUpdate, releaseTask, saveUpdateSettings, updateBanner, updatesStatus } from "./updates.mjs";
 
 function since(value: string | null): string {
@@ -601,6 +601,12 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/devis/dismiss" && post) {
             const b = await readBody(req);
             dismissShip(Number(b?.n));
+            return sendJson(res, 200, await devisOverview());
+        }
+        // A ship waiting for the workers goes now instead (the Today banner's Ship now).
+        if (p === "/api/jarvis/devis/now" && post) {
+            const b = await readBody(req);
+            await shipNow(Number(b?.n));
             return sendJson(res, 200, await devisOverview());
         }
 

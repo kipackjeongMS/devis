@@ -18,7 +18,10 @@
   2. Copy the install folder to Devis.prev: the build to roll back to.
   3. A ship: npm install in the source folder, when the ship changed package.json or
      package-lock.json. Then run scripts\deploy-desktop.ps1 from the source folder in a
-     child PowerShell: -Force for "ship now", else it waits for the work in flight first.
+     child PowerShell: -Force for "ship now", else it waits up to -WaitMinutes for the
+     work in flight. While it waits, <name>.now in StateDir (the service writes it when
+     the user clicks Ship now) ends the wait; the deploy learns that file's path from
+     DEVIS_DEPLOY_NOW_FILE. It exits 3 when Devis stayed busy and nothing was replaced.
      A release: for "now", stop Devis at once; else wait for the work in flight. Then run
      Setup with /S, which waits up to 10 more minutes and exits 2 when Devis is still busy;
      wait and run it again until -WaitMinutes is up. Then start the new Devis.
@@ -64,7 +67,8 @@
   How long the new service has to come up. Defaults to 120.
 
 .PARAMETER WaitMinutes
-  How long to wait for the work in flight. Defaults to 60.
+  How long to wait for the work in flight. Defaults to 60; Devis passes 720 for a ship
+  "when the workers are done".
 
 .PARAMETER InstallDir
   The install folder. Defaults to %LOCALAPPDATA%\Programs\Devis.
@@ -76,8 +80,9 @@
   StateDir\<name>.log: the updater's steps, where <name> is ship-N or release-<version>.
   StateDir\<name>.deploy.out.log and <name>.deploy.err.log: the deploy's or Setup's output.
   StateDir\<name>.result.json: {state: live|rolled-back|failed, commit, version, note, retry, logTail}.
-  retry is true when a release didn't install only because Devis stayed busy.
+  retry is true when a release or a ship didn't install only because Devis stayed busy.
   Exit code 0 when the new build is live, 1 otherwise.
+  It reads StateDir\<name>.now (see step 3) and deletes it once the deploy is done.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Ship')]
 param(
@@ -114,6 +119,7 @@ $LogPath = Join-Path $StateDir "$Name.log"
 $DeployOut = Join-Path $StateDir "$Name.deploy.out.log"
 $DeployErr = Join-Path $StateDir "$Name.deploy.err.log"
 $ResultPath = Join-Path $StateDir "$Name.result.json"
+$NowFile = Join-Path $StateDir "$Name.now"
 
 function Write-Log([string]$Text) {
     Add-Content -LiteralPath $LogPath -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Text" -Encoding UTF8
@@ -337,8 +343,14 @@ try {
         $wait = if ($Mode -eq 'now') { '-Force' } else { "-WaitMinutes $WaitMinutes" }
         Write-Log "Deploying ($wait)..."
         $deploying = $true
+        # Through the environment, not a parameter: a ship of an older deploy script wouldn't know it.
+        $env:DEVIS_DEPLOY_NOW_FILE = $NowFile
         $code = Start-Hidden 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$deploy`" $wait" $Source $DeployOut $DeployErr
         Write-Log "The deploy exited $code."
+        if (Test-Path -LiteralPath $NowFile) {
+            Write-Log 'You asked to ship now while it waited.'
+            Remove-Item -LiteralPath $NowFile -Force -ErrorAction SilentlyContinue
+        }
     }
 
     if ($code -eq 0 -and (Wait-NewService)) {
@@ -354,6 +366,9 @@ try {
             Write-Result 'failed' "Devis was still busy after $WaitMinutes minutes, so Setup didn't replace anything. It tries again at the next check." -Retry
         } elseif ($IsRelease) {
             Write-Result 'failed' "Setup stopped (exit $code) before replacing anything, so the running build stayed."
+        } elseif ($code -eq 3) {
+            $waited = if ($WaitMinutes -ge 120 -and $WaitMinutes % 60 -eq 0) { "$($WaitMinutes / 60) hours" } else { "$WaitMinutes minutes" }
+            Write-Result 'failed' "Devis was still busy after $waited, so nothing was replaced." -Retry
         } else {
             Write-Result 'failed' 'The deploy stopped before replacing anything, so the running build stayed.'
         }

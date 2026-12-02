@@ -681,6 +681,15 @@ assert.notEqual(
     assert.equal(m.devisBannerText({ ...b, state: "live" }), "Devis is on ship 4: Fix the banner");
     assert.equal(m.devisBannerText({ ...b, state: "rolled-back", note: "It didn't answer." }), "Ship 4 rolled back: It didn't answer.");
     assert.equal(m.devisBannerText({ ...b, state: "failed" }), "Ship 4 didn't ship: Fix the banner", "the title stands in for a missing note");
+    const waiting = { ...b, state: "deploying", waitingOn: ["nova", "dune (waiting for you)"], nowAt: null };
+    assert.equal(m.devisBannerText(waiting), "Ship 4 (Fix the banner) waits for: nova; dune (waiting for you)", "a ship waiting for the workers says on what");
+    assert.equal(m.devisCanShipNow(waiting), true);
+    assert.equal(m.devisBannerText({ ...waiting, waitingOn: [] }), "Updating Devis to ship 4: Fix the banner", "nothing left to wait for");
+    const going = { ...waiting, nowAt: iso(0), waitingOn: [] };
+    assert.equal(m.devisBannerText(going), "Updating Devis to ship 4 now: Fix the banner");
+    assert.equal(m.devisCanShipNow(going), false, "Ship now once is enough");
+    assert.equal(m.devisCanShipNow({ ...b, state: "deploying", mode: "now" }), false, "a ship now doesn't wait");
+    assert.equal(m.devisCanShipNow({ ...b, state: "failed" }), false);
 }
 
 // ---- to-dos made from S360 items and PRs ----

@@ -130,6 +130,7 @@ import {
   taskMeta,
   todayFingerprint,
   devisBannerText,
+  devisCanShipNow,
   type DevisBanner,
   updateBannerText,
   type UpdateBanner,
@@ -2336,11 +2337,14 @@ function paintDevisBanner(b: DevisBanner | null): void {
   devisBannerEl.className = `jv-devis tone-${tone}`;
   const icon = b.state === "deploying" ? "sync" : b.state === "live" ? "check" : "warning";
   const details = `<button type="button" class="btn sm ghost" data-act="devis-settings">${b.state === "live" ? "History" : "Details"}</button>`;
+  const now = devisCanShipNow(b)
+    ? `<button type="button" class="btn sm" data-act="devis-ship-now" data-n="${b.n}" title="Stop the work in flight and ship now. Reviews start again; workers carry on from their next message.">Ship now</button>`
+    : "";
   const dismiss =
     b.state === "deploying"
       ? ""
       : `<button type="button" class="icon-btn" data-act="devis-dismiss" data-n="${b.n}" title="Dismiss" aria-label="Dismiss">${svg("dismiss")}</button>`;
-  devisBannerEl.innerHTML = `${svg(icon)}<span class="jv-devis-t" title="${esc(text)}">${esc(text)}</span>${details}${dismiss}`;
+  devisBannerEl.innerHTML = `${svg(icon)}<span class="jv-devis-t" title="${esc(text)}">${esc(text)}</span>${now}${details}${dismiss}`;
 }
 
 /** A release of Devis: ready, installing, just live, failed, or paused because this build is from your source. */
@@ -3328,6 +3332,11 @@ function onClick(e: MouseEvent): void {
       return void scanChatsNow(node);
     case "devis-dismiss":
       return void act(node, () => postJSON("/api/jarvis/devis/dismiss", { n: Number(node.dataset.n) }));
+    case "devis-ship-now":
+      return void act(node, async () => {
+        await postJSON("/api/jarvis/devis/now", { n: Number(node.dataset.n) });
+        toast(`Ship ${node.dataset.n} goes now. Devis restarts in a moment.`, "ok");
+      });
     case "update-dismiss":
       return void act(node, () => postJSON("/api/jarvis/updates/dismiss", { version: node.dataset.version }));
     case "update-install":

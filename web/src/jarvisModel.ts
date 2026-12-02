@@ -64,6 +64,10 @@ export interface DevisShip {
   sensitive: string[];
   checks: { passed: number; total: number; preexisting: string[]; ms: number };
   note: string | null;
+  /** It didn't go live only because Devis stayed busy. */
+  busy?: boolean;
+  /** When you clicked Ship now on a ship waiting for the workers. */
+  nowAt?: string | null;
   log: string | null;
   shippedAt: string;
   settledAt: string | null;
@@ -94,11 +98,24 @@ export interface DevisBanner {
   title: string;
   note: string | null;
   at: string;
+  /** A ship waiting for the workers: the work in flight it waits for. */
+  waitingOn?: string[];
+  /** When you clicked Ship now. */
+  nowAt?: string | null;
+  /** It didn't go live only because Devis stayed busy. */
+  busy?: boolean;
 }
+
+/** Whether the banner offers Ship now: a ship still waiting for the workers. */
+export const devisCanShipNow = (b: DevisBanner): boolean => b.state === "deploying" && b.mode === "idle" && !b.nowAt;
 
 /** The banner's line for a ship. */
 export function devisBannerText(b: DevisBanner): string {
-  if (b.state === "deploying") return `Updating Devis to ship ${b.n}: ${b.title}`;
+  if (b.state === "deploying") {
+    if (b.nowAt) return `Updating Devis to ship ${b.n} now: ${b.title}`;
+    if (b.mode === "idle" && b.waitingOn?.length) return `Ship ${b.n} (${b.title}) waits for: ${b.waitingOn.join("; ")}`;
+    return `Updating Devis to ship ${b.n}: ${b.title}`;
+  }
   if (b.state === "live") return `Devis is on ship ${b.n}: ${b.title}`;
   const what = b.state === "rolled-back" ? "rolled back" : "didn't ship";
   return `Ship ${b.n} ${what}: ${b.note || b.title}`;

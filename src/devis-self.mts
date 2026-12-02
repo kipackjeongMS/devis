@@ -56,7 +56,12 @@ const HARNESS_MS = 5 * 60_000;
 const OUTPUT_MAX = 2000;
 /** A new build that has run this long with no word from the updater counts as live. */
 const SETTLE_AFTER_MS = 5 * 60_000;
-/** A ship still "deploying" this long (the idle wait is an hour) has lost its updater. */
+/**
+ * How long a ship "when the workers are done" waits for the work in flight: as long
+ * as one worker turn may run. Ship now on the Today banner ends the wait sooner.
+ */
+export const SHIP_WAIT_MINUTES = 12 * 60;
+/** A ship still "deploying" this long after its wait has lost its updater. */
 const GIVE_UP_MS = 3 * 60 * 60_000;
 
 // ---- what runs programs (the harness swaps it) -------------------------------------------
@@ -544,6 +549,10 @@ export interface DevisShip {
     checks: { passed: number; total: number; preexisting: string[]; ms: number };
     /** Why it didn't go live, in a sentence. */
     note: string | null;
+    /** It didn't go live only because Devis stayed busy: nothing in the change needs fixing. */
+    busy?: boolean;
+    /** When you clicked Ship now on a ship waiting for the workers. */
+    nowAt?: string | null;
     /** The end of the updater's log, when it didn't go live. */
     log: string | null;
     updaterPid: number | null;
@@ -557,6 +566,9 @@ export interface DevisShip {
 }
 
 const shipsFile = (): string => join(devisDir(), "ships.json");
+
+/** Written when you click Ship now; the updater's deploy stops waiting once it's there. */
+const nowFile = (n: number): string => join(devisDir(), `ship-${n}.now`);
 
 export function listShips(): DevisShip[] {
     try {
@@ -719,6 +731,8 @@ export async function completeShip(input: ShipInput): Promise<DevisShip> {
             ms: input.checks.ms,
         },
         note: null,
+        busy: false,
+        nowAt: null,
         log: null,
         updaterPid: null,
         shippedAt: at,
@@ -734,6 +748,7 @@ export async function completeShip(input: ShipInput): Promise<DevisShip> {
     });
     try {
         const script = await updaterScript(input.source, merged.before, merged.commit, ship.n);
+        rmSync(nowFile(ship.n), { force: true });
         const args = [
             "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden",
             `-File "${script}"`,
@@ -742,6 +757,7 @@ export async function completeShip(input: ShipInput): Promise<DevisShip> {
             `-Commit ${merged.commit}`,
             `-Before ${merged.before}`,
             `-Mode ${input.mode}`,
+            input.mode === "idle" ? `-WaitMinutes ${SHIP_WAIT_MINUTES}` : "",
             `-StateDir "${devisDir()}"`,
             merged.npm ? "-NpmInstall" : "",
         ];
@@ -773,6 +789,8 @@ interface UpdaterResult {
     state: ShipState;
     logTail: string;
     note: string;
+    /** It didn't go live only because Devis stayed busy. */
+    retry: boolean;
 }
 
 function readResult(n: number): UpdaterResult | null {
@@ -781,6 +799,7 @@ function readResult(n: number): UpdaterResult | null {
             state?: unknown;
             logTail?: unknown;
             note?: unknown;
+            retry?: unknown;
         };
         const state = data.state === "live" || data.state === "rolled-back" || data.state === "failed" ? data.state : null;
         if (!state) return null;
@@ -788,6 +807,7 @@ function readResult(n: number): UpdaterResult | null {
             state,
             logTail: typeof data.logTail === "string" ? data.logTail : "",
             note: typeof data.note === "string" ? data.note.trim() : "",
+            retry: data.retry === true,
         };
     } catch {
         return null;
@@ -797,6 +817,8 @@ function readResult(n: number): UpdaterResult | null {
 export interface ShipHooks {
     /** A ship that didn't go live: tell its worker. */
     notGoneLive?(ship: DevisShip, message: string): Promise<void> | void;
+    /** The service's work in flight, which a ship "when the workers are done" waits for. */
+    work?(): Promise<Array<{ label: string }>> | Array<{ label: string }>;
 }
 
 /** Settle ships whose deploy finished. `since` is when this service started. */
@@ -805,7 +827,8 @@ export async function settleShips(hooks: ShipHooks = {}, since = Date.now()): Pr
     for (const ship of listShips().filter((s) => s.state === "deploying")) {
         const result = readResult(ship.n);
         const mine = runtime.commit() === ship.commit;
-        let outcome: { state: ShipState; log: string | null; note: string | null } | null = null;
+        const giveUpMs = GIVE_UP_MS + (ship.mode === "idle" ? SHIP_WAIT_MINUTES * 60_000 : 0);
+        let outcome: { state: ShipState; log: string | null; note: string | null; busy: boolean } | null = null;
         if (result) {
             outcome = {
                 state: result.state,
@@ -817,13 +840,14 @@ export async function settleShips(hooks: ShipHooks = {}, since = Date.now()): Pr
                           (result.state === "rolled-back"
                               ? "The new build didn't come up, so the previous one is back."
                               : "The deploy didn't finish, so the running build stayed."),
+                busy: result.state === "failed" && result.retry,
             };
         } else if (mine && Date.now() - since > SETTLE_AFTER_MS) {
-            outcome = { state: "live", log: null, note: null };
-        } else if ((ship.updaterPid && !runtime.alive(ship.updaterPid)) || Date.now() - Date.parse(ship.shippedAt) > GIVE_UP_MS) {
+            outcome = { state: "live", log: null, note: null, busy: false };
+        } else if ((ship.updaterPid && !runtime.alive(ship.updaterPid)) || Date.now() - Date.parse(ship.shippedAt) > giveUpMs) {
             outcome = mine
-                ? { state: "live", log: null, note: null }
-                : { state: "failed", log: null, note: `The updater stopped without saying how it went. See ship-${ship.n}.log in ${devisDir()}.` };
+                ? { state: "live", log: null, note: null, busy: false }
+                : { state: "failed", log: null, note: `The updater stopped without saying how it went. See ship-${ship.n}.log in ${devisDir()}.`, busy: false };
         }
         if (!outcome) continue;
         const o = outcome;
@@ -831,6 +855,7 @@ export async function settleShips(hooks: ShipHooks = {}, since = Date.now()): Pr
             s.state = o.state;
             s.log = o.log;
             s.note = o.note;
+            s.busy = o.busy;
             s.settledAt = new Date().toISOString();
         });
         if (!done) continue;
@@ -857,6 +882,14 @@ async function notLiveMessage(ship: DevisShip): Promise<string> {
             : master === ship.commit
               ? "Master still has the ship (something kept it from being reset): leave it, and say so in your reply."
               : `Master moved on to ${master.slice(0, 8) || "something else"} since.`;
+    if (ship.busy) {
+        // Nothing to fix: only a busy Devis kept it from going live.
+        return [
+            `Ship ${ship.n} didn't go live: ${ship.note || "Devis stayed busy, so nothing was replaced."}`,
+            where,
+            "Nothing in your change needs fixing. Call devis_ready_to_ship again, so the user gets the ship card back; Ship now there doesn't wait for the work in flight. Don't deploy it yourself.",
+        ].join("\n\n");
+    }
     return [
         `Ship ${ship.n} didn't go live. ${ship.note || ""}`.trim(),
         where,
@@ -865,6 +898,21 @@ async function notLiveMessage(ship: DevisShip): Promise<string> {
     ]
         .filter(Boolean)
         .join("\n\n");
+}
+
+/** What the deploying ship waits for, as last read: the Today banner lists it. */
+let shipWait: { n: number; labels: string[] } | null = null;
+
+/** Read what a ship "when the workers are done" waits for, for the banner. */
+export async function readShipWait(hooks: ShipHooks): Promise<string[]> {
+    const ship = deployingShip();
+    if (!ship || ship.mode !== "idle" || ship.nowAt || !hooks.work) {
+        shipWait = null;
+        return [];
+    }
+    const labels = (await hooks.work()).map((w) => w.label);
+    shipWait = { n: ship.n, labels };
+    return labels;
 }
 
 /** Check deploying ships now and every `everyMs`. Returns a stop function. */
@@ -876,6 +924,7 @@ export function watchShips(hooks: ShipHooks, everyMs = 10_000): () => void {
         busy = true;
         try {
             await settleShips(hooks, since);
+            await readShipWait(hooks);
         } catch {
             // A bad ships file or git hiccup: try again next tick.
         } finally {
@@ -886,6 +935,27 @@ export function watchShips(hooks: ShipHooks, everyMs = 10_000): () => void {
     const timer = setInterval(() => void tick(), everyMs);
     timer.unref?.();
     return () => clearInterval(timer);
+}
+
+/**
+ * Stop waiting for the workers: the deploy stops the work in flight and ships now,
+ * as the card's Ship now does. The updater's deploy watches for ship-N.now.
+ */
+export async function shipNow(n: number): Promise<DevisShip> {
+    const ship = getShip(n);
+    if (!ship) throw new JarvisError(`There's no ship ${n}.`, 404);
+    if (ship.state !== "deploying") throw new JarvisError(`Ship ${n} isn't waiting any more.`, 409);
+    if (ship.mode === "now" || ship.nowAt) return ship;
+    const at = new Date().toISOString();
+    writeFileSync(nowFile(n), at);
+    const done = editShip(n, (s) => (s.nowAt = at)) || ship;
+    if (shipWait?.n === n) shipWait = null;
+    await recordEvent("devisShip", `Ship ${n} (${ship.title}) ships now: you asked, so the work in flight stops and carries on from its next message.`, {
+        taskId: ship.taskId,
+        sessionId: ship.sessionId,
+        ref: { ship: n },
+    }).catch(() => undefined);
+    return done;
 }
 
 export function dismissShip(n: number): DevisShip {
@@ -938,6 +1008,12 @@ export interface DevisBanner {
     title: string;
     note: string | null;
     at: string;
+    /** A ship waiting for the workers: the work in flight it waits for, as last read. */
+    waitingOn: string[];
+    /** When you clicked Ship now. */
+    nowAt: string | null;
+    /** It didn't go live only because Devis stayed busy. */
+    busy: boolean;
 }
 
 /** The ship worth a banner on Today: one deploying, one that just went live, or one that didn't go live. */
@@ -952,5 +1028,15 @@ export function devisBanner(nowMs = Date.now()): DevisBanner | null {
                 (s.state === "live" ? nowMs - Date.parse(s.settledAt) < 30 * 60_000 : nowMs - Date.parse(s.settledAt) < 7 * 86_400_000),
         );
     if (!pick) return null;
-    return { n: pick.n, state: pick.state, mode: pick.mode, title: pick.title, note: pick.note, at: pick.settledAt || pick.shippedAt };
+    return {
+        n: pick.n,
+        state: pick.state,
+        mode: pick.mode,
+        title: pick.title,
+        note: pick.note,
+        at: pick.settledAt || pick.shippedAt,
+        waitingOn: pick.state === "deploying" && !pick.nowAt && shipWait?.n === pick.n ? shipWait.labels : [],
+        nowAt: pick.nowAt ?? null,
+        busy: !!pick.busy,
+    };
 }

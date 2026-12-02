@@ -9,6 +9,7 @@
   3. If the background service is running, wait until it has no work in flight
      (worker turns, reviews, pipeline runs), printing what it's waiting on. The
      window stays open meanwhile, so questions and approvals can be answered.
+     Once -NowFile exists (the user clicked Ship now), stop waiting and act as -Force.
   4. Close the app window (graceful first, then by PID), leaving the service alone.
      A window still running from the old ADO PR Ops install folder closes too.
   5. Stop the service; if new work started in the meantime, wait for it first
@@ -22,7 +23,7 @@
 
   User data (reviews, settings, the Workspace) stays in %APPDATA%\ADO PR Ops, untouched:
   the app kept that folder's name when it was renamed.
-  Exits non-zero, before anything is replaced, when the work doesn't finish in time.
+  Exits 3, before anything is replaced, when the work doesn't finish in time.
 
 .PARAMETER Dest
   Install folder. Defaults to %LOCALAPPDATA%\Programs\Devis.
@@ -34,9 +35,16 @@
 .PARAMETER WaitMinutes
   How long to wait for work in flight before giving up. Defaults to 60.
 
+.PARAMETER NowFile
+  A file whose appearance ends the wait, as if -Force had been given: the self-change
+  updater's ship-N.now, which the service writes when the user clicks Ship now.
+  Defaults to $env:DEVIS_DEPLOY_NOW_FILE, which is how the updater passes it, so an
+  older copy of this script never meets a parameter it doesn't know.
+
 .OUTPUTS
-  Progress lines on the console. Exit code 0 when deployed; non-zero (a thrown
-  error) when building, packaging, stopping the service or copying fails.
+  Progress lines on the console. Exit code 0 when deployed; 3 when the work in flight
+  didn't finish within -WaitMinutes (nothing was replaced); 1 (a thrown error) when
+  building, packaging, stopping the service or copying fails.
 #>
 [CmdletBinding()]
 param(
@@ -44,6 +52,7 @@ param(
     [switch]$NoLaunch,
     [switch]$Force,
     [int]$WaitMinutes = 60,
+    [string]$NowFile = $env:DEVIS_DEPLOY_NOW_FILE,
     [string]$Dest = (Join-Path $env:LOCALAPPDATA 'Programs\Devis')
 )
 
@@ -90,11 +99,23 @@ function Get-AppServiceStatus {
     return $null
 }
 
+function Test-ShipNow {
+    # True once -NowFile exists: from then on this deploy acts as -Force.
+    if (-not $NowFile -or -not (Test-Path -LiteralPath $NowFile)) { return $false }
+    if (-not $script:Force) {
+        Write-Host '>> You asked to ship now: stopping the work in flight.'
+        $script:Force = $true
+    }
+    return $true
+}
+
 function Wait-AppServiceIdle {
-    # Waits until the service has no work in flight (or is gone). Throws when it takes too long.
+    # Waits until the service has no work in flight (or is gone), or until the user asks to ship now.
+    # Exits 3 when it takes too long: nothing was replaced.
     $deadline = (Get-Date).AddMinutes($WaitMinutes)
     $last = ''
     while ($true) {
+        if (Test-ShipNow) { return }
         $status = Get-AppServiceStatus
         if (-not $status -or -not @($status.work).Count) { return }
         $now = (@($status.work) | ForEach-Object { $_.label }) -join '; '
@@ -103,7 +124,8 @@ function Wait-AppServiceIdle {
             $last = $now
         }
         if ((Get-Date) -gt $deadline) {
-            throw "The background service still has work in flight after $WaitMinutes minutes ($now). Nothing was replaced. Rerun later, or with -Force to stop it now."
+            [Console]::Error.WriteLine("The background service still has work in flight after $WaitMinutes minutes ($now). Nothing was replaced. Rerun later, or with -Force to stop it now.")
+            exit 3
         }
         Start-Sleep -Seconds 10
     }
