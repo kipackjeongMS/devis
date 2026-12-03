@@ -2348,6 +2348,33 @@ button.thread-loc:focus-visible { outline-offset: -2px; }
 .ask-answer.loading-ans { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
 .ask-answer.err-ans { border-color: transparent; background: var(--critical-bg); color: var(--text-1); }
 .ask-answer[hidden] { display: none; }
+/* Ask Copilot and Elaborate are chats (ask.ts): what they're about stays on top, the questions and
+   answers scroll under it, and the box stays at the bottom. */
+.ask-dialog.ask-chat { width: min(760px, 100%); overflow: hidden; }
+.ask-chat .ask-head { flex: none; align-items: center; }
+.ask-new { flex: none; }
+.ask-chat .ask-snippet { flex: none; max-height: 160px; }
+.ask-log {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0 -8px;
+  padding: 4px 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ask-log:empty { display: none; }
+.ask-log:focus-visible { outline-offset: -2px; }
+.ask-turn > .chat-msg,
+.ask-turn > .chat-out,
+.ask-turn > .chat-thinking { margin: 0 0 10px; }
+.ask-turn > .chat-msg.assistant { max-width: none; }
+.ask-turn > .chat-out .btn { margin-top: 6px; }
+.ask-form { display: flex; flex: none; align-items: flex-end; gap: 8px; }
+.ask-form .ask-q { flex: 1 1 auto; min-height: 52px; resize: none; }
+.ask-form .ask-send { flex: none; }
 .pa-body { display: flex; flex-direction: column; gap: 12px; }
 .pa-note { margin: 0; color: var(--text-2); font-size: var(--fs-label); }
 .pa-fieldset { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: 0; }
