@@ -684,6 +684,12 @@ try {
     live.asideFails = new Error("model busy");
     await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/btw again?"), /Could not answer: model busy/);
     live.asideFails = null;
+    // The side chat's panel asks with its earlier exchanges.
+    const followUp = await workers.askWorkerAside(plain.sessionId, "and after that?", [{ question: "what's left?", answer: "Tests." }]);
+    assert.match(followUp.answer, /^Aside: Earlier side questions[\s\S]*Q: what's left\?\nA: Tests\.[\s\S]*follow-up: and after that\?$/);
+    assert.equal(live.sent.length, sentBefore, "a side chat question isn't sent");
+    await assert.rejects(workers.askWorkerAside(plain.sessionId, "", []), /\/btw needs a question/);
+    await assert.rejects(workers.askWorkerAside("nobody", "hi?", []), /./);
     live.history = [];
 
     // A skill starts a turn shown as the command, not its expanded instructions.

@@ -30,6 +30,7 @@ import { codebaseDir, codebaseStatus, syncCodebase, worktreeChanges, type Worktr
 import { createTaskFromInput, previewWorkItem, refreshTaskWorkItems, rememberedPrList, rememberedPrs, startOfToday, startTaskFromTodos, suggestWorkItems, todaySnapshot } from "./jarvis-today.mjs";
 import { settlePrTodosNow } from "./todo-prs.mjs";
 import {
+    askWorkerAside,
     confirmRepos,
     decidePermission,
     decideShip,
@@ -52,6 +53,7 @@ import {
     writeRecap,
 } from "./jarvis-workers.mjs";
 import {
+    askLeadAside,
     getLeadChat,
     openLeadTerminal,
     removeLeadQueued,
@@ -712,6 +714,11 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
             const b = await readBody(req);
             return sendJson(res, 200, { outcome: await runWorkerCommand(b?.sessionId, b?.text) });
         }
+        // The side chat (/btw): answered beside any turn in flight, and not saved to the session.
+        if (p === "/api/jarvis/workers/btw" && post) {
+            const b = await readBody(req);
+            return sendJson(res, 200, await askWorkerAside(b?.sessionId, b?.question, b?.history));
+        }
 
         // ---- the codebase: repos workers get worktrees of, cloned under the Jarvis folder ----
         if (p === "/api/jarvis/codebase" && get) {
@@ -782,6 +789,10 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/lead/command" && post) {
             const b = await readBody(req);
             return sendJson(res, 200, { outcome: await runLeadCommand(b?.text) });
+        }
+        if (p === "/api/jarvis/lead/btw" && post) {
+            const b = await readBody(req);
+            return sendJson(res, 200, await askLeadAside(b?.question, b?.history));
         }
 
         return sendJson(res, 404, { error: "no such endpoint" });

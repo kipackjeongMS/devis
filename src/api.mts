@@ -74,6 +74,7 @@ import { handleJarvisApi } from "./jarvis-api.mjs";
 import { pipelineRunOptions } from "./jarvis-validation.mjs";
 import { notePrActivity, rememberPrs } from "./jarvis-today.mjs";
 import { JarvisError, recordEvent } from "./jarvis-store.mjs";
+import { asideHistory } from "./chat-commands.mjs";
 import {
     getPrDescriptionImage,
     PrDescriptionImageError,
@@ -603,7 +604,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             const sessionId = await reviewerSessionFor(identity);
             if (!sessionId) return sendJson(res, 404, { error: "The Copilot session that reviewed this PR is no longer available." });
             try {
-                return sendJson(res, 200, { answer: await askReviewerAside(sessionId, identity, question) });
+                return sendJson(res, 200, { answer: await askReviewerAside(sessionId, identity, question, asideHistory(b.history)) });
             } catch (e) {
                 return sendJson(res, e instanceof JarvisError ? e.status : 502, { error: (e as Error).message });
             }

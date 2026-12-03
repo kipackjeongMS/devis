@@ -105,32 +105,83 @@ export async function readSessionCommands(session: CopilotSession, chat: string)
 }
 
 const ASIDE_TIMEOUT_MS = 2 * 60_000;
+/** A side chat's earlier exchanges sent with a follow-up: the last few, each field and the whole capped. */
+const ASIDE_FIELD_MAX = 8_000;
+const ASIDE_HISTORY_TURNS = 10;
+const ASIDE_HISTORY_MAX = 20_000;
+
+/** One earlier exchange in a side chat. */
+export interface AsideTurn {
+    question: string;
+    answer: string;
+}
+
+/** The side chat's earlier exchanges from a request: well-formed ones only, newest kept within the caps. */
+export function asideHistory(raw: unknown): AsideTurn[] {
+    if (!Array.isArray(raw)) return [];
+    const clip = (text: string) => (text.length > ASIDE_FIELD_MAX ? text.slice(0, ASIDE_FIELD_MAX - 1).trimEnd() + "…" : text);
+    const turns = raw
+        .flatMap((t) => {
+            const { question, answer } = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
+            if (typeof question !== "string" || typeof answer !== "string") return [];
+            const q = clip(question.trim());
+            const a = clip(answer.trim());
+            return q && a ? [{ question: q, answer: a }] : [];
+        })
+        .slice(-ASIDE_HISTORY_TURNS);
+    let total = turns.reduce((n, t) => n + t.question.length + t.answer.length, 0);
+    while (turns.length > 1 && total > ASIDE_HISTORY_MAX) {
+        const dropped = turns.shift()!;
+        total -= dropped.question.length + dropped.answer.length;
+    }
+    return turns;
+}
+
+/** What the runtime is asked: the question alone, or the side chat so far and then the follow-up. */
+export function asidePrompt(question: string, history: AsideTurn[]): string {
+    if (!history.length) return question;
+    return [
+        "Earlier side questions in this thread, with your answers:",
+        ...history.map((t) => `Q: ${t.question}\nA: ${t.answer}`),
+        `Now answer this follow-up: ${question}`,
+    ].join("\n\n");
+}
+
+/** Sessions answering a side question now: one at a time each, since the runtime has no way to cancel one. */
+const answeringAside = new Set<string>();
 
 /**
  * /btw: answer a side question from the session's conversation. The runtime answers it in one
  * model call with no tools, beside any turn in flight, and neither the question nor the answer
- * joins the session's history, so the agent never sees them.
+ * joins the session's history, so the agent never sees them. A follow-up carries the side chat's
+ * earlier exchanges, since the runtime keeps none of them.
  */
-export async function askAside(session: CopilotSession, question: string): Promise<string> {
+export async function askAside(session: CopilotSession, question: string, history: AsideTurn[] = []): Promise<string> {
     const asked = question.trim();
     if (!asked) throw new JarvisError("/btw needs a question.");
-    // Before the first message there is nothing to answer from, and the runtime refuses the call.
-    const events = (await session.getEvents()) as unknown as EventLike[];
-    if (!chatMessagesFromEvents(events).length) throw new JarvisError("There's nothing in this chat to ask about yet.", 409);
+    const key = session.sessionId;
+    if (answeringAside.has(key)) throw new JarvisError("A side question is still being answered here. Ask again when it's done.", 409);
+    answeringAside.add(key);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-        const { answer } = await Promise.race([
-            session.rpc.ui.ephemeralQuery({ question: asked }),
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error("no answer after 2 minutes")), ASIDE_TIMEOUT_MS);
-            }),
-        ]);
-        if (!answer?.trim()) throw new Error("the answer was empty");
-        return answer;
-    } catch (error) {
-        throw new JarvisError(`Could not answer: ${explainCopilotError((error as Error).message || String(error))}`, 502);
+        // Before the first message there is nothing to answer from, and the runtime refuses the call.
+        const events = (await session.getEvents()) as unknown as EventLike[];
+        if (!chatMessagesFromEvents(events).length) throw new JarvisError("There's nothing in this chat to ask about yet.", 409);
+        try {
+            const { answer } = await Promise.race([
+                session.rpc.ui.ephemeralQuery({ question: asidePrompt(asked, asideHistory(history)) }),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error("no answer after 2 minutes")), ASIDE_TIMEOUT_MS);
+                }),
+            ]);
+            if (!answer?.trim()) throw new Error("the answer was empty");
+            return answer;
+        } catch (error) {
+            throw new JarvisError(`Could not answer: ${explainCopilotError((error as Error).message || String(error))}`, 502);
+        }
     } finally {
         clearTimeout(timer);
+        answeringAside.delete(key);
     }
 }
 

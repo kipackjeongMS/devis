@@ -49,6 +49,8 @@ import {
 import { loadModelCatalog, modelCatalog } from "./modelCatalog.js";
 import { SlashList, commandHint } from "./chatSlash.js";
 import { NOTES_KEPT, composerIntent, noteFromOutcome, type ChatCommand, type ChatNote, type CommandOutcome } from "./taskChatModel.js";
+import { SideChat, dropSideChat } from "./sideChat.js";
+import { asideQuestion, type AsideTurn } from "./sideChatModel.js";
 import { ImageDraft, paintTray, sameImages, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
 import { effortLabel, nextChoice, type PickerState } from "./modelChoice.js";
 import { MODEL_FIELDS, chosenModel, wireModelFields } from "./modelFields.js";
@@ -300,6 +302,8 @@ const ownSaves = new Map<string, string>();
 let noteSending: [string, string] | null = null;
 
 let leadPane: ChatPane;
+/** The Lead's side chat (/btw): over its thread, about its conversation. */
+let leadSide: SideChat;
 /** The Lead's run state in the chat head, beside its model picker. */
 let leadState: HTMLElement;
 /** Where the model and effort picker is patched in. */
@@ -674,6 +678,8 @@ function mount(): void {
   noticeCount = q(".nt-count");
   noticePill = el('<button type="button" class="nt-pill" data-act="notice-pill" hidden></button>') as HTMLButtonElement;
   leadPane.view.append(noticePill);
+  leadSide = new SideChat(leadPane.view, () => leadPane.input);
+  showLeadSide();
   leadPane.log.addEventListener("scroll", paintNoticePill, { passive: true });
   new ResizeObserver(paintNoticePill).observe(leadPane.log);
   leadPane.tools.addEventListener("change", onLeadPick);
@@ -951,6 +957,7 @@ async function loadLead(): Promise<void> {
     leadSent = "";
     leadSentImages = [];
   }
+  showLeadSide();
   renderLead();
   if (lead!.pending) leadTimer = window.setTimeout(() => void loadLead(), LEAD_LIVE_MS);
   // Shown from the last read while the session resumes; read again until it's live.
@@ -1167,11 +1174,30 @@ function syncSlashHint(): void {
   renderLead();
 }
 
+/** Point the side chat at the Lead's conversation; a new session behind it starts a new thread. */
+function showLeadSide(): void {
+  leadSide.show({
+    key: "lead",
+    owner: lead?.sessionId || "",
+    name: "Devis",
+    ask: (question: string, history: AsideTurn[]) =>
+      postJSON("/api/jarvis/lead/btw", { question, history }).then((res: { answer?: string }) => res.answer || ""),
+  });
+}
+
 /**
  * Send what's typed. While Devis answers, it's queued for after the turn, or with "now"
- * (Ctrl+Enter, Send now) steered into it.
+ * (Ctrl+Enter, Send now) steered into it. "/btw" goes to the side chat, whatever the box is doing.
  */
 async function sendToLead(text: string, how: "send" | "now" = "send"): Promise<void> {
+  const aside = asideQuestion(text);
+  if (aside !== null) {
+    leadPane.input.value = "";
+    autoSize(leadPane.input);
+    leadSlash.hide();
+    syncSlashHint();
+    return leadSide.ask(aside);
+  }
   const intent = composerIntent(text);
   const typed = intent.kind === "empty" ? "" : intent.text;
   if (leadPosting || (!typed && !leadDraft?.ready.length)) return;
@@ -3473,6 +3499,11 @@ function onInput(e: Event): void {
 
 function onKeydown(e: KeyboardEvent): void {
   const target = e.target as HTMLElement;
+  // Escape in Devis's chat closes its side chat first.
+  if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && leadPane.root.contains(target) && leadSide.escape()) {
+    e.preventDefault();
+    return;
+  }
   if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !target.classList.contains("todo-edit")) {
     const typing = (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) && !!target.value;
     if (drawer && !typing && (drawerEl.contains(target) || !target.closest("[data-rs], .jv-rail"))) {
@@ -3584,6 +3615,9 @@ function confirmNewLead(): void {
       leadSent = "";
       leadSentImages = [];
       leadCommandNotes = [];
+      // Its side chat was about the old conversation.
+      dropSideChat("lead");
+      showLeadSide();
       // Receipts of asks already gone are chat history too; asks still open stay.
       const kept = Object.fromEntries(Object.entries(noticeLedger).filter(([, t]) => t.goneAt === undefined));
       noticeLedger = kept;

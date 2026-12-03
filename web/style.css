@@ -1581,9 +1581,9 @@ body.layout-stacked .pane-back { display: inline-grid; }
 .rev-chat-msg.assistant > :last-child { margin-bottom: 0; }
 .rev-chat-msg.streaming { border-style: dashed; }
 .rev-chat-msg.thinking { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); }
-/* A /btw side question: command output (.chat-out), not a message in the conversation. */
-.rev-chat-log .rev-chat-aside { align-self: stretch; margin: 0; }
-.rev-chat-aside-wait { display: inline-flex; align-items: center; gap: 8px; color: var(--text-3); }
+/* The log and its status, which the /btw side chat (sideChat.ts) slides in over. */
+.rev-chat-view { position: relative; }
+.rev-chat-view:has(.side-chat:not([hidden])) { min-height: 380px; }
 .rev-chat-status { padding: 0 16px 8px; color: var(--text-3); font-size: var(--fs-caption); }
 .rev-chat-status:empty { display: none; }
 .rev-chat-status.err { color: var(--critical); }
@@ -6873,6 +6873,79 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .nt-pill svg.ic { width: 14px; height: 14px; }
 .nt-pill.down { top: auto; bottom: 52px; }
 .nt-pill:hover { border-color: var(--caution); }
+/* The /btw side chat (sideChat.ts): a thread of side questions in a panel that slides in over the
+   conversation from its right edge. The session answers from the conversation but never sees the
+   thread, and the chat's own box stays free. The pill brings a closed thread back. */
+.side-chat {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  width: min(calc(100% - 16px), 520px);
+  border: 1px solid var(--edge);
+  border-radius: var(--r-surface);
+  /* Opaque, with no blur: it covers the whole conversation, and blur is for small chrome only. */
+  background: linear-gradient(var(--glass-float), var(--glass-float)), var(--ink);
+  box-shadow: var(--shadow-flyout);
+  animation: side-chat-in 250ms cubic-bezier(0, 0, 0, 1);
+}
+.side-chat[hidden] { display: none; }
+@keyframes side-chat-in { from { opacity: 0; transform: translateX(24px); } }
+.side-chat-head { display: flex; flex: none; align-items: center; gap: 8px; min-height: 44px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--stroke-card); }
+.side-chat-title { display: inline-flex; flex: none; align-items: center; gap: 6px; font-weight: 600; }
+.side-chat-title svg.ic { width: 16px; height: 16px; color: var(--accent); }
+.side-chat-note { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
+.side-chat-log { display: flex; flex: 1 1 auto; flex-direction: column; gap: 4px; min-height: 0; padding: 12px 14px 8px; overflow-y: auto; }
+.side-chat-log:focus-visible { outline-offset: -2px; }
+.side-chat-log > .chat-msg { margin-bottom: 10px; }
+.side-chat-log .chat-msg.user.side-chat-q { max-width: 90%; }
+.side-chat-log .chat-msg.assistant { max-width: none; }
+.side-chat-log .chat-out { margin: 0 0 10px; }
+.side-chat-log .chat-out .btn { margin-top: 6px; }
+.side-chat-log .chat-thinking { margin-bottom: 10px; }
+.side-chat-empty { margin: auto 0; color: var(--text-3); font-size: var(--fs-label); line-height: 20px; text-align: center; }
+.side-chat-form { display: flex; flex: none; align-items: flex-end; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--stroke-card); }
+.side-chat-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--stroke-control);
+  border-radius: var(--r-control);
+  background: var(--field-base);
+  color: var(--text-1);
+  font: inherit;
+  font-size: var(--fs-label);
+  line-height: 20px;
+  resize: none;
+}
+.side-chat-input:focus-visible { border-color: var(--accent); outline: none; }
+.side-chat-pill {
+  position: absolute;
+  right: 44px;
+  bottom: 12px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px 0 9px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background-color: var(--glass-float);
+  box-shadow: var(--shadow-flyout);
+  color: var(--text-1);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  cursor: pointer;
+}
+.side-chat-pill[hidden] { display: none; }
+.side-chat-pill svg.ic { width: 14px; height: 14px; color: var(--accent); }
+.side-chat-pill .spinner { width: 12px; height: 12px; }
+.side-chat-pill:hover { border-color: var(--stroke-control-2); }
 /* Asking Devis about a notice: it rides with the next message, as a chip on the box. */
 .nt-ctx {
   display: flex;
@@ -7305,6 +7378,7 @@ html.lean *::after { -webkit-backdrop-filter: none !important; backdrop-filter: 
    over five opens of the task sheet, then none). */
 html.lean .tm:not(.is-embedded),
 html.lean .ask-dialog,
+html.lean .side-chat,
 html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
 
 /* Reduced transparency: same layout and hues, but every glass layer turns opaque and nothing blurs. */

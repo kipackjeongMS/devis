@@ -14,7 +14,7 @@ import { effortProblem, carriedEffort, getModelCatalog, sessionModelState, switc
 import { MessageQueue, sendMode, steer, type QueuedMessage } from "./chat-queue.mjs";
 import { imageAttachments, requestImages, type ChatImage } from "./chat-images.mjs";
 import { promptFor } from "./chat-transcript.mjs";
-import { applyCommandResult, askAside, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
+import { applyCommandResult, askAside, asideHistory, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
 import { chatMessagesFromEvents, type ChatMessage } from "./reviewer-session.mjs";
 import {
     JarvisError,
@@ -912,6 +912,17 @@ async function switchLeadModelCommand(value: string): Promise<CommandOutcome> {
     const result = await setLeadModel(model, effort);
     const label = `${model}${effort ? ` (${effort})` : ""}`;
     return note(result.deferred ? `${LEAD_NAME} switches to ${label} when this turn ends.` : `${LEAD_NAME} now uses ${label}.`);
+}
+
+/**
+ * The side chat's question (/btw) for the Lead: answered from its conversation beside any turn in
+ * flight, with the side chat's earlier exchanges. Nothing joins the Lead's history.
+ */
+export async function askLeadAside(question: unknown, history: unknown): Promise<{ answer: string }> {
+    const asked = typeof question === "string" ? question.trim() : "";
+    if (!asked) throw new JarvisError("/btw needs a question.");
+    if (asked.length > LEAD_INPUT_MAX) throw new JarvisError("The question is too long.");
+    return { answer: await askAside(await commandSession(), asked, asideHistory(history)) };
 }
 
 /**

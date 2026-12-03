@@ -7,7 +7,9 @@ import { esc } from "./util.js";
 import { renderMarkdown } from "./markdown.js";
 import { renderMermaid } from "./mermaid.js";
 import { toast } from "./toast.js";
-import { asideQuestion, ASIDES_KEPT, chatFingerprint, chatItems, type ChatAside, type ChatItem, type ReviewerChat } from "./reviewerChatModel.js";
+import { chatFingerprint, chatItems, type ChatItem, type ReviewerChat } from "./reviewerChatModel.js";
+import { SideChat } from "./sideChat.js";
+import { asideQuestion, type AsideTurn } from "./sideChatModel.js";
 import type { PR } from "./types.js";
 
 const POLL_MS = 1500;
@@ -26,15 +28,6 @@ function itemElement(item: ChatItem): HTMLElement {
     node.textContent = item.text;
     return node;
   }
-  // A /btw side question and its answer, styled like command output in the Lead's and workers' chats.
-  if (item.kind === "aside") {
-    const head = `<div class="chat-out-cmd">${esc(`/btw ${item.question}`)}</div>`;
-    if (item.error) return el(`<div class="chat-out err rev-chat-aside">${head}<p>${esc(item.error)}</p></div>`);
-    if (!item.answer) return el(`<div class="chat-out rev-chat-aside">${head}<p class="rev-chat-aside-wait"><span class="spinner"></span> Answering…</p></div>`);
-    const node = el(`<div class="chat-out rev-chat-aside">${head}<div class="md"></div></div>`);
-    (node.querySelector(".md") as HTMLElement).innerHTML = renderMarkdown(item.answer);
-    return node;
-  }
   const node = el(`<div class="rev-chat-msg assistant md${item.streaming ? " streaming" : ""}"></div>`);
   node.innerHTML = renderMarkdown(item.text);
   return node;
@@ -51,11 +44,13 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
          <span class="rev-chat-title">Chat with the reviewer</span>
          <span class="rev-chat-hint">Ask follow-ups, or have the reviewer add findings to this review</span>
        </summary>
-       <div class="rev-chat-log" role="log" aria-live="polite"></div>
-       <div class="rev-chat-status" role="status"></div>
+       <div class="rev-chat-view">
+         <div class="rev-chat-log" role="log" aria-live="polite"></div>
+         <div class="rev-chat-status" role="status"></div>
+       </div>
        <form class="rev-chat-form">
          <textarea class="rev-chat-input" rows="2" aria-label="Message the reviewer"
-           placeholder="Ask a follow-up, or /btw for a side question the reviewer won't see… (Enter to send, Shift+Enter for a new line)"></textarea>
+           placeholder="Ask a follow-up, or /btw for a side chat the reviewer won't see… (Enter to send, Shift+Enter for a new line)"></textarea>
          <button class="btn sm rev-chat-send" type="submit">Send</button>
        </form>
      </details>`
@@ -66,6 +61,16 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
   const form = section.querySelector(".rev-chat-form") as HTMLFormElement;
   const input = section.querySelector(".rev-chat-input") as HTMLTextAreaElement;
   const send = section.querySelector(".rev-chat-send") as HTMLButtonElement;
+  // "/btw": side questions about the reviewer's conversation, in a panel over it. The reviewer
+  // never sees them, and they can be asked while it replies.
+  const side = new SideChat(section.querySelector(".rev-chat-view") as HTMLElement, () => input);
+  side.show({
+    key: `pr:${pr.org}/${pr.project}/${pr.repoId}/${pr.id}`,
+    owner: sessionId,
+    name: "The reviewer",
+    ask: (question: string, history: AsideTurn[]) =>
+      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history }).then((res: { answer?: string }) => res.answer || ""),
+  });
 
   let loaded = false;
   let pending = false;
@@ -73,9 +78,6 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
   let fingerprint = "";
   let findingCount: number | null = null;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastChat: ReviewerChat | null = null;
-  let asides: ChatAside[] = [];
-  let asideSeq = 0;
 
   function setStatus(text: string, error = false): void {
     status.textContent = text;
@@ -89,12 +91,11 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
   }
 
   function render(chat: ReviewerChat, toBottom = false): void {
-    lastChat = chat;
-    const next = chatFingerprint(chat, sentText, asides);
+    const next = chatFingerprint(chat, sentText);
     if (next === fingerprint) return;
     fingerprint = next;
     const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-    log.replaceChildren(...chatItems(chat, sentText, asides).map(itemElement));
+    log.replaceChildren(...chatItems(chat, sentText).map(itemElement));
     if (!chat.pending) void renderMermaid(log);
     if (toBottom || nearBottom || chat.pending) log.scrollTop = log.scrollHeight;
   }
@@ -136,34 +137,14 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     setStatus(chat.error ? "The reviewer did not reply: " + chat.error : "", !!chat.error);
   }
 
-  /**
-   * "/btw question": a side question answered from the reviewer's conversation. It can run while
-   * the reviewer is replying, and it stays on this page only: the reviewer never sees it.
-   */
-  async function ask(question: string): Promise<void> {
-    if (!question) return setStatus("/btw needs a question.", true);
-    if (!lastChat) return setStatus("Wait for the reviewer session to open.", true);
-    const id = ++asideSeq;
-    asides = [...asides, { id, question, after: lastChat.messages.length, answer: "", error: "" }].slice(-ASIDES_KEPT);
-    input.value = "";
-    setStatus("");
-    render(lastChat, true);
-    let done: Pick<ChatAside, "answer" | "error">;
-    try {
-      const res: { answer?: string } = await postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question });
-      done = { answer: res.answer?.trim() || "No answer.", error: "" };
-    } catch (e) {
-      done = { answer: "", error: (e as Error).message || "Could not answer." };
-    }
-    asides = asides.map((a) => (a.id === id ? { ...a, ...done } : a));
-    if (lastChat) render(lastChat);
-  }
-
   async function submit(): Promise<void> {
     const text = input.value.trim();
     if (!text) return;
     const question = asideQuestion(text);
-    if (question !== null) return ask(question);
+    if (question !== null) {
+      input.value = "";
+      return side.ask(question);
+    }
     if (pending) return;
     setBusy(true);
     setStatus("");

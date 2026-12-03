@@ -710,6 +710,13 @@ try {
     cmdLead.asideFails = new Error("model busy");
     await assert.rejects(lead.runLeadCommand("/btw again?"), /Could not answer: model busy/);
     cmdLead.asideFails = null;
+    // The side chat's panel asks with its earlier exchanges, since the runtime keeps none of them.
+    assert.deepEqual(await lead.askLeadAside("  and then?  ", [{ question: "what did I ask?", answer: "Aside." }]), {
+        answer: `Aside: ${cmdLead.asides.at(-1)}`,
+    });
+    assert.match(cmdLead.asides.at(-1), /Q: what did I ask\?\nA: Aside\.[\s\S]*follow-up: and then\?$/);
+    await assert.rejects(lead.askLeadAside("  ", []), /\/btw needs a question/);
+    assert.deepEqual([cmdLead.events.length, cmdLead.prompts.length], [eventsBefore, promptsBefore], "side chat questions aren't sent or saved");
     // /model is the app's: Current is what the session runs, then a switch.
     cmdLead.model = "claude-y";
     const leadPicker = await lead.runLeadCommand("/model");

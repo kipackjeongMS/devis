@@ -80,6 +80,8 @@ import {
   type SeenMessage,
 } from "./taskChatModel.js";
 import { createValidationPanel, type ValidationPanel } from "./taskValidation.js";
+import { SideChat, pruneSideChats, type SideChatTarget } from "./sideChat.js";
+import { asideQuestion, type AsideTurn } from "./sideChatModel.js";
 import { createPrCommentsPanel, type PrCommentsPanel } from "./taskPrComments.js";
 import { attachSplitter } from "./splitter.js";
 import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
@@ -312,7 +314,11 @@ export function pruneTaskModalState(taskIds: Set<string>, sessionIds: Set<string
   for (const key of [...answerDrafts.keys()]) if (!requestIds.has(key.replace(/^ans:/, ""))) answerDrafts.delete(key);
   for (const id of [...selectedByTask.keys()]) if (!taskIds.has(id)) selectedByTask.delete(id);
   for (const id of [...leftTabByTask.keys()]) if (!taskIds.has(id)) leftTabByTask.delete(id);
+  pruneSideChats((key) => !key.startsWith(WORKER_SIDE) || sessionIds.has(key.slice(WORKER_SIDE.length)));
 }
+
+/** Side chat threads for workers are keyed by this plus the session id. */
+const WORKER_SIDE = "worker:";
 
 export type LeftTab = "status" | "prs" | "validation" | "artifacts";
 const LEFT_TABS: readonly LeftTab[] = ["status", "prs", "validation", "artifacts"];
@@ -437,6 +443,8 @@ interface Modal {
   sigs: Record<string, string>;
   returnFocus: HTMLElement | null;
   hintError: string;
+  /** "/btw" questions about the shown worker's session, in a panel over its chat. */
+  side: SideChat;
 }
 
 let modal: Modal | null = null;
@@ -571,6 +579,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     sigs: {},
     returnFocus,
     hintError: "",
+    side: new SideChat(pane.view, () => pane.input),
   };
   const m = modal;
   // Split the way the last one was left (drag the border between the panels).
@@ -892,6 +901,7 @@ function render(): void {
   const w = currentWorker();
   if (w) syncLog(w);
   syncLive(w);
+  m.side.show(w ? workerSide(w) : null);
   region(
     "chatHead",
     JSON.stringify([w?.sessionId, w?.cwd, w?.label, !!task.folder, w && workerState(w), w?.activity, w?.busy, minute, w?.updatedAt, [...m.openingIde]]),
@@ -1740,17 +1750,40 @@ function errorNote(command: string, text: string): ChatNote {
   return { id: `n${++noteSeq}`, at: nowIso(), kind: "error", command, text, markdown: false, url: null, choiceCommand: "", options: [] };
 }
 
+/** The side chat on a worker's session. */
+function workerSide(w: TodayWorker): SideChatTarget {
+  const sessionId = w.sessionId;
+  return {
+    key: WORKER_SIDE + sessionId,
+    owner: sessionId,
+    name: w.label,
+    ask: (question: string, history: AsideTurn[]) =>
+      postJSON("/api/jarvis/workers/btw", { sessionId, question, history }).then((res: { answer?: string }) => res.answer || ""),
+  };
+}
+
 /**
  * Send what's typed (or `textOverride`). While the worker works, a message is queued for
  * after its turn, or with "now" (Ctrl+Enter, Send now) steered into it; commands run as before.
+ * "/btw" typed in the box goes to the side chat, even while a message is on its way.
  */
 async function submit(textOverride?: string, how: "send" | "now" = "send"): Promise<void> {
   const m = modal;
   const task = currentTask();
   const w = currentWorker();
-  if (!m || !task || !w || m.sending) return;
+  if (!m || !task || !w) return;
   const typed = textOverride === undefined;
   const raw = typed ? m.input.value : textOverride;
+  const aside = typed ? asideQuestion(raw) : null;
+  if (aside !== null) {
+    m.input.value = "";
+    draftsBySession.delete(w.sessionId);
+    autoSize(m.input);
+    hidePopup();
+    m.side.ask(aside);
+    return;
+  }
+  if (m.sending) return;
   // Images go with what's typed in the box, not with a chip or a picked command.
   const draft = typed ? (imageDrafts.get(w.sessionId) ?? null) : null;
   let intent = composerIntent(raw);
@@ -2106,6 +2139,7 @@ function onKeydown(e: KeyboardEvent): void {
     if (!m.dvLink.hidden && m.dvLink.contains(target)) return showLinkForm(false);
     if (m.validation?.escape(target)) return;
     if (m.prComments?.escape(target)) return;
+    if (m.pane.root.contains(target) && m.side.escape()) return;
     return dismiss();
   }
   if (target.closest("[data-ltab]") && onLeftTabKey(e)) return;

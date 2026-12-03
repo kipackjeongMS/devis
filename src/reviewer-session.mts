@@ -19,7 +19,7 @@ import {
 } from "./copilot-runtime.mjs";
 import { ADD_REVIEW_FINDINGS_SCHEMA, addReviewFindings } from "./review-publish.mjs";
 import { sharedMcpServers } from "./shared-playwright.mjs";
-import { askAside } from "./chat-commands.mjs";
+import { askAside, type AsideTurn } from "./chat-commands.mjs";
 import { chatMessagesFromEvents, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
 import type { WorkItem } from "./service-files.mjs";
 
@@ -287,12 +287,13 @@ export function sendReviewerChat(sessionId: string, scope: ReviewerScope, text: 
 /**
  * /btw in the reviewer chat: a side question answered from the session's conversation. It isn't
  * queued behind a reply in flight, and it isn't saved: the reviewer never sees it. The answer
- * comes from one model call with no tools, so text from the PR can't make it act.
+ * comes from one model call with no tools, so text from the PR can't make it act. A follow-up
+ * carries the side chat's earlier exchanges.
  */
-export async function askReviewerAside(sessionId: string, scope: ReviewerScope, question: string): Promise<string> {
+export async function askReviewerAside(sessionId: string, scope: ReviewerScope, question: string, history: AsideTurn[] = []): Promise<string> {
     const id = asReviewerSessionId(sessionId);
     if (!id) throw new Error("invalid reviewer session id");
-    return askAside(await acquire(id, scope), question);
+    return askAside(await acquire(id, scope), question, history);
 }
 
 /** Reopen a reviewer session in an interactive `agency copilot --resume` terminal. */
