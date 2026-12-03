@@ -4499,41 +4499,21 @@ button.rr-main { cursor: pointer; }
 .rdot.tone-run { box-shadow: 0 0 6px var(--accent-glow); }
 .ell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* The drawer: over the chat, never over the rail. Drag its left edge to resize. */
+/* The drawer: fills Devis's column, edge to edge like a panel, never over the other columns. */
 .jv-layer { position: absolute; inset: 0; z-index: 3; }
-.jv-scrim { position: absolute; inset: 0; background: var(--scrim-ink); }
 .jv-drawer {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  width: var(--drawer-w, min(880px, max(72%, 560px)));
-  max-width: calc(100% - 48px);
-  border-left: 1px solid var(--edge);
+  overflow: clip;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
   background: var(--surface-drawer);
-  box-shadow: -28px 0 56px rgb(0 0 0 / calc(.5 * var(--shade)));
 }
-.jv-drawer[data-kind="task"] { width: var(--drawer-w, min(1200px, max(88%, 560px))); }
 .jv-drawer:focus { outline: none; }
 .jv-layer.anim .jv-drawer { animation: drawer-in .22s cubic-bezier(.2, .8, .2, 1); }
-.jv-layer.anim .jv-scrim { animation: fade-in .22s ease-out; }
 @keyframes drawer-in { from { opacity: .4; transform: translateX(28px); } }
-.jv-grip { position: absolute; top: 0; bottom: 0; left: -4px; z-index: 2; width: 9px; cursor: col-resize; touch-action: none; }
-.jv-grip::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 4px;
-  width: 1px;
-  transition: background var(--t-fast) linear, box-shadow var(--t-fast) linear;
-}
-.jv-grip:hover::after,
-.jv-grip:active::after,
-.jv-grip:focus-visible::after { background: var(--accent); box-shadow: 0 0 8px var(--accent-glow); }
-.jv-grip:focus-visible { outline: none; }
 .jv-dhead { display: flex; flex: none; align-items: center; gap: 10px; min-height: 64px; padding: 0 12px 0 22px; border-bottom: 1px solid var(--divider); }
 .jv-dt { flex: 1 1 auto; min-width: 0; }
 .jv-dt h3 { margin: 0; overflow: hidden; color: var(--text-1); font: 600 17px/24px var(--font-display); text-overflow: ellipsis; white-space: nowrap; }
@@ -4746,9 +4726,6 @@ button.rr-main { cursor: pointer; }
   .jv-banner,
   .jv-devis { width: calc(100% - 24px); }
   .jv-overview .ov-narrative { max-height: min(24vh, 160px); }
-  .jv-drawer,
-  .jv-drawer[data-kind="task"] { width: 100%; max-width: 100%; border-left: 0; }
-  .jv-grip { display: none; }
   .jv-dhead { min-height: 56px; padding-left: 16px; }
   .ld-doc { padding: 16px 16px 28px; }
   .ld-air { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
@@ -7328,8 +7305,7 @@ html.lean *::after { -webkit-backdrop-filter: none !important; backdrop-filter: 
    over five opens of the task sheet, then none). */
 html.lean .tm:not(.is-embedded),
 html.lean .ask-dialog,
-html.lean .jv-layer.anim .jv-drawer,
-html.lean .jv-layer.anim .jv-scrim { animation: fade-in var(--t-fast) linear; }
+html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
 
 /* Reduced transparency: same layout and hues, but every glass layer turns opaque and nothing blurs. */
 @media (prefers-reduced-transparency: reduce) {

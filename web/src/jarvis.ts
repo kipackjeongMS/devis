@@ -10,7 +10,7 @@
 //   Layout   — every panel, Devis too, moves by its grip (or Alt+arrows) to any place in any
 //              column, and the gaps drag to resize; workspaceGrid.ts does that. On a narrow
 //              window Devis stands alone and the sections are a sheet behind the Overview button.
-//   Drawer   — opens over Devis's column, the others staying in view: a task (its timeline and
+//   Drawer   — fills Devis's column, the other columns staying in view: a task (its timeline and
 //              its Copilot workers), Communication (email and Teams chats), Meetings (recaps) or
 //              S360 (your action items).
 import { getJSON, postJSON, type ApiError } from "./api.js";
@@ -212,9 +212,6 @@ type Drawer = { kind: "task"; taskId: string; tab?: LeftTab } | { kind: "comms" 
 
 /** The rail's folded sections. */
 const RAIL_FOLD_KEY = "adoPrOps.workspace.railFolded";
-/** The drawer's width, in px, as the user last dragged it. */
-const DRAWER_WIDTH_KEY = "adoPrOps.workspace.drawerWidth";
-const DRAWER_MIN = 560;
 const SERVICE_KEY = "adoPrOps.jarvis.service";
 const OVERVIEW_KEY = "adoPrOps.jarvis.overviewCollapsed";
 /** When the user last opened Meetings: recaps after it make its badge. */
@@ -640,9 +637,7 @@ function mount(): void {
       })}
     </section>
     <div class="jv-layer" hidden>
-      <div class="jv-scrim" data-act="drawer-close"></div>
       <section class="jv-drawer" role="dialog" aria-modal="false" aria-labelledby="jv-dtitle" tabindex="-1">
-        <div class="jv-grip" role="separator" aria-orientation="vertical" aria-label="Resize the drawer" aria-valuemin="${DRAWER_MIN}" tabindex="0"></div>
         <header class="jv-dhead">
           <button type="button" class="icon-btn" data-act="drawer-back" title="Back" aria-label="Back" hidden>${svg("back")}</button>
           <div class="jv-dt"><h3 id="jv-dtitle"></h3><p class="jv-dmeta"></p></div>
@@ -757,7 +752,6 @@ function mount(): void {
   drawerActs = q(".jv-dacts");
   drawerBackBtn = q('[data-act="drawer-back"]');
   drawerBody = q(".jv-dbody");
-  wireGrip(q<HTMLElement>(".jv-grip"));
   needsMode = configNeedsIn();
   setNeedsPanel(needsPanelOn());
   // The panels go into their columns (or, on a narrow window, the overview sheet).
@@ -784,49 +778,6 @@ function mount(): void {
     service = serviceSelect.value;
     writePref(SERVICE_KEY, service);
     renderToday(true);
-  });
-}
-
-/** The drawer's left edge: drag it, or use Left and Right, to size the drawer. The width is kept. */
-function wireGrip(grip: HTMLElement): void {
-  const setWidth = (px: number, save: boolean): void => {
-    const max = Math.max(DRAWER_MIN, drawerLayer.clientWidth - 64);
-    const width = Math.round(Math.min(max, Math.max(DRAWER_MIN, px)));
-    root!.style.setProperty("--drawer-w", `${width}px`);
-    grip.setAttribute("aria-valuenow", String(width));
-    if (save) writePref(DRAWER_WIDTH_KEY, String(width));
-  };
-  const saved = Number(readPref(DRAWER_WIDTH_KEY, "0"));
-  if (saved >= DRAWER_MIN) root!.style.setProperty("--drawer-w", `${saved}px`);
-  grip.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    grip.setPointerCapture(e.pointerId);
-    const right = drawerLayer.getBoundingClientRect().right;
-    const move = (ev: PointerEvent): void => setWidth(right - ev.clientX, false);
-    const up = (): void => {
-      grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", up);
-      grip.removeEventListener("pointercancel", up);
-      setWidth(drawerEl.getBoundingClientRect().width, true);
-    };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", up);
-    grip.addEventListener("pointercancel", up);
-  });
-  grip.addEventListener("dblclick", () => {
-    root!.style.removeProperty("--drawer-w");
-    try {
-      localStorage.removeItem(DRAWER_WIDTH_KEY);
-    } catch {
-      /* private mode */
-    }
-  });
-  grip.addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    e.stopPropagation();
-    setWidth(drawerEl.getBoundingClientRect().width + (e.key === "ArrowLeft" ? 32 : -32), true);
   });
 }
 
