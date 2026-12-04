@@ -28,13 +28,16 @@ export interface AskThread extends SideThread {
 export const ASK_THREADS_KEPT = 30;
 
 /** The thread for `key`, made when there's none, and now the most recently opened. */
-export function askThread<T extends AskThread>(threads: Map<string, T>, key: string, make: () => T): T {
+export function askThread<T extends AskThread>(threads: Map<string, T>, key: string, make: () => T, onEvict?: (thread: T) => void): T {
   const thread = threads.get(key) ?? make();
   threads.delete(key);
   threads.set(key, thread);
   for (const [k, t] of threads) {
     if (threads.size <= ASK_THREADS_KEPT) break;
-    if (k !== key && !sideBusy(t)) threads.delete(k);
+    if (k !== key && !sideBusy(t)) {
+      threads.delete(k);
+      onEvict?.(t);
+    }
   }
   return thread;
 }

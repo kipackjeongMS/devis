@@ -21,7 +21,17 @@ export function fakeAsides(answer = async (parent, question) => {
             const stopped = new Promise((resolve) => { abort = resolve; });
             return {
                 sessionId: id,
-                rpc: { mode: { get: async () => "interactive" } },
+                rpc: {
+                    mode: { get: async () => "interactive" },
+                    model: {
+                        getCurrent: async () => ({ modelId: fork.model, reasoningEffort: fork.effort }),
+                        switchTo: async ({ modelId, reasoningEffort }) => {
+                            fork.model = modelId;
+                            fork.effort = reasoningEffort;
+                            return { deferred: false };
+                        },
+                    },
+                },
                 async sendAndWait({ prompt }) {
                     fork.prompts.push(prompt);
                     return { data: { content: await Promise.race([answer(fork.parent, prompt, config, id, fork), stopped]) } };

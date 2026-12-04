@@ -10,8 +10,7 @@
 // /api/ask-result:
 //   - default: a throwaway headless Copilot session, so the prompt carries the thread's earlier
 //     exchanges.
-//   - Elaborate on a finding whose review recorded a reviewer session: the server resumes that
-//     session, which already holds the PR context and the exchanges it answered.
+//   - Elaborate forks the reviewer's PR context once per finding, then resumes the finding's fork.
 import { el } from "./dom.js";
 import { icon } from "./icons.js";
 import { esc } from "./util.js";
@@ -19,6 +18,7 @@ import { postJSON, getJSON } from "./api.js";
 import { renderMarkdown } from "./markdown.js";
 import { renderMermaid } from "./mermaid.js";
 import { nextSideTurn, sideHistory, type AsideTurn } from "./sideChatModel.js";
+import { bindChatPicker, snapshot, turnChoice, type Choice, type Configuration } from "./chatPicker.js";
 import {
   addAskTurn,
   askThread,
@@ -38,7 +38,7 @@ const POLL_MS = 2000;
 const MAX_POLLS = 100; // ~3.3 min
 // Resuming the reviewer session replays its history before it answers, so give
 // that path a longer budget than a live in-session reply.
-const MAX_POLLS_REVIEWER = 150; // ~5 min
+const MAX_POLLS_REVIEWER = 950; // 30-minute side turn, plus resume and polling
 const FOLLOW_UP_PLACEHOLDER = "Ask a follow-up… (Enter to send, Shift+Enter for a new line)";
 const INPUT_MAX_PX = 200;
 
@@ -194,7 +194,7 @@ interface AskOptions {
   /**
    * Set both to offer the reviewer-session transport. The client names only the
    * PR — the server looks up the session that produced its review and, if there
-   * is one, resumes it with buildReviewerPrompt() instead of answering
+   * is one, forks its context for this finding with buildReviewerPrompt() instead of answering
    * buildPrompt() in a fresh session. Naming the PR rather than the
    * session keeps the resume target unforgeable from here.
    */
@@ -208,6 +208,12 @@ interface AskOptions {
 interface Thread extends AskThread {
   /** How to ask: the latest dialog's options for this thread's selection or finding. */
   opts: AskOptions;
+  id: string;
+  reviewer: string | null;
+  settings: Configuration;
+  sending?: Choice;
+  loading: boolean;
+  modelError: string;
 }
 
 const threads = new Map<string, Thread>();
@@ -222,6 +228,25 @@ function changed(thread: Thread): void {
   if (view && view.thread() === thread) view.paint();
 }
 
+function retire(thread: Thread): void {
+  if (thread.reviewer && thread.turns.length) void postJSON("/api/btw/end", { owner: thread.reviewer, thread: thread.id })
+    .catch((e) => console.warn("Finding chat cleanup:", e));
+}
+
+function makeThread(opts: AskOptions): Thread {
+  const t: Thread = { ...newAskThread(opts.key), opts, id: crypto.randomUUID(), reviewer: null, settings: snapshot(), loading: opts.prId != null, modelError: "" };
+  if (t.loading) {
+    const identity = { prId: String(opts.prId), org: opts.org || "", project: opts.project || "", repoId: opts.repoId || "" };
+    void getJSON("/api/reviewer-chat/model?" + new URLSearchParams(identity)).then((result) => {
+      t.settings = snapshot(result);
+      t.reviewer = result.owner || null;
+    }).catch((e) => {
+      t.modelError = `Couldn't read the reviewer's model: ${e.message}. Choose a model or use Copilot default.`;
+    }).finally(() => { t.loading = false; changed(t); });
+  }
+  return t;
+}
+
 /** Ask the thread's next question when none is out, one at a time so each sees the answers before it. */
 function pump(thread: Thread): void {
   if (!live(thread)) return;
@@ -229,6 +254,7 @@ function pump(thread: Thread): void {
   if (!turn) return;
   turn.state = "asking";
   turn.via = "";
+  thread.sending = { model: thread.settings.model, effort: thread.settings.effort };
   changed(thread);
   send(thread, turn)
     .then(
@@ -236,6 +262,7 @@ function pump(thread: Thread): void {
       (e) => Object.assign(turn, { state: "error", error: (e as Error).message || "Copilot couldn't answer." })
     )
     .finally(() => {
+      thread.sending = undefined;
       changed(thread);
       pump(thread);
     });
@@ -249,13 +276,18 @@ async function send(thread: Thread, turn: AskTurn): Promise<string> {
     askId,
     prompt: opts.buildPrompt(turn.question, history),
     attachments: opts.attachments ?? [],
+    selection: turnChoice(thread.settings, !!thread.reviewer),
   };
   if (opts.prId != null && opts.buildReviewerPrompt) {
     body.prId = opts.prId;
     body.org = opts.org;
     body.project = opts.project;
     body.repoId = opts.repoId;
-    body.reviewerPrompt = opts.buildReviewerPrompt(turn.question, history, reviewerHolds(thread.turns, turn.id));
+    body.thread = thread.id;
+    body.owner = thread.reviewer;
+    const holds = reviewerHolds(thread.turns, turn.id);
+    body.reviewerPrompt = opts.buildReviewerPrompt(turn.question, history, holds);
+    if (holds) body.initialReviewerPrompt = opts.buildReviewerPrompt(turn.question, history, false);
   }
   // The server picks the transport and reports it back, so the wait budget and
   // wording match the path that actually ran.
@@ -266,6 +298,10 @@ async function send(thread: Thread, turn: AskTurn): Promise<string> {
     throw new Error("Failed to send: " + e.message);
   }
   turn.via = res && res.via === "reviewer-session" ? "reviewer-session" : "fresh";
+  if (res?.owner) {
+    thread.reviewer = res.owner;
+    if (!live(thread)) { retire(thread); throw new Error("This chat was started over."); }
+  }
   changed(thread);
   const reviewer = turn.via === "reviewer-session";
   const maxPolls = reviewer ? MAX_POLLS_REVIEWER : MAX_POLLS;
@@ -278,7 +314,11 @@ async function send(thread: Thread, turn: AskTurn): Promise<string> {
     } catch {
       continue; // transient; keep polling
     }
-    if (result.status === "done") return String(result.answer || "");
+    if (result.status === "done") {
+      thread.settings.currentModel = result.currentModel || null;
+      thread.settings.currentEffort = result.currentEffort || null;
+      return String(result.answer || "");
+    }
     if (result.status === "error") throw new Error("Copilot couldn't answer: " + (result.error || "unknown error"));
   }
   throw new Error(reviewer ? "The reviewer session didn't respond in time." : "Copilot didn't respond in time.");
@@ -294,7 +334,7 @@ function turnHtml(t: AskTurn): string {
     t.state === "queued"
       ? "Waiting for the answer before it…"
       : t.via === "reviewer-session"
-        ? "Asking the session that reviewed this PR…"
+        ? "Asking in this finding’s copy of the reviewer chat…"
         : "Asking Copilot…";
   return `${question}<div class="chat-thinking"><span class="spinner"></span> ${wait}</div>`;
 }
@@ -310,8 +350,8 @@ function fitInput(ta: HTMLTextAreaElement): void {
 // configure it via AskOptions.
 function openAsk(opts: AskOptions): void {
   view?.close();
-  const make = (): Thread => Object.assign(newAskThread(opts.key), { opts });
-  let thread = askThread(threads, opts.key, make);
+  const make = (): Thread => makeThread(opts);
+  let thread = askThread(threads, opts.key, make, retire);
   thread.opts = opts;
 
   const overlay = el(`<div class="ask-overlay"></div>`);
@@ -326,6 +366,7 @@ function openAsk(opts: AskOptions): void {
     `</div>` +
     `<pre class="ask-snippet${opts.contextClass ? " " + opts.contextClass : ""}"><code>${esc(opts.context)}</code></pre>` +
     `<div class="ask-log" role="log" aria-live="polite" tabindex="0"></div>` +
+    `<div class="chat-tools"></div><div class="ask-model-status" role="status" hidden></div>` +
     `<form class="ask-form">` +
     `<textarea class="ask-q" rows="2" aria-label="Your question"></textarea>` +
     `<button type="submit" class="btn sm ask-send">${esc(opts.sendLabel)}</button>` +
@@ -337,9 +378,23 @@ function openAsk(opts: AskOptions): void {
   const newBtn = dialog.querySelector(".ask-new") as HTMLButtonElement;
   const closeBtn = dialog.querySelector(".ask-close") as HTMLButtonElement;
   const log = dialog.querySelector(".ask-log") as HTMLElement;
+  const sendBtn = dialog.querySelector<HTMLButtonElement>(".ask-send")!;
+  const modelStatus = dialog.querySelector<HTMLElement>(".ask-model-status")!;
+  const paintPicker = bindChatPicker(dialog.querySelector(".chat-tools")!, opts.title, () => ({
+    ...thread.settings, disabled: thread.loading, busy: !!thread.sending,
+    nextTurn: !!thread.sending && (thread.sending.model !== thread.settings.model || thread.sending.effort !== thread.settings.effort),
+  }), (choice) => {
+    Object.assign(thread.settings, choice);
+    thread.modelError = "";
+    paint();
+  });
 
   // Repaints only the turns that changed, so answers already shown (and their diagrams) stay put.
   function paint(): void {
+    paintPicker();
+    sendBtn.disabled = thread.loading;
+    modelStatus.textContent = thread.loading ? "Reading the reviewer’s model…" : thread.modelError;
+    modelStatus.hidden = !modelStatus.textContent;
     newBtn.disabled = !thread.turns.length;
     ta.placeholder = thread.turns.length ? FOLLOW_UP_PLACEHOLDER : opts.placeholder;
     const kept = new Set<string>();
@@ -395,7 +450,7 @@ function openAsk(opts: AskOptions): void {
 
   function submit(): void {
     const question = ta.value.trim();
-    if (!question) return;
+    if (!question || thread.loading) return;
     ta.value = "";
     thread.draft = "";
     fitInput(ta);
@@ -421,9 +476,10 @@ function openAsk(opts: AskOptions): void {
     fitInput(ta);
   });
   newBtn.addEventListener("click", () => {
+    retire(thread);
     threads.delete(opts.key);
     const draft = ta.value;
-    thread = askThread(threads, opts.key, make);
+    thread = askThread(threads, opts.key, make, retire);
     thread.draft = draft;
     paint();
     ta.focus();

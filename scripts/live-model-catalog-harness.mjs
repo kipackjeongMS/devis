@@ -45,6 +45,19 @@ assert.equal(m.effortProblem("gpt-x", "low", null), null, "without a catalog onl
 assert.equal(m.carriedEffort("gpt-x", "high", choices), "high");
 assert.equal(m.carriedEffort("haiku", "high", choices), "");
 assert.equal(m.carriedEffort("", "high", choices), "");
+const catalog = async () => choices;
+assert.equal(await m.chatSelection(undefined, catalog), undefined);
+assert.deepEqual(await m.chatSelection({ model: "", effort: "" }, catalog), { model: "", effort: "" });
+assert.deepEqual(await m.chatSelection({ model: "gpt-x", effort: "high" }, catalog), { model: "gpt-x", effort: "high" });
+await assert.rejects(m.chatSelection({ model: "haiku", effort: "high" }, catalog), /doesn't take/);
+await assert.rejects(m.chatSelection({ model: "absent", effort: "" }, catalog), /isn't available/);
+await assert.rejects(m.chatSelection({ model: "", effort: "low" }, catalog), /Choose a model/);
+await assert.rejects(m.chatSelection(null, catalog), /Expected a model/);
+const { oneShotConfig } = await import("../copilot-runtime.mjs");
+const fresh = oneShotConfig(await m.chatSelection({ model: "gpt-x", effort: "high" }, catalog));
+assert.deepEqual([fresh.model, fresh.reasoningEffort], ["gpt-x", "high"], "fresh Ask passes both choices to SDK session creation");
+const defaults = oneShotConfig({ model: "", effort: "" });
+assert.deepEqual([defaults.model, defaults.reasoningEffort], [undefined, undefined], "Copilot chooses the default for a fresh session");
 
 const switched = [];
 const session = {

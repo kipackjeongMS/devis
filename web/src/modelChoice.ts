@@ -42,6 +42,8 @@ export interface PickerState {
   catalog: ModelChoice[] | null;
   /** A turn is running: a switch applies when it ends. */
   busy: boolean;
+  /** A local thread's choice changed after its current request was sent. */
+  nextTurn?: boolean;
   /** A switch is on its way. */
   switching: boolean;
   /** No session to set one for yet. */
@@ -88,7 +90,7 @@ export function pickerView(s: PickerState): PickerView {
     : null;
   // A choice that doesn't match what runs waits for the turn to end (or for the session to resume).
   const differs = !!s.model && !!s.currentModel && (s.model !== s.currentModel || (s.effort || "") !== (s.currentEffort || ""));
-  const note = s.switching ? "Switching…" : differs && s.busy ? "after this turn" : "";
+  const note = s.switching ? "Switching…" : (s.nextTurn ?? (differs && s.busy)) ? "after this turn" : "";
   return {
     models,
     efforts,

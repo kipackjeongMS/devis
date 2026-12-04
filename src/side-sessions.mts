@@ -5,6 +5,7 @@ import { explainCopilotError, getCopilotClient, replyText, sendAndSettle } from 
 import { chatMessagesFromEvents, type EventLike } from "./chat-transcript.mjs";
 import { JarvisError, setMeta, savedAsideForks } from "./jarvis-store.mjs";
 import type { WorkItem } from "./service-files.mjs";
+import { sessionModelState, switchSessionModel, type ModelSelection, type ModelState } from "./models.mjs";
 
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const KEEP_MS = 24 * 60 * 60_000;
@@ -68,6 +69,8 @@ function bindConfig(config: ResumeSessionConfig, scope: SideScope): ResumeSessio
 interface Thread {
     key: string;
     parent: string;
+    lane: "btw" | "elaborate";
+    selection?: ModelSelection;
     id?: string;
     run?: Promise<string>;
     session?: CopilotSession;
@@ -76,7 +79,7 @@ interface Thread {
     closing?: Promise<void>;
 }
 const threads = new Map<string, Thread>();
-const activeParents = new Set<string>();
+const activeParents = new Map<string, string>();
 let shuttingDown = false;
 // An end request may arrive before the first ask has finished attaching its parent.
 const retired = new Map<string, number>();
@@ -101,7 +104,13 @@ export async function recoverAsideForks(): Promise<void> {
     }
 }
 
-async function run(t: Thread, parent: CopilotSession, config: () => Promise<ResumeSessionConfig>, question: string, initialPrompt: string): Promise<string> {
+export interface ForkOptions {
+    selection?: ModelSelection;
+    onModel?: (state: ModelState) => void;
+    lane?: Thread["lane"];
+}
+
+async function run(t: Thread, parent: CopilotSession, config: () => Promise<ResumeSessionConfig>, question: string, initialPrompt: string, settings: ForkOptions): Promise<string> {
     const stop = t.stop!;
     let session: CopilotSession | undefined;
     const fresh = !t.id;
@@ -121,11 +130,25 @@ async function run(t: Thread, parent: CopilotSession, config: () => Promise<Resu
         }
         const scope = { parent: t.parent, signal: stop.signal, waiting: 0 };
         const options = bindConfig(await config(), scope);
+        // Refresh tools and permissions every turn, but take the parent's model only once.
+        const choice = settings.selection ?? t.selection ?? { model: options.model || "", effort: options.reasoningEffort || "" };
+        options.model = choice.model || undefined;
+        options.reasoningEffort = (choice.effort || undefined) as ResumeSessionConfig["reasoningEffort"];
         stop.signal.throwIfAborted();
         session = await runtime.resume(t.id!, options);
         t.session = session;
         stop.signal.throwIfAborted();
         if (await session.rpc.mode.get() === "autopilot") await session.rpc.mode.set({ mode: "interactive", expectedMode: "autopilot" });
+        if (choice.model) {
+            const now = await sessionModelState(session);
+            if (now.model !== choice.model || (now.effort || "") !== choice.effort) {
+                if ((await switchSessionModel(session, choice.model, choice.effort)).deferred) {
+                    throw new JarvisError("The side session hasn't switched models yet. Try again when it is idle.", 409);
+                }
+            }
+        }
+        t.selection = choice;
+        if (settings.onModel) settings.onModel(await sessionModelState(session));
         stop.signal.throwIfAborted();
         const answer = replyText(await sendAndSettle(session, { prompt: fresh ? initialPrompt : question }, TURN_MS, {
             signal: stop.signal, waiting: () => scope.waiting > 0,
@@ -159,25 +182,27 @@ function close(t: Thread): Promise<void> {
     return t.closing;
 }
 
-export async function askFork(parent: CopilotSession, config: () => Promise<ResumeSessionConfig>, question: string, thread: unknown, initialPrompt = question): Promise<string> {
+export async function askFork(parent: CopilotSession, config: () => Promise<ResumeSessionConfig>, question: string, thread: unknown, initialPrompt = question, settings: ForkOptions = {}): Promise<string> {
     if (shuttingDown) throw new JarvisError("Devis is shutting down.", 503);
     if (thread !== undefined && (typeof thread !== "string" || !UUID.test(thread))) throw new JarvisError("Invalid side thread.");
     const key = typeof thread === "string" ? thread : randomUUID();
     if ([parent.sessionId, `${parent.sessionId}:${key}`].some((k) => (retired.get(k) || 0) > Date.now())) {
         throw new JarvisError("The side chat was closed.", 409);
     }
-    const t: Thread = threads.get(key) || { key, parent: parent.sessionId };
-    if (t.parent !== parent.sessionId || t.closing) throw new JarvisError("This side chat belongs to a different or closed session.", 409);
-    if (activeParents.has(t.parent)) throw new JarvisError("A side question is still being answered here.", 409);
-    activeParents.add(t.parent);
+    const lane = settings.lane ?? "btw";
+    const t: Thread = threads.get(key) || { key, parent: parent.sessionId, lane };
+    if (t.parent !== parent.sessionId || t.lane !== lane || t.closing) throw new JarvisError("This side chat belongs to a different or closed session.", 409);
+    const lock = `${lane}:${t.parent}`;
+    if (activeParents.has(lock)) throw new JarvisError("A side question is still being answered here.", 409);
+    activeParents.set(lock, t.parent);
     threads.set(key, t);
     clearTimeout(t.expiry);
     t.stop = new AbortController();
-    t.run = run(t, parent, config, question, initialPrompt);
+    t.run = run(t, parent, config, question, initialPrompt, settings);
     try {
         return await t.run;
     } finally {
-        activeParents.delete(t.parent);
+        activeParents.delete(lock);
         t.run = undefined;
         t.stop = undefined;
         if (!t.closing) {
@@ -201,7 +226,7 @@ export async function endParentAsides(parent: string): Promise<void> {
 }
 
 export function asideActivity(): WorkItem[] {
-    return [...activeParents].map((id) => ({ kind: "other", label: `Side chat (${id.slice(0, 8)})` }));
+    return [...activeParents.values()].map((id) => ({ kind: "other", label: `Side chat (${id.slice(0, 8)})` }));
 }
 
 export async function closeAllAsides(): Promise<void> {

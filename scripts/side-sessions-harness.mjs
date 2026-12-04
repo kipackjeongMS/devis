@@ -15,7 +15,10 @@ const { fakeAsides } = await import("./fake-aside.mjs");
 const initial = [{ type: "user.message", data: { content: "Remember the blue door." } }];
 const parent = { sessionId: randomUUID(), getEvents: async () => initial };
 const ticket = randomUUID();
+let parentModel = "parent-model";
 const config = async () => ({
+    model: parentModel,
+    reasoningEffort: "low",
     tools: [{ name: "fixture", handler: (_, invocation) => `${invocation.sessionId}:${sideInvocation.getStore().parent}` }],
     mcpServers: { fixtures: { type: "http", url: "http://localhost/test", tools: ["read"] } },
     skillDirectories: ["fixture-skills"],
@@ -27,6 +30,13 @@ let cancelled = false;
 const { forks, released, removed } = fakeAsides(async (_parent, prompt, options, id, fork) => {
     assert.deepEqual(options.mcpServers, (await config()).mcpServers);
     assert.deepEqual(options.skillDirectories, ["fixture-skills"]);
+    if (prompt === "Second") assert.equal(options.model, "parent-model", "repainting the parent cannot switch an existing fork");
+    if (prompt === "Local") {
+        assert.equal(options.model, "local-model");
+        assert.equal(options.reasoningEffort, "high");
+        assert.equal(fork.model, "local-model", "the answering handle actually switched");
+        assert.equal(fork.effort, "high");
+    }
     assert.equal(await options.tools[0].handler({}, { sessionId: id }), `${parent.sessionId}:${parent.sessionId}`);
     assert.equal((await options.onPermissionRequest({ kind: "shell" }, { sessionId: id })).kind, "reject");
     if (prompt === "Wait") {
@@ -46,8 +56,11 @@ try {
     assert.notEqual(child, parent.sessionId);
     assert.deepEqual(released, [child], "idle disconnect does not delete the thread");
     assert.deepEqual((await savedAsideForks()).map(({ id, parent }) => [id, parent]), [[child, parent.sessionId]]);
+    parentModel = "changed-parent";
     assert.match(await askFork(parent, config, "Second", ticket, "Duplicated history"), /First\|Second$/);
     assert.deepEqual(released, [child, child], "follow-up resumed the same child without re-sending history");
+    await askFork(parent, config, "Local", ticket, "Local", { selection: { model: "local-model", effort: "high" } });
+    assert.equal(parentModel, "changed-parent");
     const other = { ...parent, sessionId: randomUUID() };
     await assert.rejects(askFork(other, config, "Crossed", ticket), /different or closed/);
     await endAsideThread(other.sessionId, ticket);
@@ -60,11 +73,23 @@ try {
     const aborted = assert.rejects(pending, /side chat was closed/i);
     await waiting;
     assert.equal(asideActivity().length, 1, "active side work keeps the service alive");
+    // Elaborate has the same verified PR identity as /btw, but a separate fork and model.
+    const finding = randomUUID();
+    const answer = await askFork(parent, config, "Finding", finding, "Finding with history", {
+        lane: "elaborate", selection: { model: "finding-model", effort: "low" },
+    });
+    assert.match(answer, /blue door.*Finding with history/);
+    const findingChild = [...forks.keys()].find((id) => id !== child);
+    assert.equal(forks.get(findingChild).model, "finding-model");
+    assert.equal(forks.get(child).model, "local-model");
+    assert.ok(!forks.get(child).prompts.includes("Finding with history"));
+    await assert.rejects(askFork(parent, config, "Cross lane", finding), /different or closed/);
+    await endAsideThread(parent.sessionId, finding);
     await assert.rejects(askFork(parent, config, "Race", ticket), /still being answered/);
     await Promise.all([endAsideThread(parent.sessionId, ticket), endAsideThread(parent.sessionId, ticket)]);
     await aborted;
     assert.ok(cancelled, "pending question was cancelled");
-    assert.deepEqual(removed, [child], "duplicate end deletes only once");
+    assert.deepEqual(removed, [findingChild, child], "duplicate end deletes only once");
     assert.deepEqual(await savedAsideForks(), []);
     await assert.rejects(askFork(parent, config, "Late old ask", ticket), /closed/);
 

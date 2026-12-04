@@ -3,7 +3,8 @@
 // differs (how the model switches, how a prompt command starts a turn).
 
 import type { CopilotSession, ResumeSessionConfig } from "@github/copilot-sdk";
-import { askFork } from "./side-sessions.mjs";
+import { askFork, type ForkOptions } from "./side-sessions.mjs";
+import type { ModelSelection, ModelState } from "./models.mjs";
 import { JarvisError } from "./jarvis-store.mjs";
 
 export interface ChatCommand {
@@ -146,10 +147,16 @@ export function asidePrompt(question: string, history: AsideTurn[]): string {
 }
 
 /** A new fork takes the parent's saved context; a retained fork already has its side exchanges. */
-export async function askAside(session: CopilotSession, question: string, config: () => Promise<ResumeSessionConfig>, thread?: unknown, history: AsideTurn[] = []): Promise<string> {
+export async function askAside(session: CopilotSession, question: string, config: () => Promise<ResumeSessionConfig>, thread?: unknown, history: AsideTurn[] = [], settings?: ForkOptions): Promise<string> {
     const asked = question.trim();
     if (!asked) throw new JarvisError("/btw needs a question.");
-    return askFork(session, config, asked, thread, asidePrompt(asked, history));
+    return askFork(session, config, asked, thread, asidePrompt(asked, history), settings);
+}
+
+export async function asideReply(selection: ModelSelection | undefined, run: (settings: ForkOptions) => Promise<string>) {
+    let active: ModelState | undefined;
+    const answer = await run({ selection, onModel: selection && ((state) => { active = state; }) });
+    return { answer, ...(active && { currentModel: active.model, currentEffort: active.effort }) };
 }
 
 export function note(text: string, markdown = false, url: string | null = null): CommandOutcome {

@@ -50,7 +50,7 @@ import { loadModelCatalog, modelCatalog } from "./modelCatalog.js";
 import { SlashList, commandHint } from "./chatSlash.js";
 import { NOTES_KEPT, composerIntent, noteFromOutcome, pendingShown, type ChatCommand, type ChatNote, type CommandOutcome } from "./taskChatModel.js";
 import { SideChat, dropSideChat } from "./sideChat.js";
-import { asideQuestion, type AsideTurn } from "./sideChatModel.js";
+import { asideQuestion } from "./sideChatModel.js";
 import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
 import { stepsSig, type ChatStep } from "./chatSteps.js";
 import { effortLabel, nextChoice, type PickerState } from "./modelChoice.js";
@@ -1187,8 +1187,9 @@ function showLeadSide(): void {
     key: "lead",
     owner,
     name: "Devis",
-    ask: (question: string, history: AsideTurn[], thread: string) =>
-      postJSON("/api/jarvis/lead/btw", { question, history, thread, owner }, { timeoutMs: 0 }).then((res: { answer?: string }) => res.answer || ""),
+    configuration: leadPickerState,
+    ask: (question, history, thread, selection) =>
+      postJSON("/api/jarvis/lead/btw", { question, history, thread, owner, selection }, { timeoutMs: 0 }),
   });
 }
 

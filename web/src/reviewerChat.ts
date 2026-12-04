@@ -10,7 +10,8 @@ import { toast } from "./toast.js";
 import { chatFingerprint, chatItems, type ChatItem, type ReviewerChat } from "./reviewerChatModel.js";
 import { stepsHtml, wireSteps } from "./chatSteps.js";
 import { SideChat } from "./sideChat.js";
-import { asideQuestion, type AsideTurn } from "./sideChatModel.js";
+import { asideQuestion } from "./sideChatModel.js";
+import { bindChatPicker, snapshot, type Choice, type Configuration } from "./chatPicker.js";
 import type { PR } from "./types.js";
 
 const POLL_MS = 1500;
@@ -50,6 +51,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
          <div class="rev-chat-log" role="log" aria-live="polite"></div>
          <div class="rev-chat-status" role="status"></div>
        </div>
+       <div class="chat-tools rev-chat-picker"></div>
        <form class="rev-chat-form">
          <textarea class="rev-chat-input" rows="2" aria-label="Message the reviewer"
            placeholder="Ask a follow-up, or /btw for a side chat the reviewer won't see… (Enter to send, Shift+Enter for a new line)"></textarea>
@@ -64,6 +66,11 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
   const form = section.querySelector(".rev-chat-form") as HTMLFormElement;
   const input = section.querySelector(".rev-chat-input") as HTMLTextAreaElement;
   const send = section.querySelector(".rev-chat-send") as HTMLButtonElement;
+  let settings = snapshot();
+  let switching = false;
+  let revision = 0;
+  const paintPicker = bindChatPicker(section.querySelector(".rev-chat-picker")!, "The reviewer",
+    () => ({ ...settings, busy: pending, disabled: !loaded, switching }), (choice) => void choose(choice));
   // "/btw": side questions about the reviewer's conversation, in a panel over it. The reviewer
   // never sees them, and they can be asked while it replies.
   const side = new SideChat(section.querySelector(".rev-chat-view") as HTMLElement, () => input);
@@ -71,8 +78,9 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     key: `pr:${pr.org}/${pr.project}/${pr.repoId}/${pr.id}`,
     owner: sessionId,
     name: "The reviewer",
-    ask: (question: string, history: AsideTurn[], thread: string) =>
-      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history, thread, owner: sessionId }, { timeoutMs: 0 }).then((res: { answer?: string }) => res.answer || ""),
+    configuration: () => settings,
+    ask: (question, history, thread, selection) =>
+      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history, thread, selection, owner: sessionId }, { timeoutMs: 0 }),
   });
 
   let loaded = false;
@@ -89,8 +97,27 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
 
   function setBusy(busy: boolean): void {
     pending = busy;
-    send.disabled = busy;
+    send.disabled = busy || switching || !loaded;
     send.textContent = busy ? "Waiting…" : "Send";
+    paintPicker();
+  }
+
+  async function choose(selection: Choice): Promise<void> {
+    switching = true;
+    revision++;
+    setBusy(pending);
+    try {
+      const response: Configuration & { deferred: boolean } = await postJSON("/api/reviewer-chat/model", { ...prIdentity(pr), owner: sessionId, selection });
+      settings = snapshot(response);
+      if (response.deferred) toast("The reviewer switches when this answer ends.", "ok");
+      else if (!selection.model && response.currentModel) toast(`This conversation stays on ${response.currentModel}. New sessions use the Copilot default.`, "ok");
+    } catch (e) {
+      toast(`Could not change the reviewer's model: ${(e as Error).message}`, "err");
+    } finally {
+      switching = false;
+      revision++;
+      setBusy(pending);
+    }
   }
 
   function render(chat: ReviewerChat, toBottom = false): void {
@@ -118,6 +145,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = null;
     if (!section.isConnected) return;
+    const whenRead = revision;
     let chat: ReviewerChat;
     try {
       chat = await getJSON("/api/reviewer-chat?" + new URLSearchParams(prIdentity(pr)).toString());
@@ -127,6 +155,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
       return;
     }
     loaded = true;
+    if (!switching && revision === whenRead && chat.configuration) settings = snapshot(chat.configuration);
     render(chat);
     trackFindings(chat);
     if (chat.pending) {
@@ -142,7 +171,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
 
   async function submit(): Promise<void> {
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || !loaded || switching) return;
     const question = asideQuestion(text);
     if (question !== null) {
       input.value = "";
@@ -165,6 +194,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
 
   section.addEventListener("toggle", () => {
     if (!section.open || loaded) return;
+    setBusy(false);
     setStatus("Opening the reviewer session…");
     void load();
   });

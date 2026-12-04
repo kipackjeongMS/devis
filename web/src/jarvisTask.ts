@@ -81,7 +81,7 @@ import {
 } from "./taskChatModel.js";
 import { createValidationPanel, type ValidationPanel } from "./taskValidation.js";
 import { SideChat, pruneSideChats, type SideChatTarget } from "./sideChat.js";
-import { asideQuestion, type AsideTurn } from "./sideChatModel.js";
+import { asideQuestion } from "./sideChatModel.js";
 import { createPrCommentsPanel, type PrCommentsPanel } from "./taskPrComments.js";
 import { attachSplitter } from "./splitter.js";
 import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
@@ -1757,8 +1757,9 @@ function workerSide(w: TodayWorker): SideChatTarget {
     key: WORKER_SIDE + sessionId,
     owner: sessionId,
     name: w.label,
-    ask: (question: string, history: AsideTurn[], thread: string) =>
-      postJSON("/api/jarvis/workers/btw", { sessionId, question, history, thread }, { timeoutMs: 0 }).then((res: { answer?: string }) => res.answer || ""),
+    configuration: () => workerPickerState(w),
+    ask: (question, history, thread, selection) =>
+      postJSON("/api/jarvis/workers/btw", { sessionId, question, history, thread, selection }, { timeoutMs: 0 }),
   };
 }
 

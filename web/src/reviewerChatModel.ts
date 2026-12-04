@@ -1,6 +1,7 @@
 // Pure view model for the reviewer chat (no DOM), so it can be tested headless.
 
 import { stepsSig, type ChatStep } from "./chatSteps.js";
+import type { Configuration } from "./chatPicker.js";
 
 export interface ChatMessage {
   id: string;
@@ -12,6 +13,7 @@ export interface ChatMessage {
 }
 
 export interface ReviewerChat {
+  configuration?: Configuration;
   messages: ChatMessage[];
   pending: boolean;
   partial: string;

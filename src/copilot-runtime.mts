@@ -15,12 +15,14 @@
 // Every session has tool search on (withToolSearch), so the MCP servers' tool definitions
 // load only as the model looks them up instead of filling its prompt.
 
+import { sessionModelState, type ModelState } from "./session-model.mjs";
 import {
     CopilotClient,
     RuntimeConnection,
     type CopilotSession,
     type MCPServerConfig,
     type MessageOptions,
+    type SessionConfig,
     type PermissionHandler,
     type ToolSearchConfig,
 } from "@github/copilot-sdk";
@@ -536,23 +538,31 @@ export async function sendAndSettle(session: SettleSession, message: MessageOpti
 
 export interface OneShotOptions {
     model?: string;
+    effort?: string;
+    onModel?: (state: ModelState) => void;
     attachments?: MessageOptions["attachments"];
     timeoutMs?: number;
+}
+
+export function oneShotConfig(options: OneShotOptions): SessionConfig {
+    const model = options.model?.trim();
+    return {
+        clientName: CLIENT_NAME,
+        workingDirectory: sessionWorkingDirectory(),
+        model: model && model !== "auto" ? model : undefined,
+        reasoningEffort: (options.effort || undefined) as SessionConfig["reasoningEffort"],
+        skipCustomInstructions: true,
+        mcpServers: sharedMcpServers(),
+        onPermissionRequest: reviewPermissionHandler,
+    };
 }
 
 /** Answer one prompt in a throwaway session that is deleted afterwards. */
 export function runOneShot(prompt: string, options: OneShotOptions = {}): Promise<string> {
     return withCopilotClient(async (client) => {
-        const model = options.model?.trim();
-        const session = await client.createSession({
-            clientName: CLIENT_NAME,
-            workingDirectory: sessionWorkingDirectory(),
-            model: model && model !== "auto" ? model : undefined,
-            skipCustomInstructions: true,
-            mcpServers: sharedMcpServers(),
-            onPermissionRequest: reviewPermissionHandler,
-        });
+        const session = await client.createSession(oneShotConfig(options));
         try {
+            if (options.onModel) options.onModel(await sessionModelState(session));
             const reply = await sendAndSettle(
                 session,
                 { prompt, attachments: options.attachments },

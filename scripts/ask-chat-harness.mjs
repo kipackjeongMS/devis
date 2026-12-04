@@ -91,13 +91,36 @@ async function inPage() {
     const results = new Map();
     let via = "reviewer-session";
     let unexpected = [];
+    const reviewerId = "abc00000-0000-4000-8000-000000000001";
+    let reviewerModel = { model: "fixture-model", effort: "low", currentModel: "fixture-model", currentEffort: "low" };
+    const sidePosts = [], releases = [], ended = [];
     window.fetch = async (path, opts) => {
         const url = new URL(path, location.href);
         let data;
-        if (url.pathname === "/api/ask") {
+        if (url.pathname === "/api/models") {
+            data = { catalog: [{ id: "fixture-model", efforts: ["low", "high"] }, { id: "fast-model", efforts: [] }] };
+        } else if (url.pathname === "/api/reviewer-chat/model") {
+            if (opts.method === "POST") {
+                const { selection, owner } = JSON.parse(opts.body);
+                check("reviewer switch names the expected parent", owner === reviewerId);
+                reviewerModel = { ...selection, currentModel: selection.model, currentEffort: selection.effort };
+            }
+            data = { ...reviewerModel, owner: reviewerId };
+        } else if (url.pathname === "/api/reviewer-chat") {
+            data = { messages: [], pending: false, configuration: reviewerModel };
+        } else if (url.pathname === "/api/reviewer-chat/btw") {
+            const body = JSON.parse(opts.body);
+            sidePosts.push(body);
+            data = await new Promise((resolve) => releases.push(() => resolve({
+                answer: "Side answer", currentModel: body.selection.model, currentEffort: body.selection.effort,
+            })));
+        } else if (url.pathname === "/api/btw/end") {
+            ended.push(JSON.parse(opts.body));
+            data = { ok: true };
+        } else if (url.pathname === "/api/ask") {
             const body = JSON.parse(opts.body);
             posts.push(body);
-            data = { ok: true, via: body.reviewerPrompt ? via : "fresh" };
+            data = { ok: true, via: body.reviewerPrompt ? via : "fresh", owner: body.reviewerPrompt && via === "reviewer-session" ? reviewerId : null };
         } else if (url.pathname === "/api/ask-result") {
             data = results.get(url.searchParams.get("askId")) || { status: "pending" };
         } else {
@@ -129,6 +152,11 @@ async function inPage() {
     };
 
     openElaborateModal(pr, file, finding);
+    await until("Elaborate inherits the reviewer model", () => $('.ask-chat [data-model-pick="model"]')?.value === "fixture-model");
+    const effortPick = $('.ask-chat [data-model-pick="effort"]');
+    check("Elaborate inherits reviewer effort", effortPick?.value === "low");
+    effortPick.value = "high";
+    effortPick.dispatchEvent(new Event("change", { bubbles: true }));
     check("the dialog opens as a chat", !!$(".ask-dialog.ask-chat") && $(".ask-dialog").getAttribute("aria-label") === "Elaborate");
     check("the comment stays on top", $(".ask-snippet").textContent.includes("The loop never ends."));
     check("an empty thread shows no log", getComputedStyle($(".ask-log")).display === "none");
@@ -138,13 +166,14 @@ async function inPage() {
     check("Shift+Enter starts a new line", !enter({ shiftKey: true }).defaultPrevented && posts.length === 0);
     check("Enter sends", enter().defaultPrevented);
     await until("the first question goes out", () => posts.length === 1);
+    check("the chosen model and effort are sent with the question", posts[0].selection?.model === "fixture-model" && posts[0].selection?.effort === "high");
     check("the box clears after sending", box().value === "");
     check("the question shows in the log", turns().length === 1 && turns()[0].querySelector(".chat-msg.user").textContent.startsWith("Explain this review comment"));
     check("the first reviewer prompt is the full one", posts[0].reviewerPrompt.startsWith("You previously reviewed Azure DevOps PR #7") &&
         !posts[0].reviewerPrompt.includes("Earlier in this conversation"));
     check("the first fresh prompt has no earlier exchanges", !posts[0].prompt.includes("Earlier in this conversation"));
     check("the PR is named, not the session", posts[0].prId === 7 && posts[0].org === "o" && posts[0].repoId === "r");
-    await until("the reviewer wording", () => /Asking the session that reviewed this PR/.test(turns()[0].textContent));
+    await until("the reviewer fork wording", () => /copy of the reviewer chat/.test(turns()[0].textContent));
     answer(0, "**First** answer");
     await until("the first answer", () => !!turns()[0].querySelector(".chat-msg.assistant.md strong"));
     check("the answer renders as markdown", turns()[0].querySelector(".chat-msg.assistant strong").textContent === "First");
@@ -200,6 +229,7 @@ async function inPage() {
     check("reopening shows the thread", turns().length === 4);
     await until("the answer that landed while closed", () => turns()[3].textContent.includes("Done while closed."));
     check("reopening keeps the draft", box().value === "half typed");
+    check("reopening keeps this thread's local effort", $('.ask-chat [data-model-pick="effort"]')?.value === "high");
 
     // New chat starts over and throws away an answer still out.
     type("Lost?");
@@ -215,6 +245,8 @@ async function inPage() {
     enter();
     await until("the new thread asks", () => posts.length === 7);
     check("the new thread has no history", !posts[6].prompt.includes("Earlier in this conversation") && posts[6].reviewerPrompt.startsWith("You previously reviewed"));
+    check("new finding thread retires the previous fork and inherits again", posts[6].thread !== posts[0].thread &&
+        ended.some((e) => e.thread === posts[0].thread && e.owner === reviewerId) && posts[6].selection.effort === "low");
     answer(6, "Fine.");
     await until("the new thread's answer", () => !!turns()[0]?.querySelector(".chat-msg.assistant"));
 
@@ -238,11 +270,16 @@ async function inPage() {
     // Ask Copilot keeps its own thread per selection and never names the reviewer session.
     const sel = { anchor: { side: "right", startLine: 10, endLine: 12 }, snippet: "for (;;) {\n  go();\n}" };
     openAskModal(pr, file, sel);
+    check("Ask Copilot has its own picker", $('.ask-chat [data-model-pick="model"]')?.value === "");
+    const pick = (select, value) => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); };
+    pick($('.ask-chat [data-model-pick="model"]'), "fixture-model");
+    pick($('.ask-chat [data-model-pick="effort"]'), "low");
     check("a selection has its own thread", turns().length === 0 && box().value === "");
     check("Ask Copilot names the lines", $(".ask-loc").textContent === "export.ts:10–12 · right");
     type("What does this do?");
     enter();
     await until("the selection question goes out", () => posts.length === 16);
+    check("fresh Ask sends its choice", posts[15].selection.model === "fixture-model" && posts[15].selection.effort === "low");
     check("Ask Copilot sends the selection and no reviewer prompt",
         !("reviewerPrompt" in posts[15]) && posts[15].attachments[0].type === "selection" && posts[15].attachments[0].text === sel.snippet);
     answer(15, "Loops.");
@@ -258,6 +295,41 @@ async function inPage() {
     openElaborateModal(pr, file, finding);
     check("the finding's thread is still there", turns().length === 9);
     escape();
+    const { reviewerChatSection } = await import("/reviewerChat.js");
+    const section = reviewerChatSection(pr, reviewerId);
+    document.body.append(section);
+    section.open = true;
+    const model = (surface) => $(`${surface} [data-model-pick="model"]`);
+    const effort = (surface) => $(`${surface} [data-model-pick="effort"]`);
+    const main = ".rev-chat-picker", side = ".side-chat";
+    await until("reviewer controls load the review model", () => model(main)?.value === "fixture-model");
+    pick(model(main), "fast-model");
+    await until("the reviewer actually switched before /btw opens", () => reviewerModel.model === "fast-model" && !model(main).disabled);
+    const input = $(".rev-chat-input");
+    const submit = (node, text) => { node.value = text; node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true })); };
+    submit(input, "/btw First");
+    await until("the side fork receives the parent's selection at opening", () => sidePosts[0]?.selection.model === "fast-model");
+    pick(model(main), "fixture-model");
+    await until("parent acknowledges its model switch", () => reviewerModel.model === "fixture-model" && !model(main).disabled);
+    check("changing the parent doesn't change the open side chat", model(side).value === "fast-model");
+    pick(model(side), "fixture-model");
+    pick(effort(side), "high");
+    check("mid-turn switch is explicit and stays local", $(side + " .chat-pick-note")?.textContent === "after this turn" && reviewerModel.effort === "");
+    submit($(".side-chat-input"), "Next");
+    check("a follow-up waits for the fork", sidePosts.length === 1);
+    check("the main composer stays available while the fork works", !$(".rev-chat-send").disabled);
+    $(side + ' [data-aside="close"]').click();
+    $(".side-chat-pill").click();
+    check("reopening keeps the choice", model(side).value === "fixture-model" && effort(side)?.value === "high");
+    releases[0]();
+    await until("next side turn uses its new effort", () => sidePosts[1]?.selection.effort === "high");
+    releases[1]();
+    await until("both side replies arrive", () => document.querySelectorAll(".side-chat-log .assistant").length === 2);
+    $(side + ' [data-aside="new"]').click();
+    check("new side chat takes the latest parent and no old replies", model(side).value === "fixture-model" && effort(side)?.value === "" && !$(side + " .assistant"));
+    pick(model(side), "fast-model");
+    check("incompatible effort disappears only in the side chat", !effort(side) && !!effort(main));
+    section.remove();
     check("no other API calls", unexpected.length === 0);
     return { failures };
 }

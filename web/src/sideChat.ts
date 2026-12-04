@@ -12,6 +12,7 @@ import { postJSON } from "./api.js";
 import { icon } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { autoSize } from "./chatPane.js";
+import { bindChatPicker, snapshot, turnChoice, type Choice, type Configuration, type Running } from "./chatPicker.js";
 import {
   addSideTurn,
   asideQuestion,
@@ -33,12 +34,15 @@ export interface SideChatTarget {
   /** Who answers, as the panel names it, like "Devis". */
   name: string;
   /** Ask the session: the question with the thread's earlier exchanges. Resolves to the answer. */
-  ask(question: string, history: AsideTurn[], thread: string): Promise<string>;
+  configuration(): Configuration;
+  ask(question: string, history: AsideTurn[], thread: string, selection: Choice): Promise<{ answer: string } & Partial<Running>>;
 }
 
 interface Thread extends SideThread {
   id: string;
   ask: SideChatTarget["ask"];
+  settings?: Configuration;
+  sending?: Choice;
 }
 
 const threads = new Map<string, Thread>();
@@ -72,18 +76,24 @@ function pump(key: string): void {
   const thread = threads.get(key);
   if (!thread || asking.has(key)) return;
   const turn = nextSideTurn(thread);
-  if (!turn) return;
+  if (!turn || !thread.settings) return;
+  const settings = thread.settings;
+  thread.sending = { model: settings.model, effort: settings.effort };
   turn.state = "asking";
   asking.add(key);
   repaint(key);
   thread
-    .ask(turn.question, sideHistory(thread.turns, turn.id), thread.id)
+    .ask(turn.question, sideHistory(thread.turns, turn.id), thread.id, turnChoice(settings, true))
     .then(
-      (answer) => Object.assign(turn, { state: "done", answer: answer.trim() || "No answer." }),
+      (reply) => {
+        if ("currentModel" in reply) Object.assign(settings, { currentModel: reply.currentModel, currentEffort: reply.currentEffort });
+        Object.assign(turn, { state: "done", answer: reply.answer.trim() || "No answer." });
+      },
       (e) => Object.assign(turn, { state: "error", error: (e as Error).message || "Could not answer." })
     )
     .finally(() => {
       asking.delete(key);
+      thread.sending = undefined;
       repaint(key);
       pump(key);
     });
@@ -110,6 +120,7 @@ export class SideChat {
   private readonly input: HTMLTextAreaElement;
   private readonly note: HTMLElement;
   private readonly fresh: HTMLButtonElement;
+  private readonly paintPicker: () => void;
   private target: SideChatTarget | null = null;
   private sig = "";
   private shownKey = "";
@@ -128,6 +139,7 @@ export class SideChat {
         <button type="button" class="icon-btn sm" data-aside="close" title="Close the side chat (Esc)" aria-label="Close the side chat">${icon("dismiss")}</button>
       </header>
       <div class="side-chat-log" role="log" aria-live="polite" tabindex="0"></div>
+      <div class="chat-tools"></div>
       <form class="side-chat-form">
         <textarea class="side-chat-input" rows="1" data-max="160" spellcheck="true" aria-label="Ask a side question"
           placeholder="Ask a side question… (Enter to ask, Shift+Enter for a new line)"></textarea>
@@ -142,6 +154,15 @@ export class SideChat {
     this.input = this.el.querySelector(".side-chat-input")!;
     this.note = this.el.querySelector(".side-chat-note")!;
     this.fresh = this.el.querySelector('[data-aside="new"]')!;
+    this.paintPicker = bindChatPicker(this.el.querySelector(".chat-tools")!, "Side chat", () => {
+      const t = this.thread();
+      if (!t?.settings || !t.open) return;
+      return { ...t.settings, busy: !!t.sending, nextTurn: !!t.sending && (t.sending.model !== t.settings.model || t.sending.effort !== t.settings.effort) };
+    }, (choice) => {
+      const settings = this.thread()?.settings;
+      if (settings) Object.assign(settings, choice);
+      repaint(this.key);
+    });
     host.append(this.el, this.pill);
     this.el.addEventListener("click", (e) => this.onClick(e));
     this.pill.addEventListener("click", () => this.open());
@@ -194,6 +215,7 @@ export class SideChat {
     const thread = this.thread();
     if (!thread) return;
     thread.open = true;
+    thread.settings ??= snapshot(this.target?.configuration());
     if (question) addSideTurn(thread, question);
     repaint(this.key);
     if (question) pump(this.key);
@@ -201,11 +223,7 @@ export class SideChat {
   }
 
   open(): void {
-    const thread = this.thread();
-    if (!thread) return;
-    thread.open = true;
-    repaint(this.key);
-    this.input.focus();
+    this.ask("");
   }
 
   close(): void {
@@ -241,6 +259,7 @@ export class SideChat {
     }
     const opening = this.el.hidden && thread.open;
     this.el.hidden = !thread.open;
+    this.paintPicker();
     const note = `${target.name} doesn't see this`;
     if (this.note.textContent !== note) this.note.textContent = note;
     this.fresh.disabled = !thread.turns.length;
@@ -292,9 +311,8 @@ export class SideChat {
       dropSideChat(this.target.key);
       this.show(this.target);
       const next = this.thread();
-      if (next) Object.assign(next, { open: true, draft });
-      repaint(this.key);
-      return void this.input.focus();
+      if (next) next.draft = this.input.value = draft;
+      return this.open();
     }
     if (act === "retry" && thread) {
       const turn = thread.turns.find((t) => String(t.id) === button.dataset.turn);

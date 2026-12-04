@@ -20,10 +20,11 @@ import {
 } from "@github/copilot-sdk";
 import { CLIENT_NAME, replyText, resumeCommand, sendAndSettle, TurnStoppedError, WEB_BRIEF, withCopilotClient } from "./copilot-runtime.mjs";
 import { sharedMcpServers } from "./shared-playwright.mjs";
-import { effortProblem, carriedEffort, getModelCatalog, sessionModelState, switchSessionModel, type ModelChoice, type ModelState } from "./models.mjs";
+import { chatSelection, effortProblem, carriedEffort, getModelCatalog, sessionModelState, switchSessionModel, type ModelChoice, type ModelState } from "./models.mjs";
 import {
     applyCommandResult,
     askAside,
+    asideReply,
     asideHistory,
     note,
     parseSlash,
@@ -2369,17 +2370,17 @@ function workerHooks(worker: JarvisWorker): CommandHooks {
  * The side chat's question (/btw) for a worker: answered from its conversation beside any turn
  * in flight, with the side chat's earlier exchanges. Nothing joins the worker's history.
  */
-export async function askWorkerAside(sessionId: unknown, question: unknown, history: unknown, thread?: unknown): Promise<{ answer: string }> {
+export async function askWorkerAside(sessionId: unknown, question: unknown, history: unknown, thread?: unknown, selection?: unknown) {
     const worker = await requireWorker(sessionId);
     const asked = typeof question === "string" ? question.trim() : "";
     if (!asked) throw new JarvisError("/btw needs a question.");
     if (asked.length > PROMPT_MAX) throw new JarvisError("The question is too long.");
     try {
-        return { answer: await askAside(await attach(worker.sessionId), asked, async () => {
+        return await asideReply(await chatSelection(selection, runtime.catalog), async (settings) => askAside(await attach(worker.sessionId), asked, async () => {
             const task = await getTask(worker.taskId);
             if (!task) throw new JarvisError("The worker's task no longer exists.", 404);
             return sessionConfig(task, worker, task.folder ? await listWorktrees({ sessionId: worker.sessionId }) : []);
-        }, thread, asideHistory(history)) };
+        }, thread, asideHistory(history), settings));
     } catch (error) {
         throw failure(worker, "answer /btw", error);
     }

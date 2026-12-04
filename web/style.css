@@ -7105,6 +7105,11 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .chat-tools { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; margin: 4px 16px -2px; padding: 0 2px; }
 .chat-tools[hidden] { display: none; }
 .chat-tools .chat-picker { min-width: 0; }
+.ask-chat > .chat-tools { margin: 0; padding: 0; }
+.ask-model-status { color: var(--text-2); font-size: var(--fs-caption); }
+.rev-chat > .rev-chat-picker { margin-bottom: 4px; }
+.side-chat > .chat-tools { margin: 0; padding: 4px 10px 0; border-top: 1px solid var(--stroke-card); }
+.side-chat > .side-chat-form { padding-top: 4px; border-top: 0; }
 .chat-tools .filter-select.chat-model-select { padding-left: 4px; field-sizing: content; }
 
 .chat-compose {

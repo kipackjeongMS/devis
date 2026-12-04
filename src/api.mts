@@ -19,6 +19,9 @@ import {
     askReviewerAside,
     asReviewerSessionId,
     getReviewerChat,
+    getReviewerModel,
+    setReviewerModel,
+    elaborateInFork,
     reviewerSessionExists,
     openReviewerTerminal,
     runInReviewerSession,
@@ -69,12 +72,12 @@ import {
 import { describeAdoError, readRunInfo, tickPipelineRunner, wakePipelineRunner } from "./pipeline-runner.mjs";
 import { parseThreadStatus, parseVote, parseLifecycleAction, parseCompletionOptions } from "./pr-actions.mjs";
 import { parsePrCanvasTarget } from "./canvas-target.mjs";
-import { getModelCatalog } from "./models.mjs";
+import { chatSelection, getModelCatalog } from "./models.mjs";
 import { handleJarvisApi } from "./jarvis-api.mjs";
 import { pipelineRunOptions } from "./jarvis-validation.mjs";
 import { notePrActivity, rememberPrs } from "./jarvis-today.mjs";
 import { JarvisError, recordEvent } from "./jarvis-store.mjs";
-import { asideHistory } from "./chat-commands.mjs";
+import { asideHistory, asideReply } from "./chat-commands.mjs";
 import { endAsideThread } from "./side-sessions.mjs";
 import {
     getPrDescriptionImage,
@@ -95,6 +98,8 @@ interface AskEntry {
     status: "pending" | "done" | "error";
     answer?: string;
     error?: string;
+    currentModel?: string | null;
+    currentEffort?: string | null;
     ts: number;
 }
 const asks = new Map<string, AskEntry>();
@@ -106,7 +111,7 @@ function pruneAsks(): void {
 }
 
 // ---- reviewer-session handoff ----------------------------------------------
-// Follow-ups (Elaborate, rephrase-before-post) are answered by the Copilot
+// Follow-ups draw on the Copilot
 // session that actually produced the PR's review, so they inherit its context.
 // The client names only the PR; the session id is looked up here from the row
 // stamped at publish time. That way nothing on the loopback port can steer a
@@ -571,6 +576,18 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
         }
 
         // ---- chat with the session that reviewed a PR ----
+        if (p === "/api/reviewer-chat/model" && (req.method === "GET" || req.method === "POST")) {
+            const body = req.method === "POST" ? await readBody(req) : null;
+            const identity = asReviewIdentity(body ?? Object.fromEntries(q));
+            const id = await reviewerSessionFor(identity);
+            if (!id && !body) return sendJson(res, 200, { model: "", effort: "", currentModel: null, currentEffort: null, owner: null });
+            if (!id) throw new JarvisError("The session that reviewed this PR is no longer available.", 404);
+            if (!body) return sendJson(res, 200, { ...await getReviewerModel(id, identity), owner: id });
+            if (body.owner !== id) throw new JarvisError("The reviewer changed. Reopen the chat.", 409);
+            const selection = await chatSelection(body.selection);
+            if (!selection) throw new JarvisError("Choose a model.");
+            return sendJson(res, 200, await setReviewerModel(id, identity, selection));
+        }
         if (p === "/api/reviewer-chat" && req.method === "GET") {
             const identity = {
                 prId: q.get("prId") || "",
@@ -610,7 +627,8 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             if (!sessionId) return sendJson(res, 404, { error: "The Copilot session that reviewed this PR is no longer available." });
             try {
                 if (b.owner && b.owner !== sessionId) return sendJson(res, 409, { error: "The reviewer session changed. Open a new side chat." });
-                return sendJson(res, 200, { answer: await askReviewerAside(sessionId, identity, question, asideHistory(b.history), b.thread) });
+                return sendJson(res, 200, await asideReply(await chatSelection(b.selection), (settings) =>
+                    askReviewerAside(sessionId, identity, question, asideHistory(b.history), b.thread, settings)));
             } catch (e) {
                 return sendJson(res, e instanceof JarvisError ? e.status : 502, { error: (e as Error).message });
             }
@@ -629,10 +647,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
         }
 
         // ---- "Ask Copilot" about a diff selection ----
-        // When the PR has a recorded reviewer session and the caller supplied a
-        // prompt suitable for it, the prompt runs inside that session.
-        // Otherwise it runs in a throwaway session. Either way the reply fills
-        // the ask entry the modal polls.
+        // A finding uses its own fork of the recorded reviewer; a selection uses a fresh session.
         if (p === "/api/ask" && req.method === "POST") {
             const b = await readBody(req);
             const askId = b.askId != null ? String(b.askId).trim() : "";
@@ -642,25 +657,34 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             const identity = asReviewIdentity(b);
             const reviewerPrompt = b.reviewerPrompt != null ? String(b.reviewerPrompt).trim() : "";
             const reviewerSessionId = reviewerPrompt ? await reviewerSessionFor(identity) : null;
-            const answer = reviewerSessionId
-                ? runInReviewerSession({ ...identity, sessionId: reviewerSessionId, prompt: reviewerPrompt })
-                : runOneShot(String(b.prompt), {
-                      // Only inline code selections: a file attachment would let
-                      // the caller pull arbitrary local files into the prompt.
-                      attachments: Array.isArray(b.attachments)
-                          ? b.attachments.filter(
-                                (a: unknown) =>
-                                    !!a && typeof a === "object" && (a as { type?: unknown }).type === "selection",
-                            )
-                          : undefined,
-                  });
+            const selection = await chatSelection(b.selection);
+            if (b.owner && reviewerSessionId && b.owner !== reviewerSessionId) throw new JarvisError("The reviewer changed. Start a new chat.", 409);
+            let answer: Promise<Pick<AskEntry, "currentModel" | "currentEffort"> & { answer: string }>;
+            if (reviewerSessionId && b.thread !== undefined) {
+                if (!asReviewerSessionId(b.thread)) throw new JarvisError("Invalid finding thread.");
+                if (b.initialReviewerPrompt !== undefined && typeof b.initialReviewerPrompt !== "string") throw new JarvisError("Invalid finding prompt.");
+                answer = asideReply(selection, (settings) => elaborateInFork(reviewerSessionId, identity, b.thread, reviewerPrompt, b.initialReviewerPrompt || reviewerPrompt, settings));
+            } else if (reviewerSessionId) {
+                // Older clients have no private thread; never apply a finding's settings to the reviewer.
+                if (selection) throw new JarvisError("Choose a finding thread before selecting its model.");
+                answer = runInReviewerSession({ ...identity, sessionId: reviewerSessionId, prompt: reviewerPrompt }).then((answer) => ({ answer }));
+            } else {
+                answer = asideReply(selection, ({ onModel }) => runOneShot(String(b.prompt), {
+                    ...selection,
+                    onModel,
+                    // Only inline selections; never accept an arbitrary local file as an attachment.
+                    attachments: Array.isArray(b.attachments) ? b.attachments.filter(
+                        (a: unknown) => !!a && typeof a === "object" && (a as { type?: unknown }).type === "selection",
+                    ) : undefined,
+                }));
+            }
             asks.set(askId, { status: "pending", ts: Date.now() });
             void answer
-                .then((text) => asks.set(askId, { status: "done", answer: text, ts: Date.now() }))
+                .then((reply) => asks.set(askId, { status: "done", ...reply, ts: Date.now() }))
                 .catch((e: Error) =>
                     asks.set(askId, { status: "error", error: e.message || "Copilot did not answer", ts: Date.now() }),
                 );
-            return sendJson(res, 200, { ok: true, via: reviewerSessionId ? "reviewer-session" : "fresh" });
+            return sendJson(res, 200, { ok: true, via: reviewerSessionId ? "reviewer-session" : "fresh", owner: reviewerSessionId });
         }
         // The modal polls this until the answer (or error) arrives.
         if (p === "/api/ask-result" && req.method === "GET") {
@@ -1040,7 +1064,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
 
         return sendJson(res, 404, { error: "no such endpoint" });
     } catch (e) {
-        if (e instanceof PipelineStoreError) return sendJson(res, e.status, { error: e.message });
+        if (e instanceof PipelineStoreError || e instanceof JarvisError) return sendJson(res, e.status, { error: e.message });
         if (e instanceof BodyTooLargeError) return sendJson(res, e.status, { error: e.message });
         return sendJson(res, 500, { error: (e as Error).message || String(e) });
     }

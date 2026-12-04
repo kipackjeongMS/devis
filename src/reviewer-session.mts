@@ -1,5 +1,5 @@
-// Follow-ups inside the exact Copilot session that produced a PR review:
-// Elaborate, rephrase-before-post and the reviewer chat. Resuming the reviewer
+// Rephrase-before-post and the reviewer chat use the session that produced the PR review.
+// Elaborate and /btw fork it rather than changing the main reviewer's settings. Resuming the reviewer
 // session gives them the diffs, findings and reasoning it already holds instead
 // of re-deriving them from a bare prompt in a throwaway session.
 //
@@ -20,6 +20,9 @@ import {
 import { ADD_REVIEW_FINDINGS_SCHEMA, addReviewFindings } from "./review-publish.mjs";
 import { sharedMcpServers } from "./shared-playwright.mjs";
 import { askAside, type AsideTurn } from "./chat-commands.mjs";
+import { askFork, type ForkOptions } from "./side-sessions.mjs";
+import { getMeta, setMeta } from "./jarvis-store.mjs";
+import { sessionModelState, switchSessionModel, type ModelSelection } from "./models.mjs";
 import { chatMessagesFromEvents, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
 import type { WorkItem } from "./service-files.mjs";
 
@@ -105,6 +108,11 @@ function reviewerConfig(scope: ReviewerScope): ResumeSessionConfig {
     };
 }
 
+async function savedReviewerModel(id: string): Promise<ModelSelection | null> {
+    const saved = await getMeta(`reviewer-model:${id}`);
+    return saved ? JSON.parse(saved) : null;
+}
+
 function acquire(sessionId: string, scope: ReviewerScope): Promise<CopilotSession> {
     let entry = openSessions.get(sessionId);
     if (!entry) {
@@ -114,6 +122,13 @@ function acquire(sessionId: string, scope: ReviewerScope): Promise<CopilotSessio
             await ensureInteractiveMode(resumed).catch((error: Error) =>
                 console.warn(`[ado-pr-ops] could not switch ${sessionId} to interactive mode: ${error.message}`),
             );
+            try {
+                const choice = await savedReviewerModel(sessionId);
+                if (choice?.model) await switchSessionModel(resumed, choice.model, choice.effort);
+            } catch (error) {
+                await resumed.disconnect();
+                throw error;
+            }
             return resumed;
         });
         const created: OpenSession = { session, idleTimer: null };
@@ -238,6 +253,22 @@ export interface ReviewerChat {
     pending: boolean;
     partial: string;
     error: string | null;
+    configuration: Awaited<ReturnType<typeof getReviewerModel>>;
+}
+
+export async function getReviewerModel(id: string, scope: ReviewerScope) {
+    const now = await sessionModelState(await acquire(id, scope));
+    const model = now.model && now.model !== "auto" ? now.model : "";
+    const choice = await savedReviewerModel(id) ?? { model, effort: model ? now.effort || "" : "" };
+    return { ...choice, currentModel: now.model, currentEffort: now.effort };
+}
+
+export async function setReviewerModel(id: string, scope: ReviewerScope, choice: ModelSelection) {
+    const session = await acquire(id, scope);
+    const deferred = choice.model ? (await switchSessionModel(session, choice.model, choice.effort)).deferred : false;
+    await setMeta(`reviewer-model:${id}`, JSON.stringify(choice));
+    const now = await sessionModelState(session);
+    return { ...choice, currentModel: now.model, currentEffort: now.effort, deferred };
 }
 
 export async function getReviewerChat(sessionId: string, scope: ReviewerScope): Promise<ReviewerChat> {
@@ -248,6 +279,7 @@ export async function getReviewerChat(sessionId: string, scope: ReviewerScope): 
     const state = chatStates.get(id);
     return {
         messages,
+        configuration: await getReviewerModel(id, scope),
         pending: !!state?.pending,
         partial: state?.partial || "",
         error: state?.error || null,
@@ -289,10 +321,16 @@ export function sendReviewerChat(sessionId: string, scope: ReviewerScope, text: 
 }
 
 /** Fork the PR's reviewer context with the same scoped tools and permission policy. */
-export async function askReviewerAside(sessionId: string, scope: ReviewerScope, question: string, history: AsideTurn[] = [], thread?: unknown): Promise<string> {
+export async function askReviewerAside(sessionId: string, scope: ReviewerScope, question: string, history: AsideTurn[] = [], thread?: unknown, settings?: ForkOptions): Promise<string> {
     const id = asReviewerSessionId(sessionId);
     if (!id) throw new Error("invalid reviewer session id");
-    return askAside(await acquire(id, scope), question, async () => reviewerConfig(scope), thread, history);
+    return askAside(await acquire(id, scope), question, async () => reviewerConfig(scope), thread, history, settings);
+}
+
+/** Serialize finding turns separately from the main reviewer and /btw. Each finding resumes its own child. */
+export function elaborateInFork(id: string, scope: ReviewerScope, thread: string, prompt: string, initialPrompt: string, settings: ForkOptions) {
+    return enqueue(`elaborate:${id}`, async () =>
+        askFork(await acquire(id, scope), async () => reviewerConfig(scope), prompt, thread, initialPrompt, { ...settings, lane: "elaborate" }));
 }
 
 /** Reopen a reviewer session in an interactive `agency copilot --resume` terminal. */

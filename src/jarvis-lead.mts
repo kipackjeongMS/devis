@@ -11,11 +11,11 @@ import type { WorkItem } from "./service-files.mjs";
 import { endParentAsides } from "./side-sessions.mjs";
 import { runNotesAction } from "./jarvis-notes.mjs";
 import { onConfigChange, readConfig, type NeedsIn } from "./config.mjs";
-import { effortProblem, carriedEffort, getModelCatalog, sessionModelState, switchSessionModel, type ModelChoice, type ModelState } from "./models.mjs";
+import { chatSelection, effortProblem, carriedEffort, getModelCatalog, sessionModelState, switchSessionModel, type ModelChoice, type ModelState } from "./models.mjs";
 import { MessageQueue, sendMode, steer, type QueuedMessage } from "./chat-queue.mjs";
 import { imageAttachments, requestImages, type ChatImage } from "./chat-images.mjs";
 import { ChatTranscript, promptFor, withOpenSteps, type EventLike } from "./chat-transcript.mjs";
-import { applyCommandResult, askAside, asideHistory, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
+import { applyCommandResult, askAside, asideHistory, asideReply, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
 import { chatMessagesFromEvents, type ChatMessage } from "./reviewer-session.mjs";
 import {
     JarvisError,
@@ -933,13 +933,14 @@ async function switchLeadModelCommand(value: string): Promise<CommandOutcome> {
  * The side chat's question (/btw) for the Lead: answered from its conversation beside any turn in
  * flight, with the side chat's earlier exchanges. Nothing joins the Lead's history.
  */
-export async function askLeadAside(question: unknown, history: unknown, thread?: unknown, owner?: unknown): Promise<{ answer: string }> {
+export async function askLeadAside(question: unknown, history: unknown, thread?: unknown, owner?: unknown, selection?: unknown) {
     const asked = typeof question === "string" ? question.trim() : "";
     if (!asked) throw new JarvisError("/btw needs a question.");
     if (asked.length > LEAD_INPUT_MAX) throw new JarvisError("The question is too long.");
     const parent = await commandSession();
     if (owner && owner !== parent.sessionId) throw new JarvisError("The main session changed. Open a new side chat.", 409);
-    return { answer: await askAside(parent, asked, async () => leadConfig(await savedModel(), await savedEffort(), (await readConfig()).needsIn), thread, asideHistory(history)) };
+    return asideReply(await chatSelection(selection, runtime.catalog), (settings) =>
+        askAside(parent, asked, async () => leadConfig(await savedModel(), await savedEffort(), (await readConfig()).needsIn), thread, asideHistory(history), settings));
 }
 
 /**

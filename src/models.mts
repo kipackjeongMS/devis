@@ -1,7 +1,9 @@
 // Live model discovery through the Copilot SDK catalog used by the CLI itself.
 
-import type { CopilotSession, ModelInfo } from "@github/copilot-sdk";
+import type { ModelInfo } from "@github/copilot-sdk";
 import { withCopilotClient } from "./copilot-runtime.mjs";
+import { JarvisError } from "./jarvis-store.mjs";
+export { sessionModelState, switchSessionModel, type ModelState } from "./session-model.mjs";
 
 /** A model the user's Copilot can run, with the reasoning efforts it takes (none when it takes none). */
 export interface ModelChoice {
@@ -73,28 +75,21 @@ export function carriedEffort(model: string, effort: string, catalog: ModelChoic
     return entry && entry.efforts.includes(effort) ? effort : "";
 }
 
-/** What a session is running: its model and, when one is set, its reasoning effort. */
-export interface ModelState {
-    model: string | null;
-    effort: string | null;
+export interface ModelSelection {
+    model: string;
+    effort: string;
 }
 
-type ModelRpc = { rpc: { model: Pick<CopilotSession["rpc"]["model"], "getCurrent" | "switchTo"> } };
-
-export async function sessionModelState(session: ModelRpc): Promise<ModelState> {
-    try {
-        const current = await session.rpc.model.getCurrent();
-        return { model: current.modelId || null, effort: current.reasoningEffort || null };
-    } catch {
-        return { model: null, effort: null };
-    }
-}
-
-/**
- * Switch a session's model and effort ("" for the model's own default) and keep its
- * conversation. During a turn the runtime defers the switch until the turn ends.
- */
-export async function switchSessionModel(session: ModelRpc, model: string, effort: string): Promise<{ deferred: boolean }> {
-    const result = await session.rpc.model.switchTo({ modelId: model, reasoningEffort: effort || null, deferIfModelChangeQueued: true });
-    return { deferred: !!result?.deferred };
+/** Omitted by older clients. An explicit empty model is a choice, not an instruction to inherit again. */
+export async function chatSelection(value: unknown, catalog = getModelCatalog): Promise<ModelSelection | undefined> {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== "object" || !("model" in value) || typeof value.model !== "string"
+        || !("effort" in value) || typeof value.effort !== "string") throw new JarvisError("Expected a model and reasoning effort.");
+    const { model, effort } = value;
+    if (model && (!/^[\w.:/-]{1,100}$/.test(model) || model === "auto")) throw new JarvisError("Unknown model.");
+    const available = model ? await catalog().catch(() => null) : null;
+    if (available && !available.some((m) => m.id === model)) throw new JarvisError(`${model} isn't available to your Copilot.`);
+    const problem = effortProblem(model, effort, available);
+    if (problem) throw new JarvisError(problem);
+    return { model, effort };
 }
