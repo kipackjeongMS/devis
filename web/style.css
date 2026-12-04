@@ -4526,8 +4526,9 @@ button.rr-main { cursor: pointer; }
 .rdot.tone-run { box-shadow: 0 0 6px var(--accent-glow); }
 .ell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* The drawer: fills Devis's column, edge to edge like a panel, never over the other columns. */
-.jv-layer { position: absolute; inset: 0; z-index: 3; }
+/* The open drawer takes the panels' space in the column, between its grip and any status footer. */
+.jv-col:has(> .jv-layer:not([hidden])) > :is(.pn, .jv-hsash) { display: none; }
+.jv-layer { position: relative; flex: 1 1 0; min-height: 0; z-index: 3; }
 .jv-drawer {
   position: absolute;
   inset: 0;

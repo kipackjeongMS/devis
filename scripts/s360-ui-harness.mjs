@@ -140,8 +140,13 @@ async function inPage() {
     check("the rail offers the rest", !!$('#rs-b-s360 .rs-more[data-act="s360-open"]'));
 
     // A need's title opens the drawer on its item.
+    const panel = $(".pn-devis").getBoundingClientRect();
     lateNeed?.querySelector('[data-act="need-s360"]')?.click();
     await until("the drawer opens on S360", () => drawer()?.dataset.kind === "s360" && !!detail());
+    await Promise.all(drawer().getAnimations().map(a => a.finished));
+    const bounds = drawer().getBoundingClientRect();
+    check(`the shared drawer fills the panel area (panel ${panel.top}..${panel.bottom}, drawer ${bounds.top}..${bounds.bottom})`,
+        panel.height > 0 && ["top", "bottom", "left", "right"].every(edge => Math.abs(panel[edge] - bounds[edge]) < 1));
     check("the drawer is titled S360", text("#jv-dtitle") === "S360");
     check("the drawer's sub line counts what's open", text(".jv-dmeta").startsWith("3 open (1 out of SLA, 1 approaching)"));
     check("the drawer picks the need's item", listItem(late.key)?.classList.contains("sel") && detail()?.dataset.s360 === late.key);
