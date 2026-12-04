@@ -485,8 +485,10 @@ try {
         /\b(args|input)\??\.(prId|pr|org|project|repoId|target|reviewKey|sessionId)\b/,
         "the target review never comes from the tool arguments",
     );
-    const acquireSource = session.slice(session.indexOf("function acquire("));
-    assert.match(acquireSource, /resumeSession\(sessionId,[\s\S]*?tools: \[addReviewFindingsTool\(\)\]/);
+    const configSource = session.slice(session.indexOf("function reviewerConfig("), session.indexOf("function acquire("));
+    assert.match(configSource, /tools: \[addReviewFindingsTool\(\)\]/, "the shared reviewer config exposes the findings tool");
+    assert.match(session, /resumeSession\(sessionId, reviewerConfig\(scope\)\)/, "the main reviewer resumes with that config");
+    assert.match(session, /askAside\(await acquire\(id, scope\), question, async \(\) => reviewerConfig\(scope\)/, "the reviewer fork gets the same scoped tool");
 
     const api = await source("../src/api.mts");
     assert.match(api, /findingCount: reviewFindingCount\(/);
