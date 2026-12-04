@@ -141,7 +141,8 @@ function windowSteps(task) {
     const press = (target, key, opts = {}) =>
         target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...opts }));
     const shows = (name, test) => until(`${name} shows`, () => crumb() === name && !$(".aw-main .spinner") && (!test || test()));
-    const viewing = () => !!$('[data-act="aw-edit"]') && !area();
+    const viewing = () => !!$(".aw-block, [data-act='aw-edit']") && !area() && !crumb().startsWith("Editing ");
+    const first = () => $(".aw-block");
     const clearToast = () => { if ($("#toast")) $("#toast").hidden = true; };
 
     return (async () => {
@@ -156,7 +157,7 @@ function windowSteps(task) {
             item("recap.md").querySelector(".aw-file-meta").textContent.startsWith("Recap \u00b7 "));
         await shows("note.md", () => $(".aw-md h1")?.textContent === "Shared note");
         check("without a file in the hash, the note opens", current().join() === "note.md" && location.hash === "#file=note.md");
-        check("the note has Edit but no Delete", !!$('[data-act="aw-edit"]') && !$('[data-act="aw-delete"]'));
+        check("the note is directly editable but can't be deleted", !!first() && !$('[data-act="aw-edit"], [data-act="aw-delete"]'));
         check("the file's path shows", $(".aw-path")?.textContent === `${dir}\\note.md`);
         check("the request names the task", calls.some((c) => c.path === "/api/jarvis/artifacts" && c.q.id === task));
 
@@ -189,20 +190,28 @@ function windowSteps(task) {
         item("design.md").click();
         await shows("design.md", () => !!$(".aw-md h1"));
         const original = find("design.md").content;
-        $('[data-act="aw-edit"]').click();
-        check("Edit opens the editor on the file", area()?.value === original && document.activeElement === area());
+        const paragraph = $(".aw-md p").closest(".aw-block");
+        press(paragraph, "Enter");
+        check("only the chosen block shows its source", area()?.value === "The window." && document.activeElement === area() && !!$(".aw-md h1"));
         check("the head says what's being edited", crumb() === "Editing design.md" && !!$('[data-act="aw-save"]') && !!$('[data-act="aw-cancel"]'));
-        area().value = original + "\nMore.";
+        area().value = "The **window**.\n\nMore.";
+        first().focus();
+        check("blur closes the block textarea", !area());
+        check("blur renders the draft", $(".aw-md p strong")?.textContent === "window");
+        check("blur does not write the file", find("design.md").content === original);
+        first().click();
+        area().value = "# Design draft";
+        const draft = original.replace("# Design", "# Design draft").replace("The window.", "The **window**.\n\nMore.");
         press(area(), "s", { ctrlKey: true });
         await until("Ctrl+S saves", () => viewing() && $(".aw-md")?.textContent.includes("More."));
         const saved = posts().at(-1)?.body;
-        check("the save sends the text and the text it started from", saved?.content === original + "\nMore." && saved?.base === original && saved?.id === task);
+        check("one save includes both blocks and keeps untouched Markdown", saved?.content === draft && saved?.base === original && saved?.id === task);
         check("the save says so", toastText() === "Saved design.md");
-        check("focus goes back to Edit", document.activeElement === $('[data-act="aw-edit"]'));
+        check("focus goes back to the document", document.activeElement === first());
         await until("the save tells the Workspace", () => broadcasts.some((b) => b.type === "changed" && b.taskId === task));
 
         // A file asked for during an edit waits; the edit stays.
-        $('[data-act="aw-edit"]').click();
+        first().click();
         area().value = "Half typed";
         clearToast();
         location.hash = "#file=note.md";
@@ -218,16 +227,16 @@ function windowSteps(task) {
 
         // Escape drops an edit only while nothing was typed.
         press(area(), "Escape");
-        check("Escape keeps typed text", !!area() && area().value === "Half typed" && toastText().startsWith("Your edit isn't saved."));
+        check("Escape previews typed text without dropping it", !area() && first().textContent === "Half typed" && toastText().startsWith("Your edit isn't saved."));
         $('[data-act="aw-cancel"]').click();
         await shows("design.md", () => viewing() && $(".aw-md")?.textContent.includes("More."));
-        check("Cancel drops the edit", !$(".aw-md").textContent.includes("Half typed") && document.activeElement === $('[data-act="aw-edit"]'));
-        $('[data-act="aw-edit"]').click();
+        check("Cancel drops the edit", !$(".aw-md").textContent.includes("Half typed"));
+        first().click();
         press(area(), "Escape");
         check("Escape with nothing typed leaves the editor", viewing());
 
         // A worker wrote the file during the edit: the save is refused, the text kept; saving again replaces it.
-        $('[data-act="aw-edit"]').click();
+        first().click();
         put("design.md", "# Design\n\nA worker's version.");
         area().value = "# Design\n\nMine.";
         $('[data-act="aw-save"]').click();
@@ -237,7 +246,7 @@ function windowSteps(task) {
         $('[data-act="aw-save"]').click();
         await until("the second save goes through", () => viewing() && $(".aw-md")?.textContent.includes("Mine."));
         check("the second save is based on the worker's version", posts().at(-1)?.body.base === "# Design\n\nA worker's version.");
-        check("the file holds the user's text", find("design.md").content === "# Design\n\nMine.");
+        check("the file holds the full draft", find("design.md").content === draft.replace("# Design draft", "# Design\n\nMine."));
 
         // The Workspace made a note and asks for its editor.
         put("plan.md", "# Plan\n");
@@ -348,8 +357,9 @@ function windowSteps(task) {
         check("non-media links and code keep their meaning", !!$('.aw-md a[href="https://example.org/guide"]') &&
             $$(".aw-md code").map(c => c.textContent).join(" ").includes("![literal](shot.png) [not a player](Walk%20through.webm)"));
         check("broken inline media leaves the note readable", $(".aw-md")?.textContent.includes("broken.png") && $(".aw-md")?.textContent.includes("Still here."));
-        $('[data-act="aw-edit"]').click();
-        check("editing sees the original media Markdown", area()?.value === source);
+        const mediaBlock = $(".aw-md video").closest(".aw-block");
+        press(mediaBlock, "Enter");
+        check("editing sees the original media Markdown", area()?.value === "[Play demo](Walk%20through.webm)" && $$(".aw-md video").length === 1);
         $('[data-act="aw-cancel"]').click();
 
         item("shot.png").click();
@@ -395,13 +405,13 @@ function windowSteps(task) {
         await until("the others go too", () => !names().some((n) => ["shot.png", "broken.png", "huge.log"].includes(n)));
 
         // ---- the task is removed during an edit ----
-        $('[data-act="aw-edit"]').click();
+        first().click();
         area().value = "Keep me";
         S.gone = true;
         clearToast();
         window.dispatchEvent(new Event("focus"));
         await until("the edit hears the task is gone", () => toastText().startsWith("This task was removed"));
-        check("the text stays to copy", area()?.value === "Keep me");
+        check("the full unsaved Markdown stays to copy", area()?.value === "Keep me\n\nDecisions go here." && area().readOnly);
         $('[data-act="aw-cancel"]').click();
         check("Cancel shows the task is gone", $(".cw-state-title")?.textContent === "This task is gone" && !!$('[data-act="aw-close"]'));
         check("the title drops the task", document.title === "Artifacts \u00b7 Devis");
@@ -619,6 +629,9 @@ try {
             };
             try {
                 const win = await open("/artifacts.html?task=" + task);
+                // A hidden window tracks activeElement but suppresses focus events without focus emulation.
+                win.webContents.debugger.attach("1.3");
+                await win.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
                 await run(win, steps.window);
                 win.destroy();
                 if (shot) {

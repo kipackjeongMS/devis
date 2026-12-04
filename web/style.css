@@ -7637,6 +7637,12 @@ html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
 .aw-body > .cw-state { min-height: 100%; }
 .aw-md { max-width: 880px; color: var(--text-1); }
 .aw-md > :first-child { margin-top: 0; }
+.aw-edit-hint { color: var(--text-3); font-size: var(--fs-readout); }
+.aw-head [hidden] { display: none; }
+.aw-block { min-height: 1.4em; cursor: text; }
+.aw-block:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: var(--r-control); }
+.aw-block:first-child > :first-child { margin-top: 0; }
+.aw-block .ask-q.aw-block-source { display: block; width: 100%; max-height: none; min-height: 36px; resize: none; font: var(--fs-caption)/1.5 var(--mono); }
 .aw-pre { margin: 0; padding: 12px; border-radius: var(--r-control); background: var(--well); color: var(--text-2); font: var(--fs-caption)/19px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .aw-img-wrap { display: flex; justify-content: center; align-items: flex-start; }
 .aw-img { display: block; max-width: 100%; height: auto; padding: 8px; border: 1px solid var(--divider); border-radius: var(--r-control); background: var(--well); }

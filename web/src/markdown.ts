@@ -449,10 +449,13 @@ function parseList(ctx: Ctx, lines: string[], start: number): { html: string; ne
   return { html: `<${tag}${attrs}>${lis.join("")}</${tag}>`, next: i };
 }
 
-function renderBlocks(ctx: Ctx, lines: string[], tight = false): string {
+function renderBlocks(ctx: Ctx, lines: string[], tight = false, block?: (start: number, end: number, html: string) => void): string {
   const out: string[] = [];
   let i = 0;
+  let start = 0;
+  const emit = (html: string) => { if (block) block(start, i, html); else out.push(html); };
   while (i < lines.length) {
+    start = i;
     const line = lines[i];
     if (isBlank(line)) {
       i++;
@@ -470,21 +473,21 @@ function renderBlocks(ctx: Ctx, lines: string[], tight = false): string {
         }
         code.push(lines[i].replace(strip, ""));
       }
-      out.push(renderFence(fence.info.split(/\s+/)[0].toLowerCase(), code.join("\n")));
+      emit(renderFence(fence.info.split(/\s+/)[0].toLowerCase(), code.join("\n")));
       continue;
     }
 
     const m = line.match(ATX_RE);
     if (m) {
       const level = m[1].length;
-      out.push(`<h${level}>${renderInline((m[2] ?? "").trim(), ctx)}</h${level}>`);
       i++;
+      emit(`<h${level}>${renderInline((m[2] ?? "").trim(), ctx)}</h${level}>`);
       continue;
     }
 
     if (HR_RE.test(line)) {
-      out.push("<hr>");
       i++;
+      emit("<hr>");
       continue;
     }
 
@@ -496,28 +499,28 @@ function renderBlocks(ctx: Ctx, lines: string[], tight = false): string {
         else if (!startsBlock(lines[i]) && !LIST_RE.test(lines[i])) body.push(lines[i]);
         else break;
       }
-      out.push(`<blockquote>${renderBlocks(ctx, body)}</blockquote>`);
+      emit(`<blockquote>${renderBlocks(ctx, body)}</blockquote>`);
       continue;
     }
 
     if (isTableStart(line, lines[i + 1])) {
       const table = parseTable(ctx, lines, i);
-      out.push(table.html);
       i = table.next;
+      emit(table.html);
       continue;
     }
 
     if (LIST_RE.test(line)) {
       const list = parseList(ctx, lines, i);
-      out.push(list.html);
       i = list.next;
+      emit(list.html);
       continue;
     }
 
     if (HTML_BLOCK_RE.test(line)) {
       const body: string[] = [];
       for (; i < lines.length && !isBlank(lines[i]); i++) body.push(lines[i].trim());
-      out.push(renderInline(body.join("\n"), ctx));
+      emit(renderInline(body.join("\n"), ctx));
       continue;
     }
 
@@ -541,8 +544,7 @@ function renderBlocks(ctx: Ctx, lines: string[], tight = false): string {
       para.push(next.trim());
     }
     const html = renderInline(para.map((l) => l.replace(/\\$/, "")).join("\n"), ctx).replace(/\n/g, "<br>");
-    if (heading) out.push(`<h${heading}>${html}</h${heading}>`);
-    else out.push(tight ? html : `<p>${html}</p>`);
+    emit(heading ? `<h${heading}>${html}</h${heading}>` : tight ? html : `<p>${html}</p>`);
   }
   return out.join("\n");
 }
@@ -563,18 +565,21 @@ function findTicks(s: string, from: number, run: number): number {
 }
 
 /** Remove <!-- comments --> (PR templates are full of them), leaving code untouched. */
-function stripComments(src: string): string {
+function stripComments(src: string, keptLines?: number[]): string {
   if (!src.includes("<!--")) return src;
   const out: string[] = [];
   let fence: { ch: string; len: number } | null = null;
   let inComment = false;
   let offset = 0;
+  let index = -1;
   for (const line of src.split("\n")) {
+    index++;
     const lineStart = offset;
     offset += line.length + 1;
     if (!inComment) {
       if (fence) {
         out.push(line);
+        keptLines?.push(index);
         if (closesFence(line, fence)) fence = null;
         continue;
       }
@@ -582,6 +587,7 @@ function stripComments(src: string): string {
       if (open) {
         fence = open;
         out.push(line);
+        keptLines?.push(index);
         continue;
       }
     }
@@ -614,6 +620,7 @@ function stripComments(src: string): string {
     }
     if (isBlank(kept) && !isBlank(line)) continue; // comment-only line: drop it entirely
     out.push(kept);
+    keptLines?.push(index);
   }
   return out.join("\n");
 }
@@ -650,12 +657,51 @@ function unescapeDisclosureTags(src: string): string {
 }
 
 /** Block markdown -> HTML. Safe to assign to innerHTML. */
-export function renderMarkdown(src: unknown, opts: MarkdownOptions = {}): string {
-  const text = String(src == null ? "" : src)
+function normalizeMarkdown(src: string): string {
+  return src
     .replace(/[\u0000\u0001]/g, "")
     .replace(/\r\n?/g, "\n")
     .replace(/^[ \t]+/gm, (ws) => ws.replace(/\t/g, "    "));
-  return renderBlocks({ opts }, unescapeDisclosureTags(stripComments(text)).split("\n"));
+}
+
+export function renderMarkdown(src: unknown, opts: MarkdownOptions = {}): string {
+  return renderBlocks({ opts }, unescapeDisclosureTags(stripComments(normalizeMarkdown(String(src ?? "")))).split("\n"));
+}
+
+export interface MarkdownBlock { start: number; end: number; html: string }
+
+/** Source offsets refer to the untouched file, not the normalized text used for rendering. */
+export function markdownPreviewBlocks(src: string, opts: MarkdownOptions = {}): MarkdownBlock[] {
+  const starts = [0];
+  for (const m of src.matchAll(/\r\n?|\n/g)) starts.push(m.index + m[0].length);
+  const indices: number[] = [];
+  const lines = unescapeDisclosureTags(stripComments(normalizeMarkdown(src), indices)).split("\n");
+  const blocks: MarkdownBlock[] = [];
+  let depth = 0;
+  renderBlocks({ opts }, lines, false, (first, next, html) => {
+    const start = starts[indices[first] ?? first];
+    let end = starts[(indices[next - 1] ?? (next - 1)) + 1] ?? src.length;
+    if (src[end - 1] === "\n") end--;
+    if (src[end - 1] === "\r") end--;
+    const previous = blocks[blocks.length - 1];
+    if (depth && previous) {
+      previous.end = end;
+      previous.html += "\n" + html;
+    } else blocks.push({ start, end, html });
+    // Raw HTML such as <details> can enclose several parsed Markdown blocks.
+    for (const tag of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b[^>]*>/gi)) {
+      if (!/^(?:img|br|hr|input)$/i.test(tag[2])) depth = Math.max(0, depth + (tag[1] ? -1 : 1));
+    }
+  });
+  // Comment-only lines disappear from rendered HTML, never from the editable file.
+  let last = 0;
+  for (const block of blocks) {
+    if (src.slice(last, block.start).trim()) block.start = last;
+    last = block.end;
+  }
+  if (!blocks.length) blocks.push({ start: 0, end: src.length, html: "" });
+  else if (src.slice(last).trim()) blocks[blocks.length - 1].end = src.length;
+  return blocks;
 }
 
 const MARKDOWN_MEMO_SIZE = 400;

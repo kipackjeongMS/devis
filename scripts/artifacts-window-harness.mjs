@@ -28,7 +28,7 @@ const { isTodosWindowUrl } = await import("../todos-window.mjs");
 const { isListedArtifactName } = await import("../jarvis-store.mjs");
 const { closeDb } = await import("../store.mjs");
 const page = await import("../web/artifactsWindow.js");
-const { renderMarkdown } = await import("../web/markdown.js");
+const { renderMarkdown, markdownPreviewBlocks } = await import("../web/markdown.js");
 
 const origin = "http://127.0.0.1:4317";
 const task = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -37,6 +37,14 @@ const other = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 try {
     // Both Markdown forms opt into previews only in the Artifacts window.
     const options = { localMedia: (dest) => page.resolveArtifactMedia(task, dest) };
+    const raw = "\r\n# Title\r\nBody **one**.\r\n\r\n- one\r\n  - nested\r\n\r\n```js\r\n\r\nx()\r\n```\r\n\r\n| A |\r\n|---|\r\n| B |\r\n";
+    const blocks = markdownPreviewBlocks(raw, options);
+    assert.deepEqual(blocks.map(({ start, end }) => raw.slice(start, end)), [
+        "# Title", "Body **one**.", "- one\r\n  - nested", "```js\r\n\r\nx()\r\n```", "| A |\r\n|---|\r\n| B |",
+    ], "the actual Markdown parser supplies top-level ranges in the unmodified source");
+    assert.equal(blocks.map((b) => b.html).join("\n"), renderMarkdown(raw, options));
+    const disclosure = "<details>\n<summary>Why?</summary>\n\nBecause.\n\n</details>";
+    assert.equal(markdownPreviewBlocks(disclosure)[0].end, disclosure.length, "disclosures spanning paragraphs remain one interactive block");
     for (const [file, tag] of [["A%20%26%20B.PNG", "img"], ["./take.MP4", "video"], ["<Walk through.webm>", "video"]]) {
         for (const prefix of ["", "!"]) {
             const source = `${prefix}[Preview](${file})`;
