@@ -7,6 +7,7 @@ import { bindIdentity, getJSON, postJSON, type ApiError } from "./api.js";
 import { esc } from "./util.js";
 import { icon } from "./icons.js";
 import { mountLiveEditor } from "./artifactLiveEditor.js";
+import { mountArtifactAsks, type ArtifactWorker } from "./artifactAsks.js";
 import { patchHtml } from "./patch.js";
 import { toast } from "./toast.js";
 import { openActionDialog } from "./prActions.js";
@@ -61,6 +62,8 @@ let editBase = "";
 let editStart = "";
 let saving = false;
 let live: ReturnType<typeof mountLiveEditor> | null = null;
+let asks: ReturnType<typeof mountArtifactAsks> | undefined;
+let workers: ArtifactWorker[] = [];
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const mainEl = () => root.querySelector<HTMLElement>(".aw-main");
@@ -70,6 +73,7 @@ const errorText = (e: unknown) => (e as Error)?.message || String(e);
 
 function mount(): void {
   root.innerHTML = `
+    <div class="aw-askbar" role="toolbar" aria-label="Artifact questions" hidden></div>
     <aside class="aw-side" aria-label="Files">
       <div class="aw-side-head">
         <span class="aw-side-title">Files<span class="aw-count"></span></span>
@@ -80,6 +84,8 @@ function mount(): void {
       <p class="tm-path aw-dir" hidden></p>
     </aside>
     <section class="aw-main" aria-label="File"></section>`;
+  asks = mountArtifactAsks({ root, taskId, file: () => file, files: entries, workers: () => workers,
+    canAsk: () => !gone && mode === "view", open: openFile });
 }
 
 function setTitle(title: string): void {
@@ -121,6 +127,7 @@ function paintGone(): void {
 function markGone(): void {
   if (gone) return;
   gone = true;
+  asks?.destroy();
   clearTimeout(pollTimer);
   if (mode === "edit") {
     if (live) {
@@ -202,6 +209,8 @@ async function loadList(): Promise<void> {
     const res = await getJSON(`/api/jarvis/artifacts?id=${encodeURIComponent(taskId)}`);
     if (token !== listToken || gone) return;
     list = Array.isArray(res?.artifacts) ? res.artifacts : [];
+    workers = Array.isArray(res?.workers) ? res.workers : [];
+    asks?.sync();
     dir = typeof res?.dir === "string" ? res.dir : "";
     listError = "";
     setTitle(typeof res?.title === "string" ? res.title : "");
@@ -272,6 +281,7 @@ async function openFile(name: string, edit = false): Promise<void> {
 function paintMain(): void {
   const main = mainEl();
   if (!main || mode !== "view") return;
+  asks?.sync();
   const name = file?.name || open;
   const isNote = sameName(name, NOTE_NAME);
   const kind = file ? artifactKind(file) : "text";
@@ -326,7 +336,6 @@ function paintMain(): void {
     <div class="aw-body" tabindex="0" role="region" aria-label="${esc(name)}">${body}</div>
     ${file ? `<p class="tm-path aw-path" title="${esc(file.path)}">${esc(file.path)}</p>` : ""}`;
   const nextBody = main.querySelector<HTMLElement>(".aw-body")!;
-  if (keepScroll) nextBody.scrollTop = keepScroll;
   if (bodyFocused) nextBody.focus({ preventScroll: true });
   else if (focused) main.querySelector<HTMLElement>(`[data-act="${focused}"]`)?.focus();
   const paper = main.querySelector<HTMLElement>(".aw-md");
@@ -353,6 +362,7 @@ function paintMain(): void {
     });
     if (focusBlock) paper.querySelector<HTMLElement>(`[data-block="${Number(focusBlock)}"]`)?.focus({ preventScroll: true });
   }
+  if (keepScroll) nextBody.scrollTop = keepScroll;
   const media = main.querySelector<HTMLElement>(".aw-img, .aw-video");
   const shown = file;
   media?.addEventListener("error", () => {
@@ -416,6 +426,7 @@ function startEdit(caretAtEnd = false): void {
   if (live) return live.editEnd();
   ++fileToken;
   mode = "edit";
+  asks?.sync();
   editBase = file.content;
   editStart = file.content;
   main.innerHTML = `
@@ -434,6 +445,7 @@ function startEdit(caretAtEnd = false): void {
 }
 
 function liveHeader(editing: boolean): void {
+  asks?.sync();
   const main = mainEl()!;
   const crumb = main.querySelector<HTMLElement>(".aw-crumb")!;
   crumb.textContent = editing ? `Editing ${open}` : open;
@@ -515,6 +527,7 @@ function startNew(): void {
   }
   const name = nextArtifactName(entries().map((i) => i.name));
   mode = "new";
+  asks?.sync();
   main.innerHTML = `
     <form class="aw-new" data-form="aw-new">
       <label class="rp-label" for="aw-new-name">New note</label>
@@ -669,6 +682,7 @@ document.addEventListener("keydown", (e) => {
   // A confirm dialog handles its own keys.
   if (document.querySelector(".ask-overlay")) return;
   const target = e.target as HTMLElement;
+  if (e.key === "Escape" && asks?.escape()) { e.preventDefault(); return; }
   if ((e.key === "s" || e.key === "S") && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     if (mode === "edit") void saveEdit();

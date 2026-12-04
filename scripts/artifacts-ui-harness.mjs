@@ -31,6 +31,9 @@ function fake(task) {
     const stamp = () => new Date((clock += 1000)).toISOString();
     const dir = "C:\\Tasks\\Devis app development\\artifacts";
     const S = {
+        workers: [{ sessionId: "ac000000-0000-4000-8000-000000000001", label: "River", busy: true },
+                  { sessionId: "ac000000-0000-4000-8000-000000000002", label: "Sky", busy: false }],
+        log: [],
         title: "Devis app development",
         gone: mode === "gone",
         files: new Map(),
@@ -51,7 +54,8 @@ function fake(task) {
     const find = (name) => [...S.files.values()].find((f) => lower(f.name) === lower(name)) || null;
     const size = (f) => f.bytes ?? new TextEncoder().encode(f.content).length;
     const info = (f) => ({ name: f.name, size: size(f), modifiedAt: f.modifiedAt });
-    const artifact = (f) => ({ ...info(f), content: f.content, path: `${dir}\\${f.name}`, ...(f.kind ? { kind: f.kind } : {}) });
+    const artifact = (f) => ({ ...info(f), content: f.content, path: `${dir}\\${f.name}`, ...(f.kind ? { kind: f.kind } : {}),
+        ...(f.name === "design.md" ? { creatorSessionId: S.workers[0].sessionId } : {}) });
     const rank = (n) => (lower(n) === "note.md" ? 0 : lower(n) === "recap.md" ? 1 : 2);
     const list = () =>
         [...S.files.values()].sort((a, b) => rank(a.name) - rank(b.name) || b.modifiedAt.localeCompare(a.modifiedAt)).map(info);
@@ -65,11 +69,18 @@ function fake(task) {
         calls.push({ path: url.pathname, method, q: Object.fromEntries(q), body });
         await sleep(5);
         if (url.pathname === "/api/ping") return json({ pid: 1, startedAt: 1 });
+        if (url.pathname === "/api/jarvis/workers/message") {
+            S.log = [{ role: "user", content: body.text, timestamp: new Date().toISOString() },
+                     { role: "assistant", content: "1. It is the artifact window.\n2. The diagram shows it.", timestamp: new Date().toISOString() }];
+            return json({ result: "queued" });
+        }
+        if (url.pathname === "/api/jarvis/workers/log") return json({ messages: S.log });
+        if (url.pathname === "/api/jarvis/workers/live") return json({ live: { busy: false, queue: [] } });
         const id = body?.id ?? q.get("id");
         if (S.gone || id !== task) return json({ error: "Task not found." }, 404);
         switch (url.pathname) {
             case "/api/jarvis/artifacts":
-                return json({ artifacts: list(), dir, title: S.title });
+                return json({ artifacts: list(), dir, title: S.title, workers: S.workers });
             case "/api/jarvis/artifact": {
                 const name = method === "POST" ? body.name : q.get("name");
                 const cur = find(name);
@@ -168,6 +179,43 @@ function windowSteps(task) {
         check("the list marks it", current().join() === "design.md");
         check("other files have Delete", !!$('[data-act="aw-delete"]'));
         await until("the diagram draws", () => $(".aw-md .mermaid.rendered svg"), 8000);
+        const ask = () => $(".aw-ask-action");
+        const add = text => {
+            const input = $(".cw-ask textarea");
+            input.value = text;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            $('.cw-ask [data-a="add"]').click();
+        };
+        const select = el => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            document.dispatchEvent(new Event("selectionchange"));
+        };
+        check("the artifact creator is named", ask()?.textContent.includes("River"));
+        select($(".aw-md p"));
+        ask().click();
+        add("What window is this?");
+        ask().click();
+        add("Explain the diagram.");
+        const preview = $(".cw-qprev pre")?.textContent;
+        check("the preview identifies the surface, selected passage and whole file", preview?.includes("Artifacts view") &&
+            preview.includes("1. design.md") && preview.includes("The window.") && preview.includes("2. design.md (whole file)"));
+        item("note.md").click();
+        await shows("note.md", viewing);
+        const picker = $(".aw-ask-worker");
+        check("shared files require an explicit worker", !picker.value && ask().disabled);
+        picker.value = S.workers[1].sessionId;
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+        check("Sky does not inherit River's queue", !$(".cw-qi") && ask().textContent.includes("Sky"));
+        item("design.md").click();
+        await shows("design.md", () => $(".cw-qi"));
+        check("River's queue survives the file switch", $$(".cw-qi").length === 2);
+        $('.cw-queue [data-q="send"]').click();
+        await until("one batch is sent to the creator", () => calls.some(c => c.path === "/api/jarvis/workers/message" &&
+            c.body.sessionId === S.workers[0].sessionId && c.body.mode === "queue" && c.body.text === preview));
+        await until("numbered replies appear in the Artifacts window", () => $(".cw-sent")?.textContent.includes("It is the artifact window."), 10000);
         item("data.json").click();
         await shows("data.json", () => $(".aw-pre")?.textContent === '{ "a": 1 }');
         check("a file that isn't Markdown shows as text", !$(".aw-md"));

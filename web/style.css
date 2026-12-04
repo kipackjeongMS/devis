@@ -7600,6 +7600,16 @@ html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
 }
 .aw > .cw-gone { grid-column: 1 / -1; }
 .aw .btn.sm svg.ic { width: 14px; height: 14px; }
+.aw { grid-template-rows: auto minmax(0, 1fr); }
+.aw-askbar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--divider); }
+.aw-askbar[hidden], .aw-ask-worker[hidden] { display: none; }
+.aw-side, .aw-main, .aw > .cw-queue { grid-row: 2; }
+.aw .cw-gone { grid-row: 1 / -1; }
+.aw-ask-hint { margin-right: auto; color: var(--text-3); font-size: var(--fs-readout); }
+.aw-ask-worker { max-width: 40%; font: inherit; color: var(--text-1); background: var(--well); border: 1px solid var(--divider); border-radius: var(--r-control); }
+@media (min-width: 900px) {
+  .aw.cw-qopen { grid-template-columns: minmax(150px, 20%) minmax(0, 1fr) minmax(270px, 30%); }
+}
 .aw :is(.aw-side-head, .aw-head) .icon-btn { width: 28px; height: 28px; }
 .aw-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--divider); background: rgb(0 0 0 / calc(.12 * var(--shade))); }
 .aw-side-head { display: flex; flex: none; align-items: center; gap: 4px; min-height: 44px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--divider); }
@@ -8162,7 +8172,7 @@ html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
   border-left: 1px solid var(--divider);
   background: rgb(0 0 0 / calc(.12 * var(--shade)));
 }
-.cw.cw-qopen .cw-queue { display: flex; }
+:is(.cw, .aw).cw-qopen .cw-queue { display: flex; }
 .cw-qdock { display: none; }
 
 .cw-qhead {
@@ -8471,7 +8481,7 @@ html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
   }
   .cw-queue::before { content: ""; align-self: center; flex: none; width: 36px; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--stroke-control-2); }
   .cw-qhead { min-height: 40px; }
-  .cw.cw-hasq:not(.cw-qopen) .cw-qdock {
+  :is(.cw, .aw).cw-hasq:not(.cw-qopen) .cw-qdock {
     position: absolute;
     z-index: 5;
     right: 8px;

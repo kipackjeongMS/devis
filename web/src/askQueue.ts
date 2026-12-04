@@ -22,6 +22,8 @@ export interface AskFileInfo {
 }
 
 export interface AskQueueContext {
+  /** Artifacts use document selections rather than diff rows, and get their own queue per task and recipient. */
+  artifacts?: { jump(key: string, passage?: ArtifactPassage): void; settled(): void };
   root: HTMLElement;
   refreshBtn: HTMLElement;
   split: HTMLElement;
@@ -43,6 +45,8 @@ export interface AskQueueContext {
 }
 
 export interface AskQueue {
+  sending(): boolean;
+  askPassage(passage: ArtifactPassage, anchor: HTMLElement): void;
   /** After the host re-renders or re-selects the tree. */
   syncTree(): void;
   /** After the host replaces the diff body. */
@@ -82,7 +86,9 @@ interface FilesTarget {
   label: string;
 }
 
-type Target = LinesTarget | FilesTarget;
+export interface ArtifactPassage { block: number; excerpt: string }
+type PassageTarget = ArtifactPassage & { kind: "passage"; file: FileRef; label: string };
+type Target = LinesTarget | FilesTarget | PassageTarget;
 
 interface Ask {
   id: string;
@@ -156,6 +162,7 @@ function isFileRef(v: unknown): v is FileRef {
 function isTarget(v: unknown): v is Target {
   const t = v as Target;
   if (!t || !isStr(t.label)) return false;
+  if (t.kind === "passage") return isFileRef(t.file) && isStr(t.excerpt) && Number.isInteger(t.block) && t.block >= 0;
   if (t.kind === "lines") {
     return isFileRef(t.file) && isStr(t.excerpt) && Array.isArray(t.rows) && t.rows.length === 2 && t.rows.every(isStr);
   }
@@ -276,7 +283,7 @@ async function call<T>(url: string, init: RequestInit = {}): Promise<T> {
 const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 export function mountAskQueue(ctx: AskQueueContext): AskQueue {
-  const storeKey = `devis.askQueue.${ctx.sessionId}`;
+  const storeKey = ctx.artifacts ? `devis.artifactAsks.${ctx.taskId()}.${ctx.sessionId}` : `devis.askQueue.${ctx.sessionId}`;
   const st = load();
   if (innerWidth < WIDE) st.qopen = false;
 
@@ -353,14 +360,16 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   selbar.hidden = true;
   selbar.setAttribute("role", "toolbar");
   selbar.setAttribute("aria-label", "Selected files");
-  ctx.side.prepend(selbar);
-  ctx.tree.setAttribute("aria-multiselectable", "true");
+  if (!ctx.artifacts) {
+    ctx.side.prepend(selbar);
+    ctx.tree.setAttribute("aria-multiselectable", "true");
+  }
 
   const pill = document.createElement("button");
   pill.type = "button";
   pill.className = "cw-askpill";
   pill.hidden = true;
-  ctx.body.append(pill);
+  if (!ctx.artifacts) ctx.body.append(pill);
 
   function setHtml(el: Element, html: string): void {
     if (htmlCache.get(el) === html && el.innerHTML) return;
@@ -378,7 +387,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   // ---- persistence ----
 
   function load(): Saved {
-    const d: Saved = { queue: [], sent: [], qopen: innerWidth >= WIDE, seq: 1, everAdded: false };
+    const d: Saved = { queue: [], sent: [], qopen: !ctx.artifacts && innerWidth >= WIDE, seq: 1, everAdded: false };
     try {
       const raw = localStorage.getItem(storeKey);
       if (!raw) return d;
@@ -409,8 +418,9 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   // ---- targets ----
 
   const disp = (f: FileRef): string => (ctx.multiRepo() ? `${f.repo}/${f.path}` : f.path);
-  const targetFiles = (t: Target): FileRef[] => (t.kind === "lines" ? [t.file] : t.files);
+  const targetFiles = (t: Target): FileRef[] => (t.kind !== "files" ? [t.file] : t.files);
   const targetKey = (t: Target): string =>
+    t.kind === "passage" ? `P|${t.file.key}|${t.block}|${t.excerpt}` :
     t.kind === "lines" ? `L|${t.file.key}|${t.rows.join("~")}` : `F|${t.files.map((f) => f.key).sort().join("|")}`;
   const refFor = (key: string): FileRef | null => {
     const i = ctx.fileByKey(key);
@@ -934,18 +944,19 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
     closePopover(false);
     const tk = targetKey(t);
     const where =
-      t.kind === "lines"
+      t.kind !== "files"
         ? `${icon("lines")}<b>${esc(disp(t.file))}</b><span>${esc(t.label)}</span>`
         : t.files.length === 1
           ? `${icon("file")}<b>${esc(disp(t.files[0]!))}</b><span>whole file</span>`
           : `${icon("files")}<b>${esc(namesHint(t.files))}</b><span>${esc(t.label)}</span>`;
-    const title = t.kind === "lines" ? `${disp(t.file)} ${t.label}` : t.files.map(disp).join("\n");
+    const title = t.kind !== "files" ? `${disp(t.file)} ${t.label}` : t.files.map(disp).join("\n");
     const p = document.createElement("div");
     p.className = "cw-ask";
     p.setAttribute("role", "dialog");
     p.setAttribute("aria-label", `Ask ${nm()}`);
     p.innerHTML =
       `<div class="cw-ask-tgt" title="${esc(title)}">${where}</div>` +
+      (t.kind === "passage" ? `<pre class="cw-qi-ex">${esc(t.excerpt)}</pre>` : "") +
       `<textarea rows="2" maxlength="${ASK_MAX}" spellcheck="true" aria-label="Question or change for ${esc(nm())}" placeholder="Ask a question or describe a change"></textarea>` +
       `<div class="cw-ask-foot"><span class="cw-ask-hint"><kbd>Enter</kbd> adds \u00b7 <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>` +
       `<button type="button" class="btn sm ghost" data-a="cancel">Cancel</button>` +
@@ -1142,12 +1153,18 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   }
 
   function jump(t: Target | null, fileKey?: string): void {
+    if (ctx.artifacts) {
+      const file = fileKey ?? (t && targetFiles(t)[0]?.key);
+      if (!file || !ctx.fileByKey(file)) return announce("That artifact is no longer in this task.");
+      if (innerWidth < WIDE && st.qopen) setOpen(false);
+      return ctx.artifacts.jump(file, t?.kind === "passage" ? t : undefined);
+    }
     let key = fileKey ?? "";
     let rows: [string, string] | null = null;
     if (t?.kind === "lines") {
       key = t.file.key;
       rows = t.rows;
-    } else if (t) key = t.files[0]!.key;
+    } else if (t?.kind === "files") key = t.files[0]!.key;
     if (!key || !ctx.fileByKey(key)) {
       announce("That file is no longer in this diff.");
       return;
@@ -1232,15 +1249,17 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
     const n = items.length;
     const repos = [...new Set(items.flatMap((a) => targetFiles(a.target).map((f) => f.repo)))];
     const scope = [ctx.modeLabel(), ...repos].filter(Boolean).join(" \u00b7 ");
+    const view = ctx.artifacts ? "Artifacts" : "Changes";
     const head =
       n === 1
-        ? `1 ask from the Changes view (${scope}).\nIf it's a question, answer it. If it asks for a change, make it, then list the files you changed.`
-        : `${n} asks from the Changes view (${scope}).\nSome may be questions and some change requests. Reply with a numbered list that matches these numbers: answer each question, and for each change, make it and say which files you changed.`;
+        ? `1 ask from the ${view} view (${scope}).\nIf it's a question, answer it. If it asks for a change, make it, then list the files you changed.`
+        : `${n} asks from the ${view} view (${scope}).\nSome may be questions and some change requests. Reply with a numbered list that matches these numbers: answer each question, and for each change, make it and say which files you changed.`;
     const body = items.map((a, i) => {
       const t = a.target;
-      const where = t.kind === "lines" ? `${disp(t.file)} ${t.label}` : t.files.map(disp).join(", ") + (t.files.length === 1 ? " (whole file)" : "");
-      const fence = t.kind === "lines" && t.excerpt ? fenceFor(t.excerpt) : "";
-      const code = fence ? `\n${fence}\n${(t as LinesTarget).excerpt}\n${fence}` : "";
+      const where = t.kind !== "files" ? `${disp(t.file)} ${t.label}` : t.files.map(disp).join(", ") + (t.files.length === 1 ? " (whole file)" : "");
+      const excerpt = t.kind === "files" ? "" : t.excerpt;
+      const fence = excerpt ? fenceFor(excerpt) : "";
+      const code = fence ? `\n${fence}\n${excerpt}\n${fence}` : "";
       return `${i + 1}. ${where}${code}\n${a.text}`;
     });
     return [head, ...body].join("\n\n").trim();
@@ -1292,6 +1311,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
       q.querySelector<HTMLElement>(`[data-f="sb:${batch.id}"]`)?.focus();
       schedulePoll(1500);
     } else q.querySelector<HTMLElement>('[data-q="send"]')?.focus();
+    ctx.artifacts?.settled();
   }
 
   // ---- following sent batches ----
@@ -1428,7 +1448,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   function targetHtml(t: Target, act: string, f: string, extra = ""): string {
     let inner: string;
     let link = true;
-    if (t.kind === "lines") {
+    if (t.kind !== "files") {
       inner = `${icon("lines")}<span class="cw-qi-path">${esc(disp(t.file))}</span><span class="cw-qi-lines">${esc(t.label)}</span>`;
       link = !!ctx.fileByKey(t.file.key);
     } else if (t.files.length === 1) {
@@ -1438,9 +1458,10 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
       inner = `${icon("files")}<span class="cw-qi-path">${esc(t.label)}</span>`;
       link = false;
     }
+    const surface = ctx.artifacts ? "Artifacts" : "the diff";
     return link
-      ? `<button type="button" class="cw-qi-tgt" data-q="${act}" data-f="${f}"${extra} title="Show in the diff">${inner}</button>`
-      : `<span class="cw-qi-tgt static"${t.kind === "files" && t.files.length > 1 ? "" : ` title="No longer in this diff"`}>${inner}</span>`;
+      ? `<button type="button" class="cw-qi-tgt" data-q="${act}" data-f="${f}"${extra} title="Show in ${surface}">${inner}</button>`
+      : `<span class="cw-qi-tgt static"${t.kind === "files" && t.files.length > 1 ? "" : ` title="No longer in ${surface}"`}>${inner}</span>`;
   }
 
   function filesListHtml(t: Target, f: string): string {
@@ -1475,7 +1496,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
       `<button type="button" class="btn sm ghost cw-icon" data-q="edit" data-f="edit:${a.id}" aria-label="Edit ask ${n}" title="Edit">${icon("edit")}</button>` +
       `<button type="button" class="btn sm ghost cw-icon" data-q="remove" data-f="remove:${a.id}" aria-label="Remove ask ${n}" title="Remove">${icon("dismiss")}</button>` +
       `</span></div>` +
-      (t.kind === "lines" && t.excerpt ? `<pre class="cw-qi-ex" aria-hidden="true">${esc(t.excerpt)}</pre>` : "") +
+      (t.kind !== "files" && t.excerpt ? `<pre class="cw-qi-ex">${esc(t.excerpt)}</pre>` : "") +
       filesListHtml(t, `jumpf:${a.id}`) +
       text +
       `</li>`
@@ -1543,7 +1564,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
     return (
       `<div class="cw-qempty"><p class="cw-qempty-t">Nothing queued</p>` +
       `<p>Collect questions and change requests, then send them to ${esc(nm())} in one go.</p>` +
-      `<ol><li>Select lines in the gutter, or Ctrl+click files.</li><li>Right-click and pick <b>Ask ${esc(nm())}</b>.</li><li>Press <b>Send all</b> when you're done.</li></ol></div>`
+      `<ol><li>${ctx.artifacts ? "Select a passage or leave the whole file selected." : "Select lines in the gutter, or Ctrl+click files."}</li><li>${ctx.artifacts ? "Choose" : "Right-click and pick"} <b>Ask ${esc(nm())}</b>.</li><li>Press <b>Send all</b> when you're done.</li></ol></div>`
     );
   }
 
@@ -1761,16 +1782,18 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   dock.addEventListener("click", onQClick);
   selbar.addEventListener("click", onSelbarClick);
   pill.addEventListener("click", onPill);
-  ctx.tree.addEventListener("contextmenu", onTreeContext);
-  ctx.body.addEventListener("pointerdown", onBodyDown);
-  ctx.body.addEventListener("pointermove", onBodyMove);
-  ctx.body.addEventListener("pointerup", onBodyUp);
-  ctx.body.addEventListener("pointercancel", onBodyUp);
-  ctx.body.addEventListener("click", onBodyClick);
-  ctx.body.addEventListener("mouseup", onBodyMouseUp);
-  ctx.body.addEventListener("contextmenu", onBodyContext);
-  ctx.body.addEventListener("keydown", onBodyKey);
-  ctx.body.addEventListener("scroll", onBodyScroll, { passive: true });
+  if (!ctx.artifacts) {
+    ctx.tree.addEventListener("contextmenu", onTreeContext);
+    ctx.body.addEventListener("pointerdown", onBodyDown);
+    ctx.body.addEventListener("pointermove", onBodyMove);
+    ctx.body.addEventListener("pointerup", onBodyUp);
+    ctx.body.addEventListener("pointercancel", onBodyUp);
+    ctx.body.addEventListener("click", onBodyClick);
+    ctx.body.addEventListener("mouseup", onBodyMouseUp);
+    ctx.body.addEventListener("contextmenu", onBodyContext);
+    ctx.body.addEventListener("keydown", onBodyKey);
+    ctx.body.addEventListener("scroll", onBodyScroll, { passive: true });
+  }
   document.addEventListener("pointerdown", onDocDown, true);
   window.addEventListener("resize", onResize);
 
@@ -1779,6 +1802,12 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   schedulePoll(800);
 
   return {
+    sending: () => sending,
+    askPassage(passage, anchor): void {
+      const key = ctx.currentKey();
+      const file = key && refFor(key);
+      if (file && ctx.artifacts) openPopover({ kind: "passage", label: "selected passage", file, ...passage }, anchor, anchor.getBoundingClientRect());
+    },
     syncTree,
     afterDiff(): void {
       if (dead) return;
@@ -1854,6 +1883,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
       window.removeEventListener("resize", onResize);
       closeMenu(false);
       closePopover(false);
+      for (const el of [live, qbtn, q, dock, selbar, pill]) el.remove();
       ctx.root.classList.remove("cw-qopen", "cw-hasq", "cw-selecting");
     },
   };
