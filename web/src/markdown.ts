@@ -565,11 +565,12 @@ function findTicks(s: string, from: number, run: number): number {
 }
 
 /** Remove <!-- comments --> (PR templates are full of them), leaving code untouched. */
-function stripComments(src: string, keptLines?: number[]): string {
+function stripComments(src: string, keptLines?: number[], span?: (start: number, end: number) => void): string {
   if (!src.includes("<!--")) return src;
   const out: string[] = [];
   let fence: { ch: string; len: number } | null = null;
   let inComment = false;
+  let commentStart = 0;
   let offset = 0;
   let index = -1;
   for (const line of src.split("\n")) {
@@ -598,6 +599,7 @@ function stripComments(src: string, keptLines?: number[]): string {
         const end = line.indexOf("-->", k);
         if (end < 0) break;
         inComment = false;
+        if (index !== commentStart) span?.(commentStart, index);
         k = end + 3;
         continue;
       }
@@ -613,6 +615,7 @@ function stripComments(src: string, keptLines?: number[]): string {
       // An unterminated <!-- stays literal rather than swallowing the rest of the text.
       if (line.startsWith("<!--", k) && src.indexOf("-->", lineStart + k + 4) >= 0) {
         inComment = true;
+        commentStart = index;
         k += 4;
         continue;
       }
@@ -656,7 +659,6 @@ function unescapeDisclosureTags(src: string): string {
     .join("\n");
 }
 
-/** Block markdown -> HTML. Safe to assign to innerHTML. */
 function normalizeMarkdown(src: string): string {
   return src
     .replace(/[\u0000\u0001]/g, "")
@@ -664,6 +666,7 @@ function normalizeMarkdown(src: string): string {
     .replace(/^[ \t]+/gm, (ws) => ws.replace(/\t/g, "    "));
 }
 
+/** Block markdown -> HTML. Safe to assign to innerHTML. */
 export function renderMarkdown(src: unknown, opts: MarkdownOptions = {}): string {
   return renderBlocks({ opts }, unescapeDisclosureTags(stripComments(normalizeMarkdown(String(src ?? "")))).split("\n"));
 }
@@ -675,17 +678,24 @@ export function markdownPreviewBlocks(src: string, opts: MarkdownOptions = {}): 
   const starts = [0];
   for (const m of src.matchAll(/\r\n?|\n/g)) starts.push(m.index + m[0].length);
   const indices: number[] = [];
-  const lines = unescapeDisclosureTags(stripComments(normalizeMarkdown(src), indices)).split("\n");
+  const opens = new Map<number, number>();
+  const closes = new Map<number, number>();
+  const lines = unescapeDisclosureTags(stripComments(normalizeMarkdown(src), indices, (a, b) => {
+    opens.set(a, b); closes.set(b, a);
+  })).split("\n");
   const blocks: MarkdownBlock[] = [];
   let depth = 0;
   renderBlocks({ opts }, lines, false, (first, next, html) => {
-    const start = starts[indices[first] ?? first];
-    let end = starts[(indices[next - 1] ?? (next - 1)) + 1] ?? src.length;
+    let a = indices[first] ?? first, b = indices[next - 1] ?? (next - 1);
+    while (closes.has(a)) a = closes.get(a)!;
+    while (opens.has(b)) b = opens.get(b)!;
+    const start = starts[a];
+    let end = starts[b + 1] ?? src.length;
     if (src[end - 1] === "\n") end--;
     if (src[end - 1] === "\r") end--;
     const previous = blocks[blocks.length - 1];
-    if (depth && previous) {
-      previous.end = end;
+    if (previous && (depth || start < previous.end)) {
+      previous.end = Math.max(end, previous.end);
       previous.html += "\n" + html;
     } else blocks.push({ start, end, html });
     // Raw HTML such as <details> can enclose several parsed Markdown blocks.
@@ -696,7 +706,8 @@ export function markdownPreviewBlocks(src: string, opts: MarkdownOptions = {}): 
   // Comment-only lines disappear from rendered HTML, never from the editable file.
   let last = 0;
   for (const block of blocks) {
-    if (src.slice(last, block.start).trim()) block.start = last;
+    const gap = src.slice(last, block.start);
+    if (gap.trim()) block.start = last + (/^(?:[ \t]*(?:\r\n?|\n))*/.exec(gap)?.[0].length ?? 0);
     last = block.end;
   }
   if (!blocks.length) blocks.push({ start: 0, end: src.length, html: "" });

@@ -45,6 +45,12 @@ try {
     assert.equal(blocks.map((b) => b.html).join("\n"), renderMarkdown(raw, options));
     const disclosure = "<details>\n<summary>Why?</summary>\n\nBecause.\n\n</details>";
     assert.equal(markdownPreviewBlocks(disclosure)[0].end, disclosure.length, "disclosures spanning paragraphs remain one interactive block");
+    const commented = "# First <!-- hidden\r\ncontinued -->\r\n\r\nSecond.\r\n";
+    assert.deepEqual(markdownPreviewBlocks(commented).map(b => commented.slice(b.start, b.end)), ["# First <!-- hidden\r\ncontinued -->", "Second."],
+        "a multiline comment never leaves half its source in another editor");
+    for (const hidden of ["", " \t\r\n", "<!-- only\r\nhidden -->\r\n"]) {
+        assert.deepEqual(markdownPreviewBlocks(hidden), [{ start: 0, end: hidden.length, html: "" }]);
+    }
     for (const [file, tag] of [["A%20%26%20B.PNG", "img"], ["./take.MP4", "video"], ["<Walk through.webm>", "video"]]) {
         for (const prefix of ["", "!"]) {
             const source = `${prefix}[Preview](${file})`;
