@@ -28,12 +28,28 @@ const { isTodosWindowUrl } = await import("../todos-window.mjs");
 const { isListedArtifactName } = await import("../jarvis-store.mjs");
 const { closeDb } = await import("../store.mjs");
 const page = await import("../web/artifactsWindow.js");
+const { renderMarkdown } = await import("../web/markdown.js");
 
 const origin = "http://127.0.0.1:4317";
 const task = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const other = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
 try {
+    // Both Markdown forms opt into previews only in the Artifacts window.
+    const options = { localMedia: (dest) => page.resolveArtifactMedia(task, dest) };
+    for (const [file, tag] of [["A%20%26%20B.PNG", "img"], ["./take.MP4", "video"], ["<Walk through.webm>", "video"]]) {
+        for (const prefix of ["", "!"]) {
+            const source = `${prefix}[Preview](${file})`;
+            assert.match(renderMarkdown(source, options), new RegExp(`<${tag}\\b`), source);
+            assert.doesNotMatch(renderMarkdown(source), /<(img|video)\b/, "chat doesn't resolve artifact links");
+        }
+    }
+    for (const value of ["../shot.png", "%2e%2e%2fshot.png", "sub/shot.png", "//example.org/demo.mp4", "file:///C:/demo.mp4", "bad%zz.mp4", "con.png", "report.md"]) {
+        assert.equal(page.resolveArtifactMedia(task, value), null, value);
+    }
+    const remote = "[Demo](https://example.org/demo.mp4)";
+    assert.equal(renderMarkdown(remote, options), renderMarkdown(remote), "external links do not opt into auto-loading");
+
     // ---- which URLs ask for a task's Artifacts window ----
     assert.deepEqual(artifactsWindowTarget(`${origin}/artifacts.html?task=${task}`, origin), { task, file: null, edit: false });
     assert.deepEqual(artifactsWindowTarget(`${origin}/artifacts.html?task=${task}#file=design.md`, origin), { task, file: "design.md", edit: false });

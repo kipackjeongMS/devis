@@ -25,7 +25,7 @@ import {
   type Artifact,
   type ArtifactInfo,
 } from "./jarvisModel.js";
-import { announceArtifactsChanged, artifactsHash, readArtifactsHash } from "./artifactsWindow.js";
+import { announceArtifactsChanged, artifactMediaUrl, artifactsHash, readArtifactsHash, resolveArtifactMedia } from "./artifactsWindow.js";
 
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POLL_MS = 10_000;
@@ -268,14 +268,17 @@ function paintMain(): void {
     body = stateHtml("bad", "warning", `Couldn't read ${name}`, fileError, `<button type="button" class="btn sm ghost" data-act="aw-retry">Try again</button>`);
   } else if (!file) {
     body = `<p class="aw-muted"><span class="spinner"></span> Loading ${esc(name)}…</p>`;
-  } else if (kind === "image") {
-    body = `<div class="aw-img-wrap"><img class="aw-img" src="${esc(imageUrl(file))}" alt="${esc(name)}"></div>`;
+  } else if (kind === "image" || kind === "video") {
+    const src = esc(artifactMediaUrl(taskId, name, `${file.modifiedAt}-${file.size}`));
+    body = `<div class="aw-img-wrap">` + (kind === "image"
+      ? `<img class="aw-img" src="${src}" alt="${esc(name)}">`
+      : `<video class="aw-video" src="${src}" aria-label="${esc(name)}" controls playsinline preload="metadata"></video>`) + `</div>`;
   } else if (kind !== "text") {
     body = notTextHtml(file);
   } else if (!file.content.trim()) {
     body = `<p class="aw-muted">${isNote ? "Empty. You and the task's workers share this note: decisions, findings, open questions." : "Empty."}</p>`;
   } else if (isMarkdownName(name)) {
-    body = `<div class="md aw-md">${renderMarkdown(file.content)}</div>`;
+    body = `<div class="md aw-md">${renderMarkdown(file.content, { localMedia: (dest) => resolveArtifactMedia(taskId, dest) })}</div>`;
   } else {
     body = `<pre class="aw-pre">${esc(file.content)}</pre>`;
   }
@@ -283,7 +286,7 @@ function paintMain(): void {
     ? ""
     : kind === "text"
       ? `<button type="button" class="btn sm ghost" data-act="aw-edit">${icon("edit")}<span>Edit</span></button>`
-      : kind === "image"
+      : kind === "image" || kind === "video"
         ? revealButton()
         : "";
   main.dataset.file = name.toLowerCase();
@@ -304,24 +307,17 @@ function paintMain(): void {
   if (bodyFocused) nextBody.focus({ preventScroll: true });
   else if (focused) main.querySelector<HTMLElement>(`[data-act="${focused}"]`)?.focus();
   void renderMermaid(main.querySelector<HTMLElement>(".aw-md"), true);
-  // A picture that won't load (damaged, or not what its name says) gets the same card as any other file.
-  const img = main.querySelector<HTMLImageElement>(".aw-img");
+  const media = main.querySelector<HTMLElement>(".aw-img, .aw-video");
   const shown = file;
-  img?.addEventListener("error", () => {
-    if (!img.isConnected || !shown) return;
+  media?.addEventListener("error", () => {
+    if (!media.isConnected || !shown) return;
     nextBody.innerHTML = stateHtml(
       "bad",
       "warning",
       `Couldn't show ${shown.name}`,
-      `It's ${formatBytes(shown.size)}, but it didn't load as a picture. Show it in its folder to open it with another app.`
+      `It's ${formatBytes(shown.size)}, but ${kind === "video" ? "it couldn't be played here" : "it didn't load as a picture"}. Show it in its folder to open it with another app.`
     );
   });
-}
-
-/** The picture's bytes; ?v= names this version, so a cached copy is never stale. */
-function imageUrl(a: Artifact): string {
-  const v = `${a.modifiedAt}-${a.size}`;
-  return `/api/jarvis/artifact/raw?id=${encodeURIComponent(taskId)}&name=${encodeURIComponent(a.name)}&v=${encodeURIComponent(v)}`;
 }
 
 function revealButton(): string {
@@ -336,7 +332,7 @@ function notTextHtml(a: Artifact): string {
     "",
     "file",
     large ? `${a.name} is too large to show here` : `${a.name} isn't a text file`,
-    large ? `It's ${size}. Show it in its folder to open it with another app.` : `It's ${size}. Devis shows text and pictures only; show it in its folder to open it with another app.`,
+    `It's ${size}. Show it in its folder to open it with another app.`,
     revealButton()
   );
 }
@@ -556,6 +552,16 @@ async function revealOpenFile(button: HTMLElement): Promise<void> {
 }
 
 // ---- events -------------------------------------------------------------------------
+
+root.addEventListener("error", (e) => {
+  const media = e.target;
+  if (!(media instanceof HTMLElement) || !media.matches(".aw-md .md-media")) return;
+  const name = media.dataset.mediaName!;
+  const link = document.createElement("a");
+  link.href = artifactsHash(name);
+  link.textContent = `Couldn't preview ${name}`;
+  media.replaceWith(link);
+}, true);
 
 root.addEventListener("click", (e) => {
   const node = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");

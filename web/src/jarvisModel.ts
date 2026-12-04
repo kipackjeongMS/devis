@@ -1980,7 +1980,7 @@ export interface ArtifactInfo {
 }
 
 /** What a file holds: only text is shown as text and edited; an older service sends no kind, and only text. */
-export type ArtifactKind = "text" | "image" | "binary" | "large";
+export type ArtifactKind = "text" | "image" | "video" | "binary" | "large";
 
 export interface Artifact extends ArtifactInfo {
   content: string;
@@ -2002,7 +2002,7 @@ export function isMarkdownName(name: string): boolean {
   return /\.(md|markdown)$/i.test(name);
 }
 
-/** Pictures the Artifacts window previews; the service decides, this only picks the list icon. */
+/** Pictures the Artifacts window previews. */
 export function isImageName(name: string): boolean {
   return /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name);
 }

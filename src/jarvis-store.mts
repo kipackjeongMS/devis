@@ -8,9 +8,9 @@
 // of the repos it needs (see jarvis-codebase.mts).
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { ensureDb } from "./store.mjs";
@@ -811,6 +811,7 @@ const IMAGE_TYPES: Record<string, string> = {
     ico: "image/x-icon",
     svg: "image/svg+xml",
 };
+const VIDEO_TYPES: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", ogv: "video/ogg", mov: "video/quicktime" };
 
 export interface ArtifactInfo {
     name: string;
@@ -819,11 +820,11 @@ export interface ArtifactInfo {
 }
 
 /**
- * How the Artifacts window shows a file: text (content holds it, and it can be edited), an image
+ * How the Artifacts window shows a file: text (content holds it, and it can be edited), an image or video
  * (previewed from /api/jarvis/artifact/raw), or neither, a binary file or one too large to show,
  * which only gets its size and Show in folder.
  */
-export type ArtifactKind = "text" | "image" | "binary" | "large";
+export type ArtifactKind = "text" | "image" | "video" | "binary" | "large";
 
 export interface Artifact extends ArtifactInfo {
     /** The text, for kind "text"; empty otherwise. */
@@ -879,7 +880,13 @@ function fileName(value: unknown): string {
 
 /** The image type a file's name says it is, or null. */
 export function artifactImageType(name: string): string | null {
-    return IMAGE_TYPES[extname(name).slice(1).toLowerCase()] ?? null;
+    const ext = extname(name).slice(1).toLowerCase();
+    return Object.hasOwn(IMAGE_TYPES, ext) ? IMAGE_TYPES[ext] : null;
+}
+
+export function artifactVideoType(name: string): string | null {
+    const ext = extname(name).slice(1).toLowerCase();
+    return Object.hasOwn(VIDEO_TYPES, ext) ? VIDEO_TYPES[ext] : null;
 }
 
 /** UTF-8 text, or null for anything else: a NUL byte or an invalid sequence means it isn't text. */
@@ -974,6 +981,7 @@ function readKind(path: string, name: string, size: number): { kind: ArtifactKin
     // worker's shell (another encoding, or UTF-16) mustn't lock the shared note against appends and edits.
     if (OWN_NOTES.has(name.toLowerCase())) return { kind: "text", content: readFileSync(path, "utf8") };
     if (artifactImageType(name)) return { kind: size > ARTIFACT_IMAGE_MAX ? "large" : "image", content: "" };
+    if (artifactVideoType(name)) return { kind: "video", content: "" };
     if (size > ARTIFACT_BYTES_MAX) return { kind: "large", content: "" };
     const text = textOf(readFileSync(path));
     if (text === null) return { kind: "binary", content: "" };
@@ -998,13 +1006,16 @@ export async function readArtifact(taskId: string, name: string): Promise<Artifa
     return { name: file, content: "", path, size: 0, modifiedAt: task.createdAt, kind: "text" };
 }
 
-/** An artifact's file on disk, for Show in folder and the image preview. */
+/** A regular file in this task, never a link into another task or folder. */
 export async function artifactFile(taskId: string, name: unknown): Promise<{ name: string; path: string; size: number }> {
     const task = await requireTask(taskId);
     const file = fileName(name);
     const path = join(ensureArtifacts(task.id), file);
     const stat = statOf(path);
-    if (!stat?.isFile()) throw new JarvisError(`There is no artifact named ${file}.`, 404);
+    const expected = join(realpathSync(jarvisDir()), "tasks", task.id, "artifacts", file);
+    if (!stat?.isFile() || relative(expected, realpathSync(path)) !== "") {
+        throw new JarvisError(`There is no artifact named ${file}.`, 404);
+    }
     return { name: file, path, size: stat.size };
 }
 

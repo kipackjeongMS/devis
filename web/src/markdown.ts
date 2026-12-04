@@ -13,6 +13,8 @@ import { sanitizeHtml } from "./sanitizeHtml.js";
 export interface MarkdownOptions {
   /** Builds the link for `#1234` work item references. Omit to leave them as text. */
   workItemUrl?: (id: string) => string;
+  /** Opt-in for the Artifacts window. The resolver supplies the URL, never the Markdown itself. */
+  localMedia?: (destination: string) => { name: string; kind: "image" | "video"; src: string } | null;
 }
 
 interface Ctx {
@@ -122,6 +124,9 @@ const IMG_RE =
   /!\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*((?:[^\s()]|\([^\s()]*\))+)(?:\s+=(\d*)x(\d*))?(?:\s+&quot;(.*?)&quot;|\s+'([^'\n]*)')?\s*\)/g;
 const LINK_RE =
   /\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*((?:[^\s()]|\([^\s()]*\))*)(?:\s+&quot;(.*?)&quot;|\s+'([^'\n]*)')?\s*\)/g;
+// Angle-bracket destinations can contain spaces. Only the local media opt-in consumes these.
+const LOCAL_ANGLE_LINK_RE =
+  /!?\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*&lt;((?:(?!&(?:lt|gt);)[^\n])+)&gt;(?:\s+&quot;(.*?)&quot;|\s+'([^'\n]*)')?\s*\)/g;
 const BARE_URL_RE = /(^|[\s(\[*_~]|&quot;)(https?:\/\/[^\s\u0000\u0001]+)/g;
 const WORK_ITEM_RE = /(^|[\s(\[,;])#(\d{3,9})(?![\w#])/g;
 
@@ -171,7 +176,13 @@ function linkBareUrls(s: string, stash: Stash): string {
 /** Passes that run on escaped text: links, URLs, work items, emoji, emphasis. */
 function decorate(s: string, ctx: Ctx, stash: Stash, links: boolean): string {
   if (links) {
+    if (ctx.opts.localMedia) {
+      s = s.replace(LOCAL_ANGLE_LINK_RE, (all, label: string, dest: string, t1?: string, t2?: string) =>
+        localMediaTag(ctx, stash, dest, label, t1 ?? t2) ?? all);
+    }
     s = s.replace(IMG_RE, (_all, alt: string, dest: string, w: string, h: string, t1?: string, t2?: string) => {
+      const media = localMediaTag(ctx, stash, dest, alt, t1 ?? t2, w, h);
+      if (media) return media;
       const altText = stash.restore(alt).replace(/<[^>]*>/g, "").replace(/["<>]/g, "");
       const src = linkTarget(stash, dest);
       if (!src) return altText;
@@ -183,6 +194,8 @@ function decorate(s: string, ctx: Ctx, stash: Stash, links: boolean): string {
       return stash.keep(`<img${attrs} class="md-img">`);
     });
     s = s.replace(LINK_RE, (_all, text: string, dest: string, t1?: string, t2?: string) => {
+      const media = localMediaTag(ctx, stash, dest, text, t1 ?? t2);
+      if (media) return media;
       const inner = decorate(text, ctx, stash, false);
       const href = linkTarget(stash, dest);
       if (!href) return inner;
@@ -209,6 +222,17 @@ function decorate(s: string, ctx: Ctx, stash: Stash, links: boolean): string {
     .replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![*\w])/g, "$1<em>$2</em>")
     .replace(/(^|[^\w])_(?=[^\s_])([^_\n]*?[^\s_])_(?!\w)/g, "$1<em>$2</em>")
     .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>");
+}
+
+function localMediaTag(ctx: Ctx, stash: Stash, dest: string, label: string, title?: string, w?: string, h?: string): string | null {
+  const media = ctx.opts.localMedia?.(decodeEntities(stash.restore(dest)));
+  if (!media) return null;
+  const plain = (s: string) => esc(decodeEntities(stash.restore(s).replace(/<[^>]*>/g, "")));
+  const description = plain(label) || esc(media.name);
+  const attrs = `class="md-media" data-media-name="${esc(media.name)}" src="${esc(media.src)}"` + (title ? ` title="${plain(title)}"` : "");
+  return stash.keep(media.kind === "video"
+    ? `<video ${attrs} aria-label="${description}" controls playsinline preload="metadata"></video>`
+    : `<img ${attrs} alt="${description}" loading="lazy"${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}>`);
 }
 
 function renderInline(src: string, ctx: Ctx): string {

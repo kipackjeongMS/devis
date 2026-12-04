@@ -16,6 +16,8 @@ import { fileURLToPath } from "node:url";
 const TASK = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const picture = readFileSync(resolve(web, "..", "assets", "icon.png"));
+// Two solid-color VP8 frames, 64 x 36, one second long.
+const video = Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZ0DaFUmpZqAq17GDD0JATYCEdGVzdFdBhHRlc3REiYhAj0AAAAAAABZUrmujrqHXgQFzxYEBg4EBhoVWX1ZQOCPjg4QdzWUA4IawgUC6gSQfQ7Z1QIfngQCjvIEAAIBQAwCdASpAACQAPpFIoEwlpCMiIqgAsBIJZwAAFp6E2mMbIAD+5fo/gy22Kj/9avdf6tG0AAAAAKPEgQH0gJADAJ0BKkAAJAA+kUigTCWkIyIiqACwEglpANAYB5FeCCQkWAAA/vBsr1aTSLz+WRiK5gjNxEBNuBf/oguAAAA=", "base64");
 const root = mkdtempSync(join(tmpdir(), "artifacts-ui-"));
 const shot = process.env.ADO_PR_OPS_UI_SCREENSHOT ? resolve(process.env.ADO_PR_OPS_UI_SCREENSHOT).replace(/\\/g, "/") : "";
 const electron = (await import("electron")).default;
@@ -330,6 +332,26 @@ function windowSteps(task) {
         check("pictures have the picture icon", pictureIcon("shot.png") && pictureIcon("broken.png") && !pictureIcon("tool.bin") && !pictureIcon("huge.log"));
         check("the list says how big a file is", item("tool.bin").querySelector(".aw-file-meta").textContent.startsWith("5.5 MB \u00b7 "));
 
+        const source = [
+            "# Walkthrough", "[Overview](shot.png)", "![Overview](./shot.png)",
+            "[Play demo](Walk%20through.webm)", "![Play demo](Walk%20through.webm)",
+            "[Docs](https://example.org/guide)", "`![literal](shot.png)`",
+            "```\n[not a player](Walk%20through.webm)\n```", "![Broken](broken.png)", "Still here.",
+        ].join("\n\n");
+        putFile("Walk through.webm", "video", 260);
+        put("media.md", source);
+        location.hash = "#file=media.md";
+        await shows("media.md", () => $(".aw-md h1"));
+        await until("both link styles load the image", () => $$('.aw-md img[alt="Overview"]').filter(i => i.naturalWidth > 0).length === 2);
+        await until("both link styles load a playable video", () => $$(".aw-md video").length === 2 &&
+            $$(".aw-md video").every(v => v.videoWidth === 64 && v.controls && v.paused && !v.autoplay && v.getAttribute("aria-label") === "Play demo"));
+        check("non-media links and code keep their meaning", !!$('.aw-md a[href="https://example.org/guide"]') &&
+            $$(".aw-md code").map(c => c.textContent).join(" ").includes("![literal](shot.png) [not a player](Walk%20through.webm)"));
+        check("broken inline media leaves the note readable", $(".aw-md")?.textContent.includes("broken.png") && $(".aw-md")?.textContent.includes("Still here."));
+        $('[data-act="aw-edit"]').click();
+        check("editing sees the original media Markdown", area()?.value === source);
+        $('[data-act="aw-cancel"]').click();
+
         item("shot.png").click();
         await shows("shot.png", () => $(".aw-img")?.complete && $(".aw-img").naturalWidth > 0);
         const src = new URL($(".aw-img").src);
@@ -535,6 +557,10 @@ const server = createServer((req, res) => {
     // A picture's bytes come from here, not the fake API, as <img> doesn't fetch. broken.png loads but won't decode:
     // a 404 would log a console error.
     if (url.pathname === "/api/jarvis/artifact/raw") {
+        if (url.searchParams.get("name") === "Walk through.webm") {
+            res.setHeader("Content-Type", "video/webm");
+            return res.end(video);
+        }
         res.setHeader("Content-Type", "image/png");
         return res.end(url.searchParams.get("name") === "broken.png" ? Buffer.from("not a picture") : picture);
     }
