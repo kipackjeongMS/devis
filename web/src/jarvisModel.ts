@@ -4,6 +4,7 @@
 import { feedLane, type ReviewPhase } from "./queueModel.js";
 import type { PR } from "./types.js";
 import type { ChatImage } from "./chatImages.js";
+import type { Review } from "./reviewPreview.js";
 import type { ChatsDigest, MeetingsDigest } from "./commsModel.js";
 import { s360NeedLine, s360TodoKey, s360Why, type S360Item, type S360Need, type S360Today } from "./s360Model.js";
 
@@ -16,7 +17,7 @@ export interface WorkerRequest {
    * repos: the worker proposes repositories and the user confirms which it gets worktrees of.
    * ship: a worker on a Devis task asks to ship its change to Devis itself.
    */
-  kind: "question" | "permission" | "repos" | "ship";
+  kind: "question" | "permission" | "repos" | "ship" | "draft";
   title: string;
   detail: string;
   choices: string[];
@@ -24,6 +25,8 @@ export interface WorkerRequest {
   /** For repos: the ones the worker proposed. */
   selected?: string[];
   ship?: ShipRequest;
+  review?: Review;
+  sending?: boolean;
   at: string;
 }
 
@@ -1691,7 +1694,7 @@ export function todayFingerprint(data: TodayData | null, extra: string): string 
       t.workItem?.state,
       t.updates?.latest?.id,
       t.updates?.today.length,
-      t.workers.map((w) => [w.sessionId, w.state, w.busy, w.summary, w.partial.length, w.activity, w.requests.map((r) => r.id)]),
+      t.workers.map((w) => [w.sessionId, w.state, w.busy, w.summary, w.partial.length, w.activity, w.requests.map((r) => r.sending ? `${r.id}:sending` : r.id)]),
       t.validation
         ? [
             t.validation.chains.map((c) => [c.chainId, c.name, c.blocks, c.running, c.queued, c.lastUsed?.at, c.run && [c.run.runId, c.run.status, c.run.done, c.run.current], c.failures.map((f) => f.runId)]),

@@ -17,9 +17,11 @@ import { IMAGE_TYPES, messageImagesHtml, type ChatImage } from "./chatImages.js"
 import { stepsHtml, stepsSig, wireSteps, type ChatStep } from "./chatSteps.js";
 import { aboutOf } from "./needsChat.js";
 import { dayStart } from "./jarvisModel.js";
+import { reviewReceiptHtml, type Review } from "./reviewPreview.js";
 
 /** A message as the log shows it. One from the session's history carries its id. */
 export interface ChatLine {
+  review?: Review;
   id?: string;
   role: "user" | "assistant";
   content: string;
@@ -179,6 +181,7 @@ export function messageHtml(msg: ChatLine, state: "" | "sending" | "sent" | "str
       ? ` data-key="${state === "sent" ? "sending" : state}"`
       : "";
   const extra = state ? ` ${state}` : "";
+  if (msg.review) return `<div class="chat-msg assistant"${key}>${reviewReceiptHtml({ review: msg.review, content: msg.content })}</div>`;
   if (msg.role === "user") return `<div class="chat-msg user${extra}${msg.images?.length ? " has-imgs" : ""}"${key}>${messageImagesHtml(msg.images)}${userText(msg.content)}</div>`;
   return `<div class="chat-msg assistant md${extra}"${key}>${msg.id ? renderMarkdownMemo(msg.content) : renderMarkdown(msg.content)}</div>`;
 }

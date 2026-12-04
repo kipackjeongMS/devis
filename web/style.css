@@ -5783,6 +5783,15 @@ body.first-run-on .feature-nav { visibility: hidden; }
 }
 .ask-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .ask-card-q.md { color: var(--text-1); font-size: var(--fs-label); line-height: 20px; }
+.review-preview { min-width: 0; padding: 10px 12px; border-radius: var(--r-control); background: var(--well); color: var(--text-1); }
+.ask-card-q + .review-preview { margin-top: 8px; }
+.review-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-label); }
+.review-head > strong { margin-inline-end: auto; }
+.review-copy-status, .review-to, .review-outcome { color: var(--text-2); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.review-copy-status:empty { display: none; }
+.review-body { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-outcome { margin: 6px 0 0; white-space: pre-wrap; }
+.draft-actions .btn { max-width: 100%; height: auto; min-height: 28px; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .ask-card-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .ask-card-choices .chip-btn {
   height: auto; min-height: 28px; max-width: 100%; min-width: 0; padding-block: 4px;

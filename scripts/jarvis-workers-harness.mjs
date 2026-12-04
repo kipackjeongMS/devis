@@ -200,6 +200,9 @@ class LiveFakeSession extends FakeSession {
 const created = [];
 const resumed = [];
 const removed = [];
+const deliveries = [];
+let failDelivery = false;
+let connectTeamsGate;
 let nextScript = null;
 let nextLive = null;
 let resumeGate = null;
@@ -212,6 +215,20 @@ const fakeSession = (sessionId, config) => {
     return session;
 };
 workers.setWorkerRuntime({
+    async openTeams() {
+        if (connectTeamsGate) await connectTeamsGate;
+        return {
+            async call(tool, args) {
+                assert.equal(tool, "SendMessageToUser");
+                assert.deepEqual(Object.keys(args).sort(), ["content", "contentType", "userIdOrUpn"]);
+                assert.equal(args.contentType, "text");
+                deliveries.push({ recipient: args.userIdOrUpn, body: args.content });
+                if (failDelivery) throw new Error("fixture timeout");
+                return { json: { id: "fixture" }, text: "" };
+            },
+            close() {},
+        };
+    },
     async create(config) {
         const session = fakeSession(config.sessionId, config);
         created.push(session);
@@ -280,6 +297,58 @@ try {
     assert.deepEqual(await session.ask({ kind: "url", url: "https://learn.microsoft.com/azure" }), { kind: "approve-once" }, "web_fetch runs without asking");
     assert.equal(workers.workerLiveState(plain.sessionId).requests.length, 0);
     assert.match(session.config.systemMessage.content, /search it with web_search and read any page with web_fetch, without asking the user/, "workers know they have the web");
+
+    // The text and destination come from the pending snapshot, not an answer, a stale button or another agent.
+    {
+        const review = session.config.tools.find(t => t.name === "review_with_user");
+        assert.ok(review, "workers can attach a draft or proposal to a decision");
+        const show = args => review.handler(args, { sessionId: plain.sessionId });
+        const current = () => workers.workerLiveState(plain.sessionId).requests.find(r => r.review);
+        const to = "river@example.test";
+        const body = "Here is the draft.\n\n" + "A long paragraph. ".repeat(160) + "\n<not HTML> & `literal`";
+        assert.match(await show({ kind: "teams", recipient: "ambiguous display name", body }), /UPN|GUID/);
+        assert.match(await show({ kind: "teams", recipient: to, body: "x".repeat(100_000) }), /too long/);
+        assert.equal(current(), undefined);
+        assert.equal((await session.ask({ kind: "mcp", serverName: "teams", toolName: "SendMessageToUser", args: {} })).kind, "reject");
+        assert.equal((await session.ask({ kind: "mcp", serverName: "teams", toolName: "ListChats", args: {} })).kind, "approve-once");
+        const one = show({ kind: "teams", recipient: to, body });
+        const card = await until(current, "Teams review");
+        assert.deepEqual(card.review, { kind: "teams", recipient: to, body });
+        assert.equal(card.allowFreeform, false);
+        await assert.rejects(workers.messageWorker(plain.sessionId, "send", card.id), /card/);
+        await assert.rejects(workers.decideDraft(plain.sessionId, card.id, "allow"), /Unknown/);
+        const two = show({ kind: "teams", recipient: "sky@example.test", body: body + " Revised." });
+        const revised = await until(() => { const r = current(); return r && r.id !== card.id && r; }, "revised review");
+        assert.match(await one, /not sent/i);
+        await assert.rejects(workers.decideDraft(plain.sessionId, card.id, "send"), /no longer|already/);
+        await workers.decideDraft(plain.sessionId, revised.id, "manual");
+        assert.match(await two, /not sent/i);
+        const change = show({ kind: "teams", recipient: to, body });
+        await workers.decideDraft(plain.sessionId, (await until(current, "revision decision")).id, "revise");
+        assert.match(await change, /not sent/i);
+        assert.deepEqual(deliveries, []);
+        const three = show({ kind: "teams", recipient: to, body });
+        const ready = await until(current, "fresh approval");
+        const race = await Promise.allSettled([1, 2].map(() => workers.decideDraft(plain.sessionId, ready.id, "send")));
+        assert.equal(race.filter(r => r.status === "fulfilled").length, 1);
+        assert.match(await three, /sent/i);
+        await assert.rejects(workers.decideDraft(plain.sessionId, ready.id, "send"), /no longer|already/);
+        assert.deepEqual(deliveries, [{ recipient: to, body }]);
+        const failed = show({ kind: "teams", recipient: to, body });
+        const failureCard = await until(current, "fresh approval after a send");
+        failDelivery = true;
+        await assert.rejects(workers.decideDraft(plain.sessionId, failureCard.id, "send"), /check Teams/i);
+        assert.match(await failed, /check Teams/i);
+        await assert.rejects(workers.decideDraft(plain.sessionId, failureCard.id, "send"), /no longer/);
+        assert.equal(deliveries.length, 2, "unknown delivery is not retried");
+        failDelivery = false;
+        const proposal = show({ kind: "proposal", question: "Which direction?", body, choices: ["A", "B"] });
+        const generic = await until(current, "proposal");
+        assert.deepEqual(generic.review, { kind: "proposal", body });
+        await workers.messageWorker(plain.sessionId, "B", generic.id);
+        assert.match(await proposal, /B/);
+        await store.updateWorker(plain.sessionId, { state: "turnDone" });
+    }
 
     // ---- the task's Artifacts through the worker's tool ----
     assert.match(session.config.systemMessage.content, /note\.md there is the shared note/);
@@ -416,6 +485,7 @@ try {
         seen.buildCheck = await buildsTool.handler({ action: "check", prId: 7 }, as);
         seen.buildDone = await buildsTool.handler({ action: "done", prId: 7 }, as);
         seen.spawn = await spawnTool.handler({ instructions: "Take the docs" }, as);
+        seen.review = await s.config.tools.find(t => t.name === "review_with_user").handler({ kind: "proposal", question: "Approve?", body: "Test" }, as);
         seen.mcpUpdate = await s.ask(mcp("wit_work_item", { action: "update", id: 1 }));
         seen.mcpGet = await s.ask(mcp("wit_work_item", { action: "get", id: 1 }));
         seen.mcpWriteTool = await s.ask(mcp("repo_pull_request_thread_write", { action: "get" }));
@@ -430,6 +500,7 @@ try {
         assert.match(String(seen[key]), refused, `${key} is refused during a review`);
     }
     assert.match(seen.append, /task_artifacts append can't run now/);
+    assert.match(seen.review, refused, "audits cannot open draft cards");
         assert.match(seen.spawn, /task_start_worker can't run now/);
         assert.equal((await store.listWorkers(task.id)).length, workersBefore, "no worker was started");
     assert.match(seen.status, /task_status can't run now/);
@@ -798,6 +869,7 @@ try {
         guard.push(await s.ask({ kind: "shell", fullCommandText: "git push" }));
         guard.push(await s.question({ question: "Should I push?" }));
         guard.push(await s.config.tools.find((t) => t.name === "task_start_worker").handler({ instructions: "x" }, { sessionId: s.sessionId }));
+        guard.push(await s.config.tools.find(t => t.name === "review_with_user").handler({ kind: "teams", recipient: "river@example.test", body: "Recap" }, { sessionId: s.sessionId }));
         return "Here's the recap:\n\n# Recap: Parameter editor\n\n- Goal: an editor for block parameters.\n- Decision: option B, for the simpler schema.";
     };
     await store.updateTask(task.id, { status: "done" });
@@ -821,6 +893,7 @@ try {
     assert.equal(guard[0].kind, "reject", "a recap turn can't run commands");
     assert.match(guard[1].answer, /isn't here/, "or wait on a question");
     assert.equal(guard[2], "While writing the recap, only read.", "or start a worker");
+    assert.match(guard[3], /cannot ask/, "a recap cannot open a draft decision");
     assert.equal(workers.workerLiveState(plain.sessionId).requests.length, 0, "nothing reached Needs you");
     assert.equal((await store.listStatuses({ taskId: task.id })).length, statusCount, "the recap posts no status");
     assert.equal((await store.getWorker(plain.sessionId)).summary, "Wrote the task's recap (recap.md).");
@@ -1072,6 +1145,38 @@ try {
         await workers.messageWorker(qw.sessionId, "Unit tests", mainCard.id);
         assert.equal((await mainAsk).answer, "Unit tests");
         assert.equal(view().canSteer, true);
+
+        const draftArgs = { kind: "teams", recipient: "river@example.test", body: "Private side draft" };
+        const invoke = (config, id, args) => config.tools.find(t => t.name === "review_with_user").handler(args, { sessionId: id });
+        const sideDraft = () => view().requests.find(r => r.side && r.kind === "draft");
+        const mainDraft = invoke(qs.config, qw.sessionId, { ...draftArgs, body: "Parent draft" });
+        const parentCard = await until(() => view().requests.find(r => !r.side && r.kind === "draft"), "main review");
+        fakeAsides(async (_p, _q, config, id) => {
+            await invoke(config, id, draftArgs);
+            return "Done.";
+        });
+        const sideDraftKey = "433cdc77-228d-492b-9273-56485ec723bc";
+        const sideDone = workers.askWorkerAside(qw.sessionId, "Draft for River", [], sideDraftKey);
+        const alone = await until(sideDraft, "independent side review");
+        await workers.decideDraft(qw.sessionId, alone.id, "manual");
+        const reply = await sideDone;
+        assert.deepEqual(reply.reviews[0].review, draftArgs);
+        assert.deepEqual(view().requests.map(r => r.id), [parentCard.id]);
+        const before = deliveries.length;
+        const cancel = assert.rejects(workers.askWorkerAside(qw.sessionId, "Another draft", [], sideDraftKey), /side chat was closed/i);
+        const closing = await until(sideDraft, "side review to cancel");
+        const gate = deferred();
+        connectTeamsGate = gate.promise;
+        const dispatch = assert.rejects(workers.decideDraft(qw.sessionId, closing.id, "send"), /no longer/);
+        await until(() => sideDraft()?.sending, "delivery claimed but not dispatched");
+        await (await import("../side-sessions.mjs")).endAsideThread(qw.sessionId, sideDraftKey);
+        gate.resolve();
+        await Promise.all([cancel, dispatch]);
+        connectTeamsGate = undefined;
+        assert.equal(deliveries.length, before, "closing the fork before dispatch sends nothing");
+        await workers.decideDraft(qw.sessionId, parentCard.id, "manual");
+        await mainDraft;
+        assert.ok(!(await workers.workerTurnView(qw.sessionId)).turn.some(m => m.review), "side review stays out of the parent transcript");
         fakeAsides();
 
         await assert.rejects(workers.messageWorker(qw.sessionId, "no mode"), /still working/, "without a mode a busy worker still refuses");

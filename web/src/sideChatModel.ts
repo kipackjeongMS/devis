@@ -2,8 +2,11 @@
 // of side questions about one chat's conversation. The session answers each from its conversation,
 // but neither joins it, so the thread lives only on this page.
 
+import type { ReviewReceipt } from "./reviewPreview.js";
+
 /** One side question and its answer. */
 export interface SideTurn {
+  reviews?: ReviewReceipt[];
   id: number;
   question: string;
   /** Empty until it's answered. */

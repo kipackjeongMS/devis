@@ -65,7 +65,8 @@ import { attachWorkItemPicker, type WorkItemPicker } from "./workItemPicker.js";
 import { classifyQuery, type WorkItemOption } from "./workItemPickerModel.js";
 import { sendPrsToCopilot } from "./bridge.js";
 import { requestNotifyPermission } from "./notifyWatch.js";
-import { closeTaskModal, openTaskModal, pruneTaskModalState, reposFromCard, requestCardHtml, shipFromCard, updateTaskModal, warnUnsaved, type LeftTab, type TaskModalHost } from "./jarvisTask.js";
+import { closeTaskModal, openTaskModal, pruneTaskModalState, reposFromCard, requestCardHtml, shipFromCard, submitDraftDecision, updateTaskModal, warnUnsaved, type LeftTab, type TaskModalHost } from "./jarvisTask.js";
+import { copyReview } from "./reviewPreview.js";
 import { focusValidation } from "./taskValidation.js";
 import { ALL_SECTIONS, PANEL_NAME, isPanelId, isSection as isPanelSection, setNeedsPanel, type PanelId, type Section as PanelSection } from "./workspaceLayout.js";
 import { afterFold, hideGrid, initGrid, isFlat, keyMove, relayout } from "./workspaceGrid.js";
@@ -2835,7 +2836,7 @@ function focusKey(node: HTMLElement): string | null {
   const owners = ["data-task", "data-pr", "data-session", "data-request", "data-todo", "data-meet", "data-s360", "data-s360-need"].map(
     (attr) => node.closest<HTMLElement>(`[${attr}]`)?.getAttribute(attr) || ""
   );
-  const own = ["data-draft", "data-act", "data-decide", "data-choice", "data-repos", "data-ship", "data-ship-ack", "data-jump", "data-role", "data-day", "data-group", "data-index"].map((attr) => node.getAttribute(attr) ?? "");
+  const own = ["data-draft", "data-act", "data-decide", "data-choice", "data-draft-action", "data-review-copy", "data-repos", "data-ship", "data-ship-ack", "data-jump", "data-role", "data-day", "data-group", "data-index"].map((attr) => node.getAttribute(attr) ?? "");
   return [...owners, ...own, node.tagName].join("|");
 }
 
@@ -3106,6 +3107,7 @@ const inTask = (e: Event): boolean => !!(e.target as Element).closest?.(".tm-mou
 function onClick(e: MouseEvent): void {
   if (inTask(e)) return;
   const target = e.target as HTMLElement;
+  if (copyReview(target)) return;
   if (target.closest("a[href]")) return;
   const starter = target.closest<HTMLElement>("[data-starter]");
   if (starter) return void sendToLead(starter.dataset.starter || "");
@@ -3124,6 +3126,16 @@ function onClick(e: MouseEvent): void {
   if (queued) {
     const id = queued.dataset.queueSend ?? queued.dataset.queueRemove ?? "";
     return void leadQueueAct(queued, queued.dataset.queueSend !== undefined ? "/api/jarvis/lead/queue/send" : "/api/jarvis/lead/queue/remove", id);
+  }
+  const draftButton = target.closest<HTMLElement>("[data-draft-action]");
+  if (draftButton) {
+    const worker = workerFor(draftButton);
+    if (worker) void act(draftButton, async () => {
+      const text = await submitDraftDecision(draftButton, worker.sessionId);
+      noteOutcome(draftButton, { text });
+      toast(text, "ok");
+    });
+    return;
   }
   const decision = target.closest<HTMLElement>("[data-decide]");
   if (decision) {

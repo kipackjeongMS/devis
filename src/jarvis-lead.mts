@@ -286,7 +286,7 @@ export function leadTools(needsIn: NeedsIn = "panel"): Tool<any>[] {
         ),
         tool<{ workerSessionId: string; text: string; requestId?: string }>(
             "devis_message_worker",
-            `Send a worker a new instruction, or answer its open question by passing that question's requestId. You cannot answer permission requests; the user approves those ${needsIn === "chat" ? "on their notice in your chat" : "under Needs you"}.`,
+            `Send a worker a new instruction, or answer its open question by passing that question's requestId. You cannot decide permissions or Teams draft requests, or send a worker's draft yourself; the user approves those ${needsIn === "chat" ? "on their notice in your chat" : "under Needs you"}.`,
             { workerSessionId: str, text: str, requestId: { ...str, description: "The open question this answers." } },
             ["workerSessionId", "text"],
             async ({ workerSessionId, text, requestId }) =>

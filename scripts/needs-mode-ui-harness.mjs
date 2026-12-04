@@ -53,8 +53,13 @@ async function inPage() {
         doneAt: null, workers: [worker], updates: { latest: null, today: [] }, prs: [],
     };
     const today = { tasks: [task], reviewed: [], folders: [], organizations: [], todos: [] };
+    const body = "Here is the draft:\r\n\n" + "Keep this full paragraph. ".repeat(120) + "<literal>";
+    const review = { kind: "teams", recipient: "atlas@example.test", body };
+    const draft = id => ({ id, kind: "draft", title: "Review Teams draft", detail: "", choices: [], allowFreeform: false, review, at });
+    worker.requests.push(draft("r1"));
+    const decisions = [];
     const lead = { sessionId: null, messages: [], pending: false, partial: "", activity: "", error: null, model: "", currentModel: null };
-    window.fetch = async (path) => {
+    window.fetch = async (path, opts) => {
         const url = new URL(path, location.href);
         let data = {};
         switch (url.pathname) {
@@ -62,6 +67,13 @@ async function inPage() {
             case "/api/jarvis/lead": data = lead; break;
             case "/api/jarvis/lead/commands": data = { commands: [] }; break;
             case "/api/models": data = { models: [] }; break;
+            case "/api/jarvis/workers/draft": {
+                const pick = JSON.parse(opts.body);
+                decisions.push(pick);
+                worker.requests = worker.requests.filter(r => r.id !== pick.requestId);
+                data = { outcome: "Fixture decision recorded." };
+                break;
+            }
         }
         return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
     };
@@ -79,14 +91,25 @@ async function inPage() {
     check("panel by default: the Needs you panel is placed", !!panel()?.isConnected);
     check("panel by default: no notices in Devis's chat", notices() === 0);
     check("panel by default: the ask's buttons are the panel's (no Ask Devis)", !view.querySelector('#rs-b-needs [data-act="need-ask"]'));
+    check("Needs you shows the complete draft and recipient", panel().querySelector(".review-body")?.textContent === body && panel().querySelector(".review-to")?.textContent.includes(review.recipient));
+    panel().querySelector('[data-draft-action="manual"]')?.click();
+    await until("panel choice settles", () => !panel()?.querySelector(".review-body"));
+    worker.requests.push(draft("r2"));
 
     hideJarvis();
     state.config = { ...state.config, needsIn: "chat" };
     show();
-    await until("Devis's chat shows the ask", () => notices() === 1);
+    await until("Devis's chat refreshes to the new review", () => notices() === 1 && !!view.querySelector('.nt [data-request="r2"]'));
     check("chat: the Needs you panel is gone", !panel()?.isConnected);
     check("chat: the notice offers Ask Devis", !!view.querySelector('.nt [data-act="need-ask"]'));
     check("chat: no panel items left", panelItems() === 0);
+    check("Lead notice shows the complete draft", view.querySelector(".nt .review-body")?.textContent === body);
+    view.querySelector('.nt [data-draft-action="send"]')?.click();
+    await until("notice choice settles", () => !view.querySelector(".nt .review-body"));
+    check("both hosts submit only the reviewed request and action", JSON.stringify(decisions) === JSON.stringify([
+        { sessionId: worker.sessionId, requestId: "r1", decision: "manual" },
+        { sessionId: worker.sessionId, requestId: "r2", decision: "send" },
+    ]));
 
     hideJarvis();
     state.config = { ...state.config, needsIn: "panel" };

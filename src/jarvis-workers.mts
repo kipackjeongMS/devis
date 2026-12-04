@@ -91,6 +91,8 @@ import { postStatus, statusFromSummary } from "./jarvis-status.mjs";
 import { isPrCreateCall, linkFromWorker, notePrCreated, noteWorkerTurn, type ToolCall } from "./jarvis-prs.mjs";
 import type { WorkItem } from "./service-files.mjs";
 import { sideInvocation, endParentAsides } from "./side-sessions.mjs";
+import { REVIEW_RESULT, REVIEW_TOOL, readReview, type Review } from "./worker-review.mjs";
+import { openMcp, type McpClient } from "./mcp-stdio.mjs";
 import { runNotesAction } from "./jarvis-notes.mjs";
 import { taskValidationTool } from "./jarvis-validation-agent.mjs";
 import { taskPrBuildsTool } from "./jarvis-pr-builds.mjs";
@@ -114,6 +116,7 @@ import {
 
 /** Where worker sessions come from. The harness swaps in a fake. */
 export interface WorkerRuntime {
+    openTeams(): Promise<McpClient>;
     create(config: SessionConfig): Promise<CopilotSession>;
     resume(sessionId: string, config: ResumeSessionConfig): Promise<CopilotSession>;
     remove(sessionId: string): Promise<void>;
@@ -122,6 +125,7 @@ export interface WorkerRuntime {
 }
 
 const sdkRuntime: WorkerRuntime = {
+    openTeams: () => openMcp("teams"),
     create: (config) => withCopilotClient((client) => client.createSession(config)),
     resume: (sessionId, config) => withCopilotClient((client) => client.resumeSession(sessionId, config)),
     remove: (sessionId) => withCopilotClient((client) => client.deleteSession(sessionId)),
@@ -156,7 +160,7 @@ export interface WorkerRequest {
      * repos: the worker proposes repositories; the user confirms which it gets worktrees of.
      * ship: a worker on a Devis task asks to ship its change to Devis itself.
      */
-    kind: "question" | "permission" | "repos" | "ship";
+    kind: "question" | "permission" | "repos" | "ship" | "draft";
     title: string;
     detail: string;
     choices: string[];
@@ -164,12 +168,15 @@ export interface WorkerRequest {
     /** For repos: the choices the worker proposed, checked to start with. */
     selected?: string[];
     ship?: ShipRequest;
+    review?: Review;
+    sending?: boolean;
     at: string;
 }
 
 export type PermissionDecision = "allow" | "always" | "deny";
 
 interface Pending extends WorkerRequest {
+    scope?: AbortSignal;
     settle(value: string): void;
 }
 
@@ -364,7 +371,7 @@ export interface WorkerLiveState {
 export function workerLiveState(sessionId: string): WorkerLiveState {
     const entry = lives.get(sessionId);
     const queued = queues.get(sessionId)?.view() ?? { queue: [], queueHeld: false };
-    const requests = [...(entry?.requests.values() || []), ...(sideRequests.get(sessionId)?.values() || [])].map(({ settle: _settle, ...r }) => r);
+    const requests = [...(entry?.requests.values() || []), ...(sideRequests.get(sessionId)?.values() || [])].map(({ settle: _settle, scope: _scope, ...r }) => r);
     if (!entry) return { busy: false, partial: "", partialId: "", activity: "", requests, ...queued, steered: [], canSteer: false, currentModel: null, currentEffort: null };
     return {
         busy: entry.busy,
@@ -480,7 +487,8 @@ function workerBrief(task: JarvisTask, worker: { label: string; cwd: string }, w
         "note.md there is the shared note: read it before you start. Add to it only what others need to know, like decisions, findings and open questions, not progress: task_status is the progress record. Save longer work, like a design or plan, as its own .md artifact.",
         "Before you end each turn, post one status line with task_status: where the task stands now and what is next, in under 160 characters (for example, \"API change done, tests next\"). It shows on the task's card in the user's Workspace and builds the task's timeline.",
         ...delivery,
-        "When you need a decision from the user, ask with ask_user instead of guessing.",
+        "Use ask_user for simple questions. When asking the user to decide on a draft, proposed change, or other prepared content, use review_with_user with the full text, never just choices or a reference to an earlier reply.",
+        "For a Teams direct message use review_with_user kind teams with the exact plain-text body and one resolved UPN or GUID. The app sends only when the user clicks Send. Never send the draft yourself, use a different tool to send it, or repeat a send. On Revise, ask what to change if needed; changed text or recipient requires another review. If the recipient is unknown, resolve or ask; never guess.",
         "Start another worker on this task with task_start_worker only when the user explicitly asks for one, never on your own to split up the work; pass on what the user asked in its instructions.",
         WEB_BRIEF,
         "The user keeps a to-do list and a quick note in the Workspace that every agent can read with user_notes: check them when the user mentions their notes or to-dos.",
@@ -1033,6 +1041,7 @@ function sessionConfig(
         ? [taskArtifactsTool(), taskStatusTool(), userNotesTool(), taskStartWorkerTool(), devisShipTool()]
         : [taskArtifactsTool(), taskStatusTool(), taskLinkPrTool(), userNotesTool(), taskStartWorkerTool(), taskValidationTool(), taskPrCommentsTool(), taskPrBuildsTool()];
     if (task.folder && !devis) tools.push(taskWorkspaceTool());
+    tools.push(reviewTool());
     // Skills come from each repository first, then the worker's folder, then the user's own and plugins'.
     const roots = [...worktrees.map((w) => w.path), worker.cwd];
     const own = roots.flatMap((dir) => workerSkillDirectories(dir).filter((d) => isInside(d, dir)));
@@ -1154,6 +1163,46 @@ async function detach(sessionId: string): Promise<void> {
 
 // ---- waiting on the user ------------------------------------------------------------
 
+function reviewTool(): Tool<unknown> {
+    return defineTool(REVIEW_TOOL, {
+        description: "Show the complete content before asking for a decision. For a Teams DM the card handles delivery itself. For a proposal the answer is advisory, never permission to send.",
+        parameters: {
+            type: "object", additionalProperties: false, required: ["kind", "body"],
+            properties: {
+                kind: { type: "string", enum: ["teams", "proposal"] },
+                body: { type: "string", description: "Full text exactly as the user should see or send it." },
+                recipient: { type: "string", description: "Teams only: a verified UPN or GUID for one person." },
+                question: { type: "string", description: "Proposal only: what decision is needed?" },
+                choices: { type: "array", items: { type: "string" }, description: "Proposal only: optional answers." },
+            },
+        },
+        skipPermission: true, defer: "never",
+        handler: async (args, { sessionId }) => {
+            const entry = lives.get(sessionId);
+            if (!entry || entry.recapping || entry.auditing || entry.stopping) return "This turn cannot ask for a review.";
+            const parsed = readReview(args);
+            if (typeof parsed === "string") return parsed;
+            const { review, title, choices } = parsed;
+            const teams = review.kind === "teams";
+            const answer = await waitForUser(sessionId, {
+                kind: teams ? "draft" : "question", title, review, choices, detail: "", allowFreeform: !teams,
+            });
+            const content = teams ? answer || "Review closed without a decision." : `${title}\n${answer ? `You answered: ${answer}` : "Review closed without an answer."}`;
+            sideInvocation.getStore()?.onReview?.({ review, content });
+            return REVIEW_RESULT + content;
+        },
+    });
+}
+
+function replaceDraft(bucket: Map<string, Pending>, request: Omit<WorkerRequest, "id" | "at">, scope?: AbortSignal): void {
+    if (request.kind !== "draft") return;
+    for (const old of bucket.values()) {
+        if (old.kind !== "draft" || old.scope !== scope) continue;
+        if (old.sending) throw new JarvisError("A Teams send is already in progress. Wait for its result.", 409);
+        old.settle("Not sent. A newer draft replaced this one.");
+    }
+}
+
 async function waitForUser(
     sessionId: string,
     request: Omit<WorkerRequest, "id" | "at">,
@@ -1162,24 +1211,30 @@ async function waitForUser(
     if (scope?.parent === sessionId) {
         scope.signal.throwIfAborted();
         const bucket = sideRequests.get(sessionId) || new Map<string, Pending>();
+        replaceDraft(bucket, request, scope.signal);
         sideRequests.set(sessionId, bucket);
         const id = randomUUID();
         scope.waiting++;
         return new Promise<string>((resolve, reject) => {
             const clear = () => {
+                if (!bucket.delete(id)) return;
                 scope.signal.removeEventListener("abort", cancel);
                 scope.waiting--;
-                bucket.delete(id);
-                if (!bucket.size) sideRequests.delete(sessionId);
+                if (!bucket.size && sideRequests.get(sessionId) === bucket) sideRequests.delete(sessionId);
             };
             const cancel = () => { clear(); reject(new JarvisError("The side turn ended.", 409)); };
-            bucket.set(id, { ...request, side: true, title: `/btw: ${request.title}`, id, at: new Date().toISOString(),
+            bucket.set(id, { ...request, scope: scope.signal, side: true, title: `/btw: ${request.title}`, id, at: new Date().toISOString(),
                 settle(value) { clear(); resolve(value); } });
             scope.signal.addEventListener("abort", cancel, { once: true });
         });
     }
     const entry = live(sessionId);
+    const turn = entry.stopTurn;
     const worker = await getWorker(sessionId);
+    if (request.review && (!worker || lives.get(sessionId) !== entry || entry.stopTurn !== turn || entry.stopping || turn?.signal.aborted)) {
+        throw new JarvisError("This review's turn has ended.", 409);
+    }
+    replaceDraft(entry.requests, request);
     const id = randomUUID();
     const answer = new Promise<string>((resolve) => {
         entry.requests.set(id, {
@@ -1250,6 +1305,11 @@ function auditPermission(request: PermissionRequest): PermissionRequestResult {
 }
 
 async function onPermission(sessionId: string, request: PermissionRequest): Promise<PermissionRequestResult> {
+    // The host sends reviewed plain-text DMs. A worker cannot perform a second direct send via its own Teams tool.
+    if (request.kind === "mcp" && /(?:^|[^a-z])teams(?:$|[^a-z])/i.test(request.serverName) &&
+        /(?:^|[^a-z])SendMessageToUser$/i.test(request.toolName)) {
+        return { kind: "reject", feedback: "Use review_with_user kind teams. The app sends the reviewed draft; do not send it with another tool." };
+    }
     if (lives.get(sessionId)?.auditing) return auditPermission(request);
     // MCP servers (Agency's and the user's own) are on in every session, and their tools run without
     // asking; so do web pages (web_fetch). Shell commands and edits wait for the user.
@@ -1627,6 +1687,7 @@ export async function messageWorker(
         if (pending.kind === "permission") throw new JarvisError("That request needs Allow or Deny.");
         if (pending.kind === "repos") throw new JarvisError("That request needs the user to confirm the repositories in the card.");
         if (pending.kind === "ship") throw new JarvisError("That request needs Ship or Send back in the card.");
+        if (pending.kind === "draft") throw new JarvisError("Only the user can decide on a Teams draft in its review card.");
         const answer = typeof text === "string" ? text.trim() : "";
         if (!answer) throw new JarvisError("Type an answer.");
         pending.settle(answer.slice(0, PROMPT_MAX));
@@ -1752,6 +1813,39 @@ export async function setWorkerModel(sessionId: unknown, modelValue: unknown, ef
     await updateWorker(worker.sessionId, { model: model || null, effort: effort || null });
     const state = entry?.modelState ?? null;
     return { model, effort, currentModel: state?.model ?? null, currentEffort: state?.effort ?? null, deferred };
+}
+
+export async function decideDraft(sessionId: unknown, requestId: unknown, decision: unknown): Promise<string> {
+    const worker = await requireWorker(sessionId);
+    const pending = requestById(worker.sessionId, requestId);
+    if (pending?.kind !== "draft" || pending.review?.kind !== "teams") throw new JarvisError("That draft is no longer waiting.", 409);
+    if (pending.sending) throw new JarvisError("That draft is already being sent.", 409);
+    if (decision !== "send" && decision !== "manual" && decision !== "revise") throw new JarvisError("Unknown draft decision.");
+    if (decision !== "send") {
+        const content = decision === "manual" ? "Not sent. You chose to send it yourself." : "Not sent. You asked for a revision.";
+        pending.settle(content);
+        return content;
+    }
+    pending.sending = true; // Claim synchronously: two surfaces may show the same card.
+    const { recipient, body } = pending.review;
+    let client: McpClient | undefined;
+    let dispatched = false;
+    try {
+        client = await runtime.openTeams();
+        if (requestById(worker.sessionId, requestId) !== pending) throw new JarvisError("That draft is no longer waiting.", 409);
+        dispatched = true;
+        const { json } = await client.call("SendMessageToUser", { userIdOrUpn: recipient, content: body, contentType: "text" });
+        const id = json?.id ?? json?.messageId;
+        if (typeof id !== "string" || !id.trim()) throw new Error("Missing Teams receipt.");
+    } catch (error) {
+        if (error instanceof JarvisError) throw error;
+        const content = dispatched ? "Delivery not confirmed. Check Teams before trying again; no retry was made." : "Not sent. Could not connect to Teams.";
+        pending.settle(content);
+        throw new JarvisError(content, 502);
+    } finally { client?.close(); }
+    const content = `Sent to ${recipient}.`;
+    pending.settle(content);
+    return content;
 }
 
 export async function decidePermission(sessionId: unknown, requestId: unknown, decision: unknown): Promise<void> {

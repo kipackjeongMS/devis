@@ -344,6 +344,23 @@ async function inPage() {
             rect(wide).width === rect(wide.parentElement).width && rect(card.querySelector("textarea")).top >= rect(unbroken).bottom);
         check(`long labels fit their buttons at ${width}`, [wide, unbroken].every(b => b.scrollWidth <= b.clientWidth + 1 && b.scrollHeight <= b.clientHeight + 1));
     }
+    check("ordinary questions stay compact", !card.querySelector(".review-preview"));
+    const review = { kind: "teams", recipient: "river@example.test", body: "\nFirst <b>literal</b> & **plain**\n\n" + long.repeat(28) };
+    card.innerHTML = requestCardHtml("River", { kind: "draft", id: "fixture", title: "Review Teams draft", review, choices: [], allowFreeform: false }, "");
+    const preview = card.querySelector(".review-body");
+    check("the full multiline draft is literal, above the choices", preview?.textContent === review.body && !preview.children.length &&
+        !!(preview.compareDocumentPosition(card.querySelector("[data-draft-action]")) & Node.DOCUMENT_POSITION_FOLLOWING));
+    check("copy and fixed destination-bound choices, not a text answer", !!card.querySelector("[data-review-copy]") &&
+        [...card.querySelectorAll("[data-draft-action]")].map(b => b.textContent).join("|") === "Send to river@example.test|Revise draft|I’ll send it myself" &&
+        !card.querySelector("[data-choice], textarea"));
+    const { messageHtml } = await import("/chatPane.js");
+    const { copyReview } = await import("/reviewPreview.js");
+    card.innerHTML = messageHtml({ id: "receipt", role: "assistant", review, content: "Not sent. You chose to send it yourself." });
+    check("settled chat keeps the full draft without send controls", card.querySelector(".review-body")?.textContent === review.body &&
+        !card.querySelector("[data-draft-action]") && card.querySelector(".review-outcome")?.textContent.includes("Not sent"));
+    let copied;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async t => { copied = t; } } });
+    check("Copy takes the exact draft, not its label or outcome", copyReview(card.querySelector("[data-review-copy]")) && copied === review.body);
     card.remove();
     check("no other API calls", unexpected.length === 0);
     return { failures };

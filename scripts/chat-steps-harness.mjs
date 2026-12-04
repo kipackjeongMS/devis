@@ -18,6 +18,23 @@ const done = (toolCallId, success = true) => ev("tool.execution_complete", { too
 
 // ---- the transcript ----
 {
+    const body = "\nDraft <literal> & **not Markdown**\n" + "full body ".repeat(300);
+    const review = { kind: "teams", recipient: "river@example.test", body };
+    const began = start("draft", "review_with_user", review);
+    const events = [user("Draft a message"), began];
+    assert.ok(!tx.chatMessagesFromEvents(events).some(m => m.review), "the pending card already shows the draft");
+    const outcome = "Not sent. You chose to send it yourself.";
+    const completed = ev("tool.execution_complete", { toolCallId: "draft", success: true, result: { content: `Review result: ${outcome}` } });
+    assert.ok(!tx.chatMessagesFromEvents([...events, { ...completed, data: { ...completed.data, result: { content: "This turn cannot ask for a review." } } }]).some(m => m.review));
+    events.push(completed, completed, say("Done."));
+    const live = new tx.ChatTranscript();
+    for (const e of events) live.add(e);
+    const log = tx.chatMessagesFromEvents(events);
+    assert.deepEqual(model.withTurn(log, model.noteTurn([], live.messages(), 1)), log, "poll and reopen agree");
+    assert.deepEqual(log.filter(m => m.review).map(m => m.review), [review]);
+    assert.equal(log.at(-2).content, outcome);
+}
+{
     const events = [
         user("fix the build"),
         say(""), // a carrier for tool calls: no words

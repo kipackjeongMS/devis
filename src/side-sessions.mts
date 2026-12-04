@@ -6,6 +6,7 @@ import { chatMessagesFromEvents, type EventLike } from "./chat-transcript.mjs";
 import { JarvisError, setMeta, savedAsideForks } from "./jarvis-store.mjs";
 import type { WorkItem } from "./service-files.mjs";
 import { sessionModelState, switchSessionModel, type ModelSelection, type ModelState } from "./models.mjs";
+import type { ReviewReceipt } from "./worker-review.mjs";
 
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const KEEP_MS = 24 * 60 * 60_000;
@@ -34,6 +35,7 @@ let runtime = sdk;
 export function setAsideRuntime(next: Runtime | null): void { runtime = next || sdk; }
 
 export interface SideScope {
+    onReview?: (receipt: ReviewReceipt) => void;
     parent: string;
     signal: AbortSignal;
     waiting: number;
@@ -105,6 +107,7 @@ export async function recoverAsideForks(): Promise<void> {
 }
 
 export interface ForkOptions {
+    onReview?: SideScope["onReview"];
     selection?: ModelSelection;
     onModel?: (state: ModelState) => void;
     lane?: Thread["lane"];
@@ -128,7 +131,7 @@ async function run(t: Thread, parent: CopilotSession, config: () => Promise<Resu
             }
             t.id = id;
         }
-        const scope = { parent: t.parent, signal: stop.signal, waiting: 0 };
+        const scope: SideScope = { parent: t.parent, signal: stop.signal, waiting: 0, onReview: settings.onReview };
         const options = bindConfig(await config(), scope);
         // Refresh tools and permissions every turn, but take the parent's model only once.
         const choice = settings.selection ?? t.selection ?? { model: options.model || "", effort: options.reasoningEffort || "" };

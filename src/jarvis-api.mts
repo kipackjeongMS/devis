@@ -32,6 +32,7 @@ import {
     confirmRepos,
     decidePermission,
     decideShip,
+    decideDraft,
     listWorkerCommands,
     messageWorker,
     openWorkerIde,
@@ -624,6 +625,10 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/workers/start" && post) {
             const b = await readBody(req);
             return sendJson(res, 200, { worker: await startWorker({ taskId: b?.taskId, cwd: b?.cwd, prompt: b?.prompt, model: b?.model, effort: b?.effort }) });
+        }
+        if (p === "/api/jarvis/workers/draft" && post) {
+            const b = await readBody(req);
+            return sendJson(res, 200, { outcome: await decideDraft(b?.sessionId, b?.requestId, b?.decision) });
         }
         if (p === "/api/jarvis/workers/ship" && post) {
             const b = await readBody(req);

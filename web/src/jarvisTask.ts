@@ -11,6 +11,7 @@ import { esc } from "./util.js";
 import { icon, type IconName } from "./icons.js";
 import { closeIdePicker, idePickerHtml } from "./idePicker.js";
 import { renderMarkdown } from "./markdown.js";
+import { copyReview, reviewPreviewHtml } from "./reviewPreview.js";
 import { patchHtml } from "./patch.js";
 import {
   autoSize,
@@ -111,6 +112,17 @@ const svg = (name: IconName): string => icon(name);
 export function requestCardHtml(label: string, r: WorkerRequest, draft: string): string {
   if (r.kind === "repos") return reposCardHtml(label, r);
   if (r.kind === "ship") return shipCardHtml(label, r, draft);
+  if (r.kind === "draft" && r.review?.kind === "teams") {
+    const disabled = r.sending ? " disabled" : "";
+    return `<div class="ask-card" data-key="r:${esc(r.id)}" data-request="${esc(r.id)}">
+      ${r.side ? `<p class="ask-card-note">Side chat</p>` : ""}
+      ${reviewPreviewHtml(r.review)}
+      <div class="ask-card-actions draft-actions">
+        <button type="button" class="btn sm accent" data-draft-action="send"${disabled}>${r.sending ? "Sending…" : `Send to ${esc(r.review.recipient)}`}</button>
+        <button type="button" class="btn sm" data-draft-action="revise"${disabled}>Revise draft</button>
+        <button type="button" class="btn sm ghost" data-draft-action="manual"${disabled}>I’ll send it myself</button>
+      </div></div>`;
+  }
   if (r.kind === "permission") {
     return `
       <div class="ask-card" data-key="r:${esc(r.id)}" data-request="${esc(r.id)}">
@@ -126,6 +138,7 @@ export function requestCardHtml(label: string, r: WorkerRequest, draft: string):
   return `
     <div class="ask-card question" data-key="r:${esc(r.id)}" data-request="${esc(r.id)}">
       <div class="ask-card-q md">${renderMarkdown(r.title)}</div>
+      ${r.review ? reviewPreviewHtml(r.review) : ""}
       ${r.choices.length ? `<div class="ask-card-choices">${r.choices.map((c) => `<button type="button" class="chip-btn${c.length > 48 || c.includes("\n") ? " long-choice" : ""}" data-choice="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
       ${
         r.allowFreeform
@@ -137,6 +150,13 @@ ${esc(draft)}</textarea>
           : ""
       }
     </div>`;
+}
+
+export async function submitDraftDecision(button: HTMLElement, sessionId: string): Promise<string> {
+  const requestId = button.closest<HTMLElement>("[data-request]")?.dataset.request;
+  const { outcome } = await postJSON("/api/jarvis/workers/draft", { sessionId, requestId, decision: button.dataset.draftAction });
+  if (typeof outcome !== "string") throw new Error("The decision could not be confirmed. Check the conversation before trying again.");
+  return outcome;
 }
 
 /**
@@ -815,7 +835,7 @@ function selectWorker(sessionId: string): void {
 
 /** A control's identity across repaints: what it does and what it belongs to. */
 function focusKey(node: HTMLElement): string {
-  const own = ["data-act", "data-ide", "popovertarget", "data-tab", "data-ltab", "data-name", "data-decide", "data-choice", "data-repos", "data-ship", "data-ship-ack", "data-run", "data-draft", "data-fold", "data-fold-all"].map((a) => node.getAttribute(a) ?? "");
+  const own = ["data-act", "data-ide", "popovertarget", "data-tab", "data-ltab", "data-name", "data-decide", "data-choice", "data-draft-action", "data-review-copy", "data-repos", "data-ship", "data-ship-ack", "data-run", "data-draft", "data-fold", "data-fold-all"].map((a) => node.getAttribute(a) ?? "");
   // Controls repeated per request or per PR row belong to that row.
   const owner =
     node.closest<HTMLElement>("[data-request]")?.dataset.request || node.closest<HTMLElement>("[data-pr-key]")?.dataset.prKey || "";
@@ -1914,6 +1934,7 @@ function onClick(e: MouseEvent): void {
   if (!m || !task) return;
   const target = e.target as HTMLElement;
   if (target.closest("a[href]")) return;
+  if (copyReview(target)) return;
   const pickNode = target.closest<HTMLElement>("[data-pick]");
   if (pickNode) {
     e.preventDefault();
@@ -1928,6 +1949,14 @@ function onClick(e: MouseEvent): void {
   const run = target.closest<HTMLElement>("[data-run]");
   if (run) return void submit(run.dataset.run || "");
   const w = currentWorker();
+  const draftButton = target.closest<HTMLElement>("[data-draft-action]");
+  if (draftButton && w) {
+    void withButton(draftButton, async () => {
+      try { toast(await submitDraftDecision(draftButton, w.sessionId), "ok"); }
+      finally { await m.host.refresh(); }
+    });
+    return;
+  }
   // The worker's queue: send a message now, or take it out.
   const queued = m.log.contains(target) ? target.closest<HTMLElement>("[data-queue-send], [data-queue-remove]") : null;
   if (queued && w) {

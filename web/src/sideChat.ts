@@ -12,6 +12,7 @@ import { postJSON } from "./api.js";
 import { icon } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { autoSize } from "./chatPane.js";
+import { copyReview, reviewReceiptHtml, type ReviewReceipt } from "./reviewPreview.js";
 import { bindChatPicker, snapshot, turnChoice, type Choice, type Configuration, type Running } from "./chatPicker.js";
 import {
   addSideTurn,
@@ -35,7 +36,7 @@ export interface SideChatTarget {
   name: string;
   /** Ask the session: the question with the thread's earlier exchanges. Resolves to the answer. */
   configuration(): Configuration;
-  ask(question: string, history: AsideTurn[], thread: string, selection: Choice): Promise<{ answer: string } & Partial<Running>>;
+  ask(question: string, history: AsideTurn[], thread: string, selection: Choice): Promise<{ answer: string; reviews?: ReviewReceipt[] } & Partial<Running>>;
 }
 
 interface Thread extends SideThread {
@@ -87,7 +88,7 @@ function pump(key: string): void {
     .then(
       (reply) => {
         if ("currentModel" in reply) Object.assign(settings, { currentModel: reply.currentModel, currentEffort: reply.currentEffort });
-        Object.assign(turn, { state: "done", answer: reply.answer.trim() || "No answer." });
+        Object.assign(turn, { state: "done", answer: reply.answer.trim() || "No answer.", reviews: reply.reviews });
       },
       (e) => Object.assign(turn, { state: "error", error: (e as Error).message || "Could not answer." })
     )
@@ -101,7 +102,7 @@ function pump(key: string): void {
 
 function turnHtml(t: SideTurn, name: string): string {
   const question = `<div class="chat-msg user side-chat-q"><p>${esc(t.question)}</p></div>`;
-  if (t.state === "done") return `${question}<div class="chat-msg assistant md" data-turn="${t.id}"></div>`;
+  if (t.state === "done") return `${question}${(t.reviews || []).map(r => `<div class="chat-msg assistant">${reviewReceiptHtml(r)}</div>`).join("")}<div class="chat-msg assistant md" data-turn="${t.id}"></div>`;
   if (t.state === "error") {
     return `${question}<div class="chat-out err"><p>${esc(t.error)}</p><button type="button" class="btn sm" data-aside="retry" data-turn="${t.id}">Ask again</button></div>`;
   }
@@ -301,6 +302,7 @@ export class SideChat {
   }
 
   private onClick(e: MouseEvent): void {
+    if (copyReview(e.target as HTMLElement)) { e.stopPropagation(); return; }
     const button = (e.target as HTMLElement).closest<HTMLElement>("[data-aside]");
     if (!button) return;
     const thread = this.thread();

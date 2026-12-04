@@ -4,6 +4,7 @@
 
 import { sameImages, type ChatImage } from "./chatImages.js";
 import { stepsSig, type ChatStep } from "./chatSteps.js";
+import type { Review } from "./reviewPreview.js";
 
 /** A slash command the worker can run: a Copilot CLI built-in or one of the user's skills. */
 export interface ChatCommand {
@@ -32,6 +33,7 @@ export type CommandOutcome =
   | { kind: "choices"; title: string; command: string; options: ChoiceOption[] };
 
 export interface ChatMessage {
+  review?: Review;
   id: string;
   role: "user" | "assistant";
   content: string;

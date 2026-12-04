@@ -67,6 +67,7 @@ export function noticeLine(n: NeedItem): NoticePart[] {
   if (more > 1) return [who, ` has ${more} things for you on `, title, "."];
   const r = firstRequest(n.worker.requests);
   if (r.kind === "permission") return [who, " needs your OK on ", title, "."];
+  if (r.kind === "draft") return [who, " has a Teams draft to review on ", title, "."];
   if (r.kind === "repos") return [who, " wants you to confirm its repositories for ", title, "."];
   if (r.kind === "ship") return [who, " is ready to ship its change for ", title, "."];
   return [who, " has a question on ", title, "."];
@@ -91,6 +92,7 @@ export function noticeLabel(n: NeedItem): string {
   if (n.worker.requests.length > 1) return `${n.worker.label}'s requests`;
   const r = firstRequest(n.worker.requests);
   if (r.kind === "permission") return `${n.worker.label}'s request`;
+  if (r.kind === "draft") return `${n.worker.label}'s Teams draft`;
   if (r.kind === "repos") return `${n.worker.label}'s repositories`;
   if (r.kind === "ship") return `${n.worker.label}'s ship`;
   return `${n.worker.label}'s question`;

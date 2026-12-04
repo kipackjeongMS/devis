@@ -4,6 +4,8 @@
 // they agree message for message (same ids, same content) and a chat can swap one for the
 // other without a visible change.
 
+import { REVIEW_RESULT, REVIEW_TOOL, readReview, type Review } from "./worker-review.mjs";
+
 /** An image the user pasted into a chat: its file name in the app's images folder, and what to call it. */
 export interface ChatImage {
     id: string;
@@ -24,6 +26,7 @@ export interface ChatStep {
 }
 
 export interface ChatMessage {
+    review?: Review;
     id: string;
     role: "user" | "assistant";
     content: string;
@@ -128,6 +131,7 @@ export function withOpenSteps(messages: ChatMessage[], open: ChatMessage | null)
 
 const copyMessage = (message: ChatMessage): ChatMessage => ({
     ...message,
+    ...(message.review ? { review: { ...message.review } } : {}),
     ...(message.images ? { images: message.images.map((i) => ({ ...i })) } : {}),
     ...(message.steps ? { steps: message.steps.map((s) => ({ ...s })) } : {}),
 });
@@ -140,6 +144,7 @@ export class ChatTranscript {
     private group: ChatMessage | null = null;
     private readonly stepById = new Map<string, ChatStep>();
     private readonly groupOf = new Map<string, ChatMessage>();
+    private readonly reviews = new Map<string, Review>();
 
     /** Take in one event. Returns the message it added or grew, or null for anything else. */
     add(event: EventLike): ChatMessage | null {
@@ -149,7 +154,18 @@ export class ChatTranscript {
         if (event.type === "tool.execution_complete") {
             const step = this.stepById.get(String(data.toolCallId ?? ""));
             if (!step) return null;
+            const review = this.reviews.get(step.id);
+            this.reviews.delete(step.id);
             if (step.status === "running") step.status = data.success === false ? "failed" : "done";
+            const result = (data.result as { content?: unknown } | undefined)?.content;
+            // A refused tool call (for example during a recap) didn't show a review.
+            if (review && step.status === "done" && typeof result === "string" && result.startsWith(REVIEW_RESULT)) {
+                const message: ChatMessage = { id: `review-${step.id}`, role: "assistant", review,
+                    content: result.slice(REVIEW_RESULT.length), timestamp: event.timestamp || "" };
+                this.group = null;
+                this.list.push(message);
+                return message;
+            }
             return this.groupOf.get(step.id) || null;
         }
         if (event.type === "abort") {
@@ -194,6 +210,10 @@ export class ChatTranscript {
         if (!id || this.stepById.has(id)) return this.groupOf.get(id) || null;
         const toolName = typeof data.toolName === "string" ? data.toolName : "tool";
         const args = data.arguments && typeof data.arguments === "object" ? (data.arguments as Record<string, unknown>) : {};
+        if (toolName === REVIEW_TOOL) {
+            const parsed = readReview(args);
+            if (typeof parsed !== "string") this.reviews.set(id, parsed.review);
+        }
         // A skill the session loads is a call to its skill tool, named in the arguments.
         const skill = toolName === "skill" && typeof args.skill === "string" ? args.skill.trim() : "";
         const shell = data.shellToolInfo as { displayCommand?: unknown } | undefined;

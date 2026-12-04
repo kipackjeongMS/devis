@@ -4,6 +4,7 @@
 
 import type { CopilotSession, ResumeSessionConfig } from "@github/copilot-sdk";
 import { askFork, type ForkOptions } from "./side-sessions.mjs";
+import type { ReviewReceipt } from "./worker-review.mjs";
 import type { ModelSelection, ModelState } from "./models.mjs";
 import { JarvisError } from "./jarvis-store.mjs";
 
@@ -155,8 +156,9 @@ export async function askAside(session: CopilotSession, question: string, config
 
 export async function asideReply(selection: ModelSelection | undefined, run: (settings: ForkOptions) => Promise<string>) {
     let active: ModelState | undefined;
-    const answer = await run({ selection, onModel: selection && ((state) => { active = state; }) });
-    return { answer, ...(active && { currentModel: active.model, currentEffort: active.effort }) };
+    const reviews: ReviewReceipt[] = [];
+    const answer = await run({ selection, onReview: r => reviews.push(r), onModel: selection && ((state) => { active = state; }) });
+    return { answer, ...(reviews.length ? { reviews } : {}), ...(active && { currentModel: active.model, currentEffort: active.effort }) };
 }
 
 export function note(text: string, markdown = false, url: string | null = null): CommandOutcome {
