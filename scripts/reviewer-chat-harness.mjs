@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const { askReviewerAside, chatMessagesFromEvents, ensureInteractiveMode, REVIEW_TASK_LABEL } = await import("../reviewer-session.mjs");
-const { askAside, asideHistory, asidePrompt } = await import("../chat-commands.mjs");
+const { asideHistory, asidePrompt } = await import("../chat-commands.mjs");
 const { chatItems, chatFingerprint } = await import("../web/reviewerChatModel.js");
 const { SIDE_TURNS_KEPT, addSideTurn, asideQuestion, newSideThread, nextSideTurn, sideBusy, sideFingerprint, sideHistory, sideThreadFor } =
     await import("../web/sideChatModel.js");
@@ -149,22 +149,7 @@ assert.ok(capped.every((t) => t.answer.length <= 8_000), "each answer is clipped
 assert.ok(capped.reduce((n, t) => n + t.question.length + t.answer.length, 0) <= 20_000, "the whole is capped");
 assert.equal(capped.at(-1).question, "q11", "the newest are kept");
 
-// ---- server: /btw asks the session from its history, and refuses an empty one ----
-function fakeAsideSession(events, answer) {
-    const asked = [];
-    return {
-        asked,
-        sessionId: `fake-${Math.random()}`,
-        getEvents: async () => events,
-        rpc: { ui: { ephemeralQuery: answer || (async ({ question }) => (asked.push(question), { answer: `Aside: ${question}` })) } },
-    };
-}
-const withHistory = fakeAsideSession(events);
-assert.equal(await askAside(withHistory, "  Why line 4?  "), "Aside: Why line 4?");
-assert.deepEqual(withHistory.asked, ["Why line 4?"]);
-// A follow-up goes out with the side chat so far, since the runtime keeps none of it.
-await askAside(withHistory, "And line 5?", [{ question: "Why line 4?", answer: "Because." }]);
-assert.match(withHistory.asked[1], /Earlier side questions[\s\S]*Q: Why line 4\?\nA: Because\.[\s\S]*follow-up: And line 5\?$/);
+// Earlier exchanges are only a fallback when a retained fork has expired.
 assert.equal(asidePrompt("Alone?", []), "Alone?");
 assert.deepEqual(
     asideHistory([{ question: " a ", answer: " b " }, { question: "", answer: "x" }, { question: 1, answer: "y" }, null, "junk"]),
@@ -172,24 +157,6 @@ assert.deepEqual(
     "only well-formed exchanges",
 );
 assert.deepEqual(asideHistory("nope"), []);
-const empty = fakeAsideSession([{ id: "e1", type: "session.start", data: {} }]);
-await assert.rejects(askAside(empty, "Anything?"), /nothing in this chat to ask about yet/);
-assert.deepEqual(empty.asked, [], "the runtime isn't asked");
-await assert.rejects(askAside(withHistory, "  "), /needs a question/);
-const failing = fakeAsideSession(events, async () => Promise.reject(new Error("400 nope")));
-await assert.rejects(askAside(failing, "Why?"), (e) => e.status === 502 && /Could not answer: 400 nope/.test(e.message));
-// One side question per session at a time: a second one while the first is out is refused.
-let release;
-const slow = fakeAsideSession(events, () => new Promise((resolve) => (release = () => resolve({ answer: "Done." }))));
-const out = askAside(slow, "Slow?");
-await new Promise((resolve) => setImmediate(resolve));
-await assert.rejects(askAside(slow, "Again?"), (e) => e.status === 409 && /still being answered/.test(e.message));
-release();
-assert.equal(await out, "Done.");
-const again = askAside(slow, "Now?");
-await new Promise((resolve) => setImmediate(resolve));
-release();
-assert.equal(await again, "Done.", "the guard is free again once the answer is in");
 await assert.rejects(askReviewerAside("not-a-session", {}, "Why?"), /invalid reviewer session id/);
 const chatUi = await readFile(new URL("../web/src/reviewerChat.ts", import.meta.url), "utf8");
 assert.match(chatUi, /\/api\/reviewer-chat\/btw/);

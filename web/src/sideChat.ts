@@ -1,7 +1,6 @@
 // The side chat (/btw): a thread of side questions about one chat, in a panel that slides in
-// over the chat's conversation. The session answers each from its conversation, with the
-// thread's earlier exchanges, but neither joins it, so the agent never sees them and the chat's
-// box stays free for the main conversation while an answer is out.
+// over the conversation. A fork answers with the parent's context and tools but keeps its
+// own history. Closing hides the panel; dropping a thread retires the fork.
 //
 // Threads live in this module, keyed per chat, so they outlast the panels that show them (a
 // worker switch, a repaint that rebuilds the reviewer chat). They go with a new side chat, a new
@@ -9,6 +8,7 @@
 // is thrown away when it lands.
 
 import { esc } from "./util.js";
+import { postJSON } from "./api.js";
 import { icon } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { autoSize } from "./chatPane.js";
@@ -33,10 +33,11 @@ export interface SideChatTarget {
   /** Who answers, as the panel names it, like "Devis". */
   name: string;
   /** Ask the session: the question with the thread's earlier exchanges. Resolves to the answer. */
-  ask(question: string, history: AsideTurn[]): Promise<string>;
+  ask(question: string, history: AsideTurn[], thread: string): Promise<string>;
 }
 
 interface Thread extends SideThread {
+  id: string;
   ask: SideChatTarget["ask"];
 }
 
@@ -47,7 +48,11 @@ const panels = new Set<SideChat>();
 
 /** Forget a chat's side thread, as Start over does. */
 export function dropSideChat(key: string): void {
-  if (threads.delete(key)) repaint(key);
+  const thread = threads.get(key);
+  if (!thread) return;
+  threads.delete(key);
+  if (thread.turns.length) void postJSON("/api/btw/end", { owner: thread.owner, thread: thread.id }).catch((e) => console.warn("Side chat cleanup:", e));
+  repaint(key);
 }
 
 /** Forget the side threads `keep` says no to, like those of workers gone from Today. */
@@ -72,7 +77,7 @@ function pump(key: string): void {
   asking.add(key);
   repaint(key);
   thread
-    .ask(turn.question, sideHistory(thread.turns, turn.id))
+    .ask(turn.question, sideHistory(thread.turns, turn.id), thread.id)
     .then(
       (answer) => Object.assign(turn, { state: "done", answer: answer.trim() || "No answer." }),
       (e) => Object.assign(turn, { state: "error", error: (e as Error).message || "Could not answer." })
@@ -173,7 +178,11 @@ export class SideChat {
       const current = threads.get(target.key);
       const next = sideThreadFor(current, target.owner) as Thread;
       next.ask = target.ask;
-      if (next !== current) threads.set(target.key, next);
+      if (next !== current) {
+        if (current) dropSideChat(target.key);
+        next.id = crypto.randomUUID();
+        threads.set(target.key, next);
+      }
     }
     this.paint();
   }
@@ -252,7 +261,7 @@ export class SideChat {
     this.sig = sig;
     this.log.innerHTML = thread.turns.length
       ? thread.turns.map((t) => turnHtml(t, target.name)).join("")
-      : `<p class="side-chat-empty">Ask about this chat without interrupting it. ${esc(target.name)} doesn't see these questions, and they aren't saved.</p>`;
+      : `<p class="side-chat-empty">Starts with this conversation and the same tools. Messages stay here; tool actions can change the shared workspace.</p>`;
     for (const node of this.log.querySelectorAll<HTMLElement>("[data-turn].md")) {
       const turn = thread.turns.find((t) => String(t.id) === node.dataset.turn);
       if (turn) node.innerHTML = renderMarkdown(turn.answer);
@@ -280,7 +289,7 @@ export class SideChat {
     if (act === "close") return this.close();
     if (act === "new" && this.target) {
       const draft = thread?.draft || "";
-      threads.delete(this.target.key);
+      dropSideChat(this.target.key);
       this.show(this.target);
       const next = this.thread();
       if (next) Object.assign(next, { open: true, draft });

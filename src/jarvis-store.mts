@@ -1743,6 +1743,11 @@ export async function getMeta(key: string): Promise<string | null> {
     return row ? row.value : null;
 }
 
+export async function savedAsideForks(): Promise<Array<{ id: string; parent: string }>> {
+    const db = await jarvisDb();
+    return db.prepare("SELECT substr(key, 10) AS id, value AS parent FROM jarvis_meta WHERE key GLOB 'btw-fork:*'").all() as Array<{ id: string; parent: string }>;
+}
+
 export async function setMeta(key: string, value: string | null): Promise<void> {
     const db = await jarvisDb();
     if (value === null) db.prepare("DELETE FROM jarvis_meta WHERE key = ?").run(key);

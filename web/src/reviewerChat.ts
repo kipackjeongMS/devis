@@ -71,8 +71,8 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     key: `pr:${pr.org}/${pr.project}/${pr.repoId}/${pr.id}`,
     owner: sessionId,
     name: "The reviewer",
-    ask: (question: string, history: AsideTurn[]) =>
-      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history }).then((res: { answer?: string }) => res.answer || ""),
+    ask: (question: string, history: AsideTurn[], thread: string) =>
+      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history, thread, owner: sessionId }, { timeoutMs: 0 }).then((res: { answer?: string }) => res.answer || ""),
   });
 
   let loaded = false;

@@ -13,6 +13,8 @@ const today = await import("../jarvis-today.mjs");
 const lead = await import("../jarvis-lead.mjs");
 const images = await import("../chat-images.mjs");
 const { closeDb } = await import("../store.mjs");
+const { fakeAsides } = await import("./fake-aside.mjs");
+fakeAsides();
 
 async function until(check, label, ms = 3000) {
     const end = Date.now() + ms;
@@ -63,13 +65,6 @@ class FakeLead {
         this.asides = [];
         this.asideFails = null;
         this.rpc = {
-            ui: {
-                ephemeralQuery: async ({ question }) => {
-                    this.asides.push(question);
-                    if (this.asideFails) throw this.asideFails;
-                    return { answer: `Aside: ${question}` };
-                },
-            },
             commands: {
                 list: async () => {
                     this.lists++;

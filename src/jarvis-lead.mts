@@ -8,6 +8,7 @@ import { defineTool, type CopilotSession, type PermissionRequest, type ResumeSes
 import { CLIENT_NAME, explainCopilotError, sendAndSettle, TurnStoppedError, WEB_BRIEF, withCopilotClient } from "./copilot-runtime.mjs";
 import { sharedMcpServers } from "./shared-playwright.mjs";
 import type { WorkItem } from "./service-files.mjs";
+import { endParentAsides } from "./side-sessions.mjs";
 import { runNotesAction } from "./jarvis-notes.mjs";
 import { onConfigChange, readConfig, type NeedsIn } from "./config.mjs";
 import { effortProblem, carriedEffort, getModelCatalog, sessionModelState, switchSessionModel, type ModelChoice, type ModelState } from "./models.mjs";
@@ -932,11 +933,13 @@ async function switchLeadModelCommand(value: string): Promise<CommandOutcome> {
  * The side chat's question (/btw) for the Lead: answered from its conversation beside any turn in
  * flight, with the side chat's earlier exchanges. Nothing joins the Lead's history.
  */
-export async function askLeadAside(question: unknown, history: unknown): Promise<{ answer: string }> {
+export async function askLeadAside(question: unknown, history: unknown, thread?: unknown, owner?: unknown): Promise<{ answer: string }> {
     const asked = typeof question === "string" ? question.trim() : "";
     if (!asked) throw new JarvisError("/btw needs a question.");
     if (asked.length > LEAD_INPUT_MAX) throw new JarvisError("The question is too long.");
-    return { answer: await askAside(await commandSession(), asked, asideHistory(history)) };
+    const parent = await commandSession();
+    if (owner && owner !== parent.sessionId) throw new JarvisError("The main session changed. Open a new side chat.", 409);
+    return { answer: await askAside(parent, asked, async () => leadConfig(await savedModel(), await savedEffort(), (await readConfig()).needsIn), thread, asideHistory(history)) };
 }
 
 /**
@@ -952,7 +955,7 @@ export async function runLeadCommand(text: unknown): Promise<CommandOutcome> {
         busy: () => lead.busy,
     });
     if (command.name === "model") return switchLeadModelCommand(input);
-    if (command.name === "btw") return note(await askAside(await commandSession(), input), true);
+    if (command.name === "btw") return note((await askLeadAside(input, [])).answer, true);
     let result: CommandResult;
     try {
         const session = await commandSession();
@@ -1024,6 +1027,7 @@ async function release(): Promise<void> {
 /** Start the Lead over in a new session. Its history of events stays. */
 export async function resetLead(): Promise<void> {
     if (lead.busy) throw new JarvisError(`${LEAD_NAME} is still answering.`, 409);
+    if (lead.sessionId) await endParentAsides(lead.sessionId);
     // Forget the old session first, so a read that lands meanwhile can't resume it again.
     await setMeta(LEAD_KEY, null);
     await setMeta(SNAPSHOT_KEY, null);

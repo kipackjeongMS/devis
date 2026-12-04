@@ -1641,7 +1641,7 @@ function renderHint(w: TodayWorker | undefined): void {
   }
   setHint(
     m.pane,
-    w?.requests.length
+    w?.requests.some((r) => !r.side)
       ? `${w.label} is waiting on you. Answer above, or Enter to queue a message.`
       : w?.busy
         ? "Enter queues it for after this turn · Ctrl+Enter sends it now · /usage and other commands still run"
@@ -1757,8 +1757,8 @@ function workerSide(w: TodayWorker): SideChatTarget {
     key: WORKER_SIDE + sessionId,
     owner: sessionId,
     name: w.label,
-    ask: (question: string, history: AsideTurn[]) =>
-      postJSON("/api/jarvis/workers/btw", { sessionId, question, history }).then((res: { answer?: string }) => res.answer || ""),
+    ask: (question: string, history: AsideTurn[], thread: string) =>
+      postJSON("/api/jarvis/workers/btw", { sessionId, question, history, thread }, { timeoutMs: 0 }).then((res: { answer?: string }) => res.answer || ""),
   };
 }
 
@@ -1797,7 +1797,7 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
   if (draft?.uploading) return toast("An image is still uploading. Send once it's in.", "err");
   if (intent.kind === "empty") intent = { kind: "message", text: "" };
   const mode = intent.kind === "message" && w.busy ? (how === "now" ? "now" : "queue") : undefined;
-  if (mode === "now" && w.requests.length) {
+  if (mode === "now" && w.requests.some((r) => !r.side)) {
     m.hintError = `${w.label} is waiting on you. Answer above first, or Enter to queue it.`;
     renderHint(w);
     return;

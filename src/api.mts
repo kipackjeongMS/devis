@@ -75,6 +75,7 @@ import { pipelineRunOptions } from "./jarvis-validation.mjs";
 import { notePrActivity, rememberPrs } from "./jarvis-today.mjs";
 import { JarvisError, recordEvent } from "./jarvis-store.mjs";
 import { asideHistory } from "./chat-commands.mjs";
+import { endAsideThread } from "./side-sessions.mjs";
 import {
     getPrDescriptionImage,
     PrDescriptionImageError,
@@ -594,7 +595,11 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             sendReviewerChat(sessionId, identity, text);
             return sendJson(res, 200, { ok: true });
         }
-        // A /btw side question: answered beside any reply in flight, and not saved to the session.
+        if (p === "/api/btw/end" && req.method === "POST") {
+            const b = await readBody(req);
+            await endAsideThread(b.owner, b.thread);
+            return sendJson(res, 200, { ok: true });
+        }
         if (p === "/api/reviewer-chat/btw" && req.method === "POST") {
             const b = await readBody(req);
             const question = typeof b.question === "string" ? b.question.trim() : "";
@@ -604,7 +609,8 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             const sessionId = await reviewerSessionFor(identity);
             if (!sessionId) return sendJson(res, 404, { error: "The Copilot session that reviewed this PR is no longer available." });
             try {
-                return sendJson(res, 200, { answer: await askReviewerAside(sessionId, identity, question, asideHistory(b.history)) });
+                if (b.owner && b.owner !== sessionId) return sendJson(res, 409, { error: "The reviewer session changed. Open a new side chat." });
+                return sendJson(res, 200, { answer: await askReviewerAside(sessionId, identity, question, asideHistory(b.history), b.thread) });
             } catch (e) {
                 return sendJson(res, e instanceof JarvisError ? e.status : 502, { error: (e as Error).message });
             }

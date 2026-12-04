@@ -89,6 +89,7 @@ import {
 import { postStatus, statusFromSummary } from "./jarvis-status.mjs";
 import { isPrCreateCall, linkFromWorker, notePrCreated, noteWorkerTurn, type ToolCall } from "./jarvis-prs.mjs";
 import type { WorkItem } from "./service-files.mjs";
+import { sideInvocation, endParentAsides } from "./side-sessions.mjs";
 import { runNotesAction } from "./jarvis-notes.mjs";
 import { taskValidationTool } from "./jarvis-validation-agent.mjs";
 import { taskPrBuildsTool } from "./jarvis-pr-builds.mjs";
@@ -149,6 +150,7 @@ export interface ShipRequest {
 /** Something a worker is waiting on the user for. */
 export interface WorkerRequest {
     id: string;
+    side?: boolean;
     /**
      * repos: the worker proposes repositories; the user confirms which it gets worktrees of.
      * ship: a worker on a Devis task asks to ship its change to Devis itself.
@@ -212,6 +214,11 @@ interface Live {
 }
 
 const lives = new Map<string, Live>();
+const sideRequests = new Map<string, Map<string, Pending>>();
+
+function requestById(parent: string, id: unknown): Pending | undefined {
+    return typeof id === "string" ? lives.get(parent)?.requests.get(id) || sideRequests.get(parent)?.get(id) : undefined;
+}
 /**
  * What the user sent each worker while it was mid-turn. Kept apart from `lives`, which a
  * failed turn or an idle sweep drops, so a queue outlives its session being released.
@@ -356,13 +363,14 @@ export interface WorkerLiveState {
 export function workerLiveState(sessionId: string): WorkerLiveState {
     const entry = lives.get(sessionId);
     const queued = queues.get(sessionId)?.view() ?? { queue: [], queueHeld: false };
-    if (!entry) return { busy: false, partial: "", partialId: "", activity: "", requests: [], ...queued, steered: [], canSteer: false, currentModel: null, currentEffort: null };
+    const requests = [...(entry?.requests.values() || []), ...(sideRequests.get(sessionId)?.values() || [])].map(({ settle: _settle, ...r }) => r);
+    if (!entry) return { busy: false, partial: "", partialId: "", activity: "", requests, ...queued, steered: [], canSteer: false, currentModel: null, currentEffort: null };
     return {
         busy: entry.busy,
         partial: entry.partial,
         partialId: entry.partialId,
         activity: entry.activity,
-        requests: [...entry.requests.values()].map(({ settle: _settle, ...request }) => request),
+        requests,
         ...queued,
         steered: entry.steered.map((m) => ({ ...m })),
         canSteer: entry.busy && entry.live && !entry.stopping && !entry.recapping && !entry.auditing && !entry.requests.size,
@@ -1149,6 +1157,26 @@ async function waitForUser(
     sessionId: string,
     request: Omit<WorkerRequest, "id" | "at">,
 ): Promise<string> {
+    const scope = sideInvocation.getStore();
+    if (scope?.parent === sessionId) {
+        scope.signal.throwIfAborted();
+        const bucket = sideRequests.get(sessionId) || new Map<string, Pending>();
+        sideRequests.set(sessionId, bucket);
+        const id = randomUUID();
+        scope.waiting++;
+        return new Promise<string>((resolve, reject) => {
+            const clear = () => {
+                scope.signal.removeEventListener("abort", cancel);
+                scope.waiting--;
+                bucket.delete(id);
+                if (!bucket.size) sideRequests.delete(sessionId);
+            };
+            const cancel = () => { clear(); reject(new JarvisError("The side turn ended.", 409)); };
+            bucket.set(id, { ...request, side: true, title: `/btw: ${request.title}`, id, at: new Date().toISOString(),
+                settle(value) { clear(); resolve(value); } });
+            scope.signal.addEventListener("abort", cancel, { once: true });
+        });
+    }
     const entry = live(sessionId);
     const worker = await getWorker(sessionId);
     const id = randomUUID();
@@ -1591,7 +1619,7 @@ export async function messageWorker(
 ): Promise<"answered" | "sent" | "queued" | "steered"> {
     const worker = await requireWorker(sessionId);
     const entry = lives.get(worker.sessionId);
-    const pending = typeof requestId === "string" ? entry?.requests.get(requestId) : undefined;
+    const pending = requestById(worker.sessionId, requestId);
     const images = await requestImages(imagesValue);
     if (pending) {
         if (images.length) throw new JarvisError("An answer is text only. Send the image as a message once you've answered.");
@@ -1727,7 +1755,7 @@ export async function setWorkerModel(sessionId: unknown, modelValue: unknown, ef
 
 export async function decidePermission(sessionId: unknown, requestId: unknown, decision: unknown): Promise<void> {
     const worker = await requireWorker(sessionId);
-    const pending = typeof requestId === "string" ? lives.get(worker.sessionId)?.requests.get(requestId) : undefined;
+    const pending = requestById(worker.sessionId, requestId);
     if (!pending || pending.kind !== "permission") throw new JarvisError("That request is no longer waiting.", 409);
     if (decision !== "allow" && decision !== "always" && decision !== "deny") throw new JarvisError("Unknown decision.");
     pending.settle(decision);
@@ -1746,7 +1774,7 @@ export async function decidePermission(sessionId: unknown, requestId: unknown, d
  */
 export async function decideShip(sessionId: unknown, requestId: unknown, decision: unknown, note: unknown, ack: unknown): Promise<void> {
     const worker = await requireWorker(sessionId);
-    const pending = typeof requestId === "string" ? lives.get(worker.sessionId)?.requests.get(requestId) : undefined;
+    const pending = requestById(worker.sessionId, requestId);
     if (!pending || pending.kind !== "ship") throw new JarvisError("That request is no longer waiting.", 409);
     if (decision !== "idle" && decision !== "now" && decision !== "back") throw new JarvisError("Unknown decision.");
     const text = typeof note === "string" ? note.trim().slice(0, PROMPT_MAX) : "";
@@ -1764,7 +1792,7 @@ export async function decideShip(sessionId: unknown, requestId: unknown, decisio
 /** The user confirms which of the proposed repositories the worker gets; an empty list gives it none. */
 export async function confirmRepos(sessionId: unknown, requestId: unknown, repos: unknown): Promise<string[]> {
     const worker = await requireWorker(sessionId);
-    const pending = typeof requestId === "string" ? lives.get(worker.sessionId)?.requests.get(requestId) : undefined;
+    const pending = requestById(worker.sessionId, requestId);
     if (!pending || pending.kind !== "repos") throw new JarvisError("That request is no longer waiting.", 409);
     if (!Array.isArray(repos)) throw new JarvisError("Say which repositories to use.");
     const wanted = new Set(repos.map((r) => String(r).toLowerCase()));
@@ -1794,6 +1822,7 @@ export async function stopWorker(sessionId: unknown): Promise<void> {
 /** Stop the worker, delete its Copilot session and its row, and, on a task with a folder, its folder and worktrees. */
 export async function removeWorker(sessionId: unknown): Promise<void> {
     const worker = await requireWorker(sessionId);
+    await endParentAsides(worker.sessionId);
     const task = await getTask(worker.taskId);
     const worktrees = await listWorktrees({ sessionId: worker.sessionId });
     // Nothing queued may start once the turn below stops.
@@ -1829,6 +1858,7 @@ export async function discardWorkspace(worktrees: Worktree[], folder: string | n
 /** Release and delete the sessions of a deleted task's workers. */
 export async function discardWorkerSessions(sessionIds: string[]): Promise<void> {
     for (const id of sessionIds) {
+        await endParentAsides(id);
         queues.delete(id);
         const entry = lives.get(id);
         if (entry?.busy) {
@@ -2151,6 +2181,7 @@ async function finishRemoval(taskId: string): Promise<void> {
         // A recap already waiting on a busy worker (the task was just marked done) can go now.
         // The worker writing a recap keeps going: stopping it would lose the recap.
         for (const w of workers) {
+            await endParentAsides(w.sessionId);
             const entry = lives.get(w.sessionId);
             if (entry?.busy && !entry.recapping) await stopWorker(w.sessionId).catch(() => undefined);
         }
@@ -2338,13 +2369,17 @@ function workerHooks(worker: JarvisWorker): CommandHooks {
  * The side chat's question (/btw) for a worker: answered from its conversation beside any turn
  * in flight, with the side chat's earlier exchanges. Nothing joins the worker's history.
  */
-export async function askWorkerAside(sessionId: unknown, question: unknown, history: unknown): Promise<{ answer: string }> {
+export async function askWorkerAside(sessionId: unknown, question: unknown, history: unknown, thread?: unknown): Promise<{ answer: string }> {
     const worker = await requireWorker(sessionId);
     const asked = typeof question === "string" ? question.trim() : "";
     if (!asked) throw new JarvisError("/btw needs a question.");
     if (asked.length > PROMPT_MAX) throw new JarvisError("The question is too long.");
     try {
-        return { answer: await askAside(await attach(worker.sessionId), asked, asideHistory(history)) };
+        return { answer: await askAside(await attach(worker.sessionId), asked, async () => {
+            const task = await getTask(worker.taskId);
+            if (!task) throw new JarvisError("The worker's task no longer exists.", 404);
+            return sessionConfig(task, worker, task.folder ? await listWorktrees({ sessionId: worker.sessionId }) : []);
+        }, thread, asideHistory(history)) };
     } catch (error) {
         throw failure(worker, "answer /btw", error);
     }
@@ -2367,7 +2402,7 @@ export async function runWorkerCommand(sessionId: unknown, text: unknown): Promi
     if (command.name === "model") return switchWorkerModel(worker, input);
     if (command.name === "btw") {
         try {
-            return note(await askAside(await attach(worker.sessionId), input), true);
+            return note((await askWorkerAside(worker.sessionId, input, [])).answer, true);
         } catch (error) {
             throw failure(worker, "answer /btw", error);
         }

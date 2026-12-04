@@ -1,0 +1,39 @@
+import { randomUUID } from "node:crypto";
+import { setAsideRuntime } from "../side-sessions.mjs";
+
+/** Separate child handles over a retained transcript; never send a test question to its parent. */
+export function fakeAsides(answer = async (parent, question) => {
+    parent.asides.push(question);
+    if (parent.asideFails) throw parent.asideFails;
+    return `Aside: ${question}`;
+}) {
+    const forks = new Map(), removed = [], released = [];
+    setAsideRuntime({
+        async fork(parent) {
+            const id = randomUUID();
+            forks.set(id, { parent, events: structuredClone(await parent.getEvents()), prompts: [] });
+            return id;
+        },
+        async resume(id, config) {
+            const fork = forks.get(id);
+            if (!fork) throw Error("Session not found");
+            let abort;
+            const stopped = new Promise((resolve) => { abort = resolve; });
+            return {
+                sessionId: id,
+                rpc: { mode: { get: async () => "interactive" } },
+                async sendAndWait({ prompt }) {
+                    fork.prompts.push(prompt);
+                    return { data: { content: await Promise.race([answer(fork.parent, prompt, config, id, fork), stopped]) } };
+                },
+                async abort() { abort(""); },
+                async disconnect() { released.push(id); },
+            };
+        },
+        async remove(id) {
+            if (!forks.delete(id)) throw Error("Session not found");
+            removed.push(id);
+        },
+    });
+    return { forks, removed, released };
+}

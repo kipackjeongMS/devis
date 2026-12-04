@@ -2,9 +2,8 @@
 // session and run through it. A worker's chat and the Lead's chat share this; each supplies what
 // differs (how the model switches, how a prompt command starts a turn).
 
-import type { CopilotSession } from "@github/copilot-sdk";
-import { explainCopilotError } from "./copilot-runtime.mjs";
-import { chatMessagesFromEvents, type EventLike } from "./chat-transcript.mjs";
+import type { CopilotSession, ResumeSessionConfig } from "@github/copilot-sdk";
+import { askFork } from "./side-sessions.mjs";
 import { JarvisError } from "./jarvis-store.mjs";
 
 export interface ChatCommand {
@@ -86,7 +85,7 @@ function toCommand(info: CommandInfo, noun: string): ChatCommand {
 export const BTW_COMMAND: ChatCommand = {
     name: "btw",
     aliases: [],
-    description: "Ask a side question about this chat. The agent doesn't see it, and it isn't saved",
+    description: "Ask a side question in a separate thread with this chat's context and tools",
     kind: "builtin",
     hint: "question",
     required: true,
@@ -104,7 +103,6 @@ export async function readSessionCommands(session: CopilotSession, chat: string)
         .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "builtin" ? -1 : 1));
 }
 
-const ASIDE_TIMEOUT_MS = 2 * 60_000;
 /** A side chat's earlier exchanges sent with a follow-up: the last few, each field and the whole capped. */
 const ASIDE_FIELD_MAX = 8_000;
 const ASIDE_HISTORY_TURNS = 10;
@@ -147,42 +145,11 @@ export function asidePrompt(question: string, history: AsideTurn[]): string {
     ].join("\n\n");
 }
 
-/** Sessions answering a side question now: one at a time each, since the runtime has no way to cancel one. */
-const answeringAside = new Set<string>();
-
-/**
- * /btw: answer a side question from the session's conversation. The runtime answers it in one
- * model call with no tools, beside any turn in flight, and neither the question nor the answer
- * joins the session's history, so the agent never sees them. A follow-up carries the side chat's
- * earlier exchanges, since the runtime keeps none of them.
- */
-export async function askAside(session: CopilotSession, question: string, history: AsideTurn[] = []): Promise<string> {
+/** A new fork takes the parent's saved context; a retained fork already has its side exchanges. */
+export async function askAside(session: CopilotSession, question: string, config: () => Promise<ResumeSessionConfig>, thread?: unknown, history: AsideTurn[] = []): Promise<string> {
     const asked = question.trim();
     if (!asked) throw new JarvisError("/btw needs a question.");
-    const key = session.sessionId;
-    if (answeringAside.has(key)) throw new JarvisError("A side question is still being answered here. Ask again when it's done.", 409);
-    answeringAside.add(key);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        // Before the first message there is nothing to answer from, and the runtime refuses the call.
-        const events = (await session.getEvents()) as unknown as EventLike[];
-        if (!chatMessagesFromEvents(events).length) throw new JarvisError("There's nothing in this chat to ask about yet.", 409);
-        try {
-            const { answer } = await Promise.race([
-                session.rpc.ui.ephemeralQuery({ question: asidePrompt(asked, asideHistory(history)) }),
-                new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => reject(new Error("no answer after 2 minutes")), ASIDE_TIMEOUT_MS);
-                }),
-            ]);
-            if (!answer?.trim()) throw new Error("the answer was empty");
-            return answer;
-        } catch (error) {
-            throw new JarvisError(`Could not answer: ${explainCopilotError((error as Error).message || String(error))}`, 502);
-        }
-    } finally {
-        clearTimeout(timer);
-        answeringAside.delete(key);
-    }
+    return askFork(session, config, asked, thread, asidePrompt(asked, history));
 }
 
 export function note(text: string, markdown = false, url: string | null = null): CommandOutcome {

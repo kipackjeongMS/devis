@@ -7,7 +7,7 @@
 // minutes so a conversation does not pay the resume cost on every message.
 
 import { spawn } from "node:child_process";
-import { defineTool, type CopilotSession, type Tool } from "@github/copilot-sdk";
+import { defineTool, type CopilotSession, type ResumeSessionConfig, type Tool } from "@github/copilot-sdk";
 import {
     explainCopilotError,
     prSessionOptions,
@@ -94,18 +94,22 @@ export function addReviewFindingsTool(): Tool<unknown> {
     });
 }
 
+function reviewerConfig(scope: ReviewerScope): ResumeSessionConfig {
+    const options = prSessionOptions(scope.org || "", scope.project || "");
+    return {
+        ...options,
+        mcpServers: scope.org && scope.project ? options.mcpServers : sharedMcpServers(),
+        skipCustomInstructions: true,
+        streaming: true,
+        tools: [addReviewFindingsTool()],
+    };
+}
+
 function acquire(sessionId: string, scope: ReviewerScope): Promise<CopilotSession> {
     let entry = openSessions.get(sessionId);
     if (!entry) {
-        const options = prSessionOptions(scope.org || "", scope.project || "");
         const session = withCopilotClient((client) =>
-            client.resumeSession(sessionId, {
-                ...options,
-                mcpServers: scope.org && scope.project ? options.mcpServers : sharedMcpServers(),
-                skipCustomInstructions: true,
-                streaming: true,
-                tools: [addReviewFindingsTool()],
-            }),
+            client.resumeSession(sessionId, reviewerConfig(scope)),
         ).then(async (resumed) => {
             await ensureInteractiveMode(resumed).catch((error: Error) =>
                 console.warn(`[ado-pr-ops] could not switch ${sessionId} to interactive mode: ${error.message}`),
@@ -284,16 +288,11 @@ export function sendReviewerChat(sessionId: string, scope: ReviewerScope, text: 
     );
 }
 
-/**
- * /btw in the reviewer chat: a side question answered from the session's conversation. It isn't
- * queued behind a reply in flight, and it isn't saved: the reviewer never sees it. The answer
- * comes from one model call with no tools, so text from the PR can't make it act. A follow-up
- * carries the side chat's earlier exchanges.
- */
-export async function askReviewerAside(sessionId: string, scope: ReviewerScope, question: string, history: AsideTurn[] = []): Promise<string> {
+/** Fork the PR's reviewer context with the same scoped tools and permission policy. */
+export async function askReviewerAside(sessionId: string, scope: ReviewerScope, question: string, history: AsideTurn[] = [], thread?: unknown): Promise<string> {
     const id = asReviewerSessionId(sessionId);
     if (!id) throw new Error("invalid reviewer session id");
-    return askAside(await acquire(id, scope), question, history);
+    return askAside(await acquire(id, scope), question, async () => reviewerConfig(scope), thread, history);
 }
 
 /** Reopen a reviewer session in an interactive `agency copilot --resume` terminal. */

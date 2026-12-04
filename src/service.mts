@@ -195,6 +195,7 @@ async function main(): Promise<void> {
     const { closeAllReviewerSessions, reviewerActivity } = await import("./reviewer-session.mjs");
     const { closeAllWorkers, messageWorker, workerActivity } = await import("./jarvis-workers.mjs");
     const { closeLead, leadActivity } = await import("./jarvis-lead.mjs");
+    const { closeAllAsides, recoverAsideForks, asideActivity } = await import("./side-sessions.mjs");
     const { startOverviewRunner, stopOverviewRunner } = await import("./jarvis-overview.mjs");
     const { startPrsRunner, stopPrsRunner } = await import("./jarvis-prs.mjs");
     const { startValidationRunner, stopValidationRunner } = await import("./jarvis-validation.mjs");
@@ -219,6 +220,8 @@ async function main(): Promise<void> {
     lifecycle.register("updates", updatesActivity);
     lifecycle.register("workers", workerActivity);
     lifecycle.register("lead", leadActivity);
+    lifecycle.register("side chats", asideActivity);
+    void recoverAsideForks().catch((e) => console.warn("[/btw] recovery:", e));
     lifecycle.register("reviews", reviewRunnerActivity);
     lifecycle.register("reviewer sessions", reviewerActivity);
     lifecycle.register("pipelines", pipelineActivity);
@@ -287,6 +290,7 @@ async function main(): Promise<void> {
                 stopPrBuildsRunner();
                 stopShipWatch();
                 stopUpdates();
+                await closeAllAsides();
                 await Promise.all([closeAllReviewerSessions(), closeAllWorkers(), closeLead()]);
                 await stopCopilotClient();
                 await closing;

@@ -14,6 +14,8 @@ const workers = await import("../jarvis-workers.mjs");
 const images = await import("../chat-images.mjs");
 const prsModule = await import("../jarvis-prs.mjs");
 const { closeDb } = await import("../store.mjs");
+const { fakeAsides } = await import("./fake-aside.mjs");
+fakeAsides();
 
 // PRs a worker creates are read from a fake ADO; git finds no repository.
 const fakePrs = new Map();
@@ -83,13 +85,6 @@ class FakeSession {
         this.asides = [];
         this.asideFails = null;
         this.rpc = {
-            ui: {
-                ephemeralQuery: async ({ question }) => {
-                    this.asides.push(question);
-                    if (this.asideFails) throw this.asideFails;
-                    return { answer: `Aside: ${question}` };
-                },
-            },
             commands: {
                 list: async (options) => {
                     this.lists++;
@@ -1057,6 +1052,27 @@ try {
         const view = () => workers.workerLiveState(qw.sessionId);
         await until(() => view().canSteer && finish, "long job live");
         assert.equal(view().activity, "", "the session took the prompt in: no longer getting started");
+
+        // A fork's shell permission belongs to the fork, even when the main worker also asks.
+        qs.history = [{ type: "user.message", data: { content: "Long job" } }];
+        const sideKey = "3a0764f4-ea23-410a-8809-9d0a6ce7b63d";
+        fakeAsides(async (_parent, _prompt, config, id) => {
+            const result = await config.onPermissionRequest({ kind: "shell", intention: "Check tests", fullCommandText: "npm test" }, { sessionId: id });
+            return result.kind;
+        });
+        const sideReply = workers.askWorkerAside(qw.sessionId, "check tests", [], sideKey);
+        const sideCancelled = assert.rejects(sideReply, /side chat was closed/i);
+        await until(() => view().requests.find((r) => r.side), "side permission visible");
+        assert.equal(view().canSteer, true, "side permission doesn't block the main composer");
+        const mainAsk = qs.question({ question: "Which test suite?" });
+        const mainCard = await until(() => view().requests.find((r) => !r.side), "main question visible too");
+        await (await import("../side-sessions.mjs")).endAsideThread(qw.sessionId, sideKey);
+        await sideCancelled;
+        assert.deepEqual(view().requests.map((r) => r.id), [mainCard.id], "closing the fork doesn't answer the parent");
+        await workers.messageWorker(qw.sessionId, "Unit tests", mainCard.id);
+        assert.equal((await mainAsk).answer, "Unit tests");
+        assert.equal(view().canSteer, true);
+        fakeAsides();
 
         await assert.rejects(workers.messageWorker(qw.sessionId, "no mode"), /still working/, "without a mode a busy worker still refuses");
         assert.equal(await workers.messageWorker(qw.sessionId, "Queued one", undefined, "queue"), "queued");

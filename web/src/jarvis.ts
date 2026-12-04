@@ -1182,12 +1182,13 @@ function syncSlashHint(): void {
 
 /** Point the side chat at the Lead's conversation; a new session behind it starts a new thread. */
 function showLeadSide(): void {
+  const owner = lead?.sessionId || "";
   leadSide.show({
     key: "lead",
-    owner: lead?.sessionId || "",
+    owner,
     name: "Devis",
-    ask: (question: string, history: AsideTurn[]) =>
-      postJSON("/api/jarvis/lead/btw", { question, history }).then((res: { answer?: string }) => res.answer || ""),
+    ask: (question: string, history: AsideTurn[], thread: string) =>
+      postJSON("/api/jarvis/lead/btw", { question, history, thread, owner }, { timeoutMs: 0 }).then((res: { answer?: string }) => res.answer || ""),
   });
 }
 

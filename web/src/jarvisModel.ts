@@ -11,6 +11,7 @@ export type WorkerState = "working" | "needsInput" | "turnDone" | "idle" | "stop
 
 export interface WorkerRequest {
   id: string;
+  side?: boolean;
   /**
    * repos: the worker proposes repositories and the user confirms which it gets worktrees of.
    * ship: a worker on a Devis task asks to ship its change to Devis itself.
