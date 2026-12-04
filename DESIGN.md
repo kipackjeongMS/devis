@@ -732,7 +732,7 @@ A task can own several pipeline chains that prove its change works: build the br
 #### Workers and approvals
 
 - Reads, the app's own tools, MCP tools and web pages (`web_fetch`) run without asking, and `web_search` is an MCP tool. Shell commands and file edits wait under Needs you (or in Devis's chat) with the exact command or file, and Allow, Allow all for this worker, or Deny.
-- Questions from `ask_user` show their choices as chips and an answer box. Answering resumes the same turn.
+- Questions from `ask_user` show short choices side by side. Long choices get their own left-aligned row and wrap above the answer box. Answering resumes the same turn.
 - One turn at a time per worker; what you send meanwhile is queued or steered in (see [Chatting while it works](#chatting-while-it-works)). Stop aborts the turn, including one that is still resuming, and declines whatever was waiting. The turn ends once the runtime reports it isn't processing, or after 10 seconds, even if no event says so: aborting a session that's already idle emits nothing.
 - A turn normally ends on the runtime's `session.idle`. That event is never saved or sent again, so if it's lost, every app session (workers, recaps, the Lead, the overview, reviewers, rephrase) also checks the runtime's `isProcessing` every 15 seconds. Two "not processing" answers in a row, with no events in between and nothing waiting on you, end the turn with its last reply, and the service log notes it. "Using <tool>…" lasts as long as that tool call, not until the turn ends.
 - Remove stops the worker and deletes its Copilot session; files it changed stay.

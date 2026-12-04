@@ -330,6 +330,21 @@ async function inPage() {
     pick(model(side), "fast-model");
     check("incompatible effort disappears only in the side chat", !effort(side) && !!effort(main));
     section.remove();
+    const { requestCardHtml } = await import("/jarvisTask.js");
+    const card = document.createElement("section");
+    const long = "Read the full configuration instead of overlaying only statistics. ".repeat(3);
+    card.innerHTML = requestCardHtml("River", { kind: "question", id: "fixture", title: "Which scope?", choices: ["Yes", "No", long, "A".repeat(140)], allowFreeform: true }, "");
+    document.body.append(card);
+    for (const width of [320, 650]) {
+        card.style.width = `${width}px`;
+        const [yes, no, wide, unbroken] = [...card.querySelectorAll("[data-choice]")];
+        const rect = (el) => el.getBoundingClientRect();
+        check(`short choices share a row at ${width}`, rect(yes).top === rect(no).top);
+        check(`long choices own their rows at ${width}`, rect(wide).top >= rect(yes).bottom && rect(unbroken).top >= rect(wide).bottom &&
+            rect(wide).width === rect(wide.parentElement).width && rect(card.querySelector("textarea")).top >= rect(unbroken).bottom);
+        check(`long labels fit their buttons at ${width}`, [wide, unbroken].every(b => b.scrollWidth <= b.clientWidth + 1 && b.scrollHeight <= b.clientHeight + 1));
+    }
+    card.remove();
     check("no other API calls", unexpected.length === 0);
     return { failures };
 }

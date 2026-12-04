@@ -5784,6 +5784,11 @@ body.first-run-on .feature-nav { visibility: hidden; }
 .ask-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .ask-card-q.md { color: var(--text-1); font-size: var(--fs-label); line-height: 20px; }
 .ask-card-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ask-card-choices .chip-btn {
+  height: auto; min-height: 28px; max-width: 100%; min-width: 0; padding-block: 4px;
+  line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; text-align: start;
+}
+.ask-card-choices .long-choice { flex: 0 0 100%; border-radius: var(--r-control); justify-content: flex-start; }
 .ask-card-note { margin: 8px 0 0; color: var(--text-3); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 /* A worker's proposed repositories: check the ones it gets worktrees of. */
 .ask-card.repos { border-color: rgb(var(--accent-rgb) / .36); background: var(--accent-tint); }

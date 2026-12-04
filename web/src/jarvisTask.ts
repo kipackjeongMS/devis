@@ -126,7 +126,7 @@ export function requestCardHtml(label: string, r: WorkerRequest, draft: string):
   return `
     <div class="ask-card question" data-key="r:${esc(r.id)}" data-request="${esc(r.id)}">
       <div class="ask-card-q md">${renderMarkdown(r.title)}</div>
-      ${r.choices.length ? `<div class="ask-card-choices">${r.choices.map((c) => `<button type="button" class="chip-btn" data-choice="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
+      ${r.choices.length ? `<div class="ask-card-choices">${r.choices.map((c) => `<button type="button" class="chip-btn${c.length > 48 || c.includes("\n") ? " long-choice" : ""}" data-choice="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
       ${
         r.allowFreeform
           ? `<form class="worker-msg" data-form="answer">
