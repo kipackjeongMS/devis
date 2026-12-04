@@ -8,6 +8,7 @@ import { renderMarkdown } from "./markdown.js";
 import { renderMermaid } from "./mermaid.js";
 import { toast } from "./toast.js";
 import { chatFingerprint, chatItems, type ChatItem, type ReviewerChat } from "./reviewerChatModel.js";
+import { stepsHtml, wireSteps } from "./chatSteps.js";
 import { SideChat } from "./sideChat.js";
 import { asideQuestion, type AsideTurn } from "./sideChatModel.js";
 import type { PR } from "./types.js";
@@ -20,6 +21,7 @@ function prIdentity(pr: PR) {
 
 function itemElement(item: ChatItem): HTMLElement {
   if (item.kind === "task") return el(`<div class="rev-chat-task">${esc(item.text)}</div>`);
+  if (item.kind === "steps") return el(stepsHtml(item.steps, { key: `m:${item.id}`, live: item.live }));
   if (item.kind === "thinking") {
     return el('<div class="rev-chat-msg assistant thinking"><span class="spinner"></span> Thinking…</div>');
   }
@@ -57,6 +59,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
   ) as HTMLDetailsElement;
   section.dataset.session = sessionId;
   const log = section.querySelector(".rev-chat-log") as HTMLElement;
+  wireSteps(log);
   const status = section.querySelector(".rev-chat-status") as HTMLElement;
   const form = section.querySelector(".rev-chat-form") as HTMLFormElement;
   const input = section.querySelector(".rev-chat-input") as HTMLTextAreaElement;

@@ -14,6 +14,7 @@ import { patchHtml } from "./patch.js";
 import { groupOptions, type ChatNote } from "./taskChatModel.js";
 import { pickerView, type PickerOption, type PickerState } from "./modelChoice.js";
 import { IMAGE_TYPES, messageImagesHtml, type ChatImage } from "./chatImages.js";
+import { stepsHtml, stepsSig, wireSteps, type ChatStep } from "./chatSteps.js";
 import { aboutOf } from "./needsChat.js";
 import { dayStart } from "./jarvisModel.js";
 
@@ -26,6 +27,8 @@ export interface ChatLine {
   timestamp?: string;
   /** Images the user sent with it. */
   images?: ChatImage[];
+  /** The tools and skills used between two messages: the line is their row, with no words of its own. */
+  steps?: ChatStep[];
 }
 
 export type LogItem =
@@ -168,7 +171,8 @@ export function modelPickerHtml(state: PickerState): string {
  * "sending" is on its way (faded); "sent" reached the app and waits for the conversation to
  * have it, so it reads as sent. Both share a key, so the bubble stays put between the two.
  */
-export function messageHtml(msg: ChatLine, state: "" | "sending" | "sent" | "streaming" = ""): string {
+export function messageHtml(msg: ChatLine, state: "" | "sending" | "sent" | "streaming" = "", live = false): string {
+  if (msg.steps?.length) return stepsHtml(msg.steps, { key: msg.id ? `m:${msg.id}` : "", live });
   const key = msg.id
     ? ` data-key="m:${esc(msg.id)}" data-v="${msg.content.length}${msg.images?.length ? `.${msg.images.length}` : ""}"`
     : state
@@ -312,7 +316,8 @@ export function chatLogParts(spec: ChatLogSpec, partial: string | undefined = sp
   const history: string[] = [];
   if (spec.loading) history.push(`<p class="chat-muted"><span class="spinner"></span> Loading the conversation…</p>`);
   if (spec.notice) history.push(spec.notice);
-  for (const item of spec.items) history.push(item.type === "message" ? messageHtml(item.message) : item.type === "note" ? noteHtml(item.note) : item.html);
+  const live = liveSteps(spec);
+  for (const item of spec.items) history.push(item.type === "message" ? messageHtml(item.message, "", item.message === live) : item.type === "note" ? noteHtml(item.note) : item.html);
   const tail: string[] = [];
   if (isSending(spec)) tail.push(messageHtml({ role: "user", content: spec.sending || "", images: spec.sendingImages }, spec.sendingAccepted ? "sent" : "sending"));
   for (const m of spec.steered || []) tail.push(steeredHtml(m));
@@ -330,9 +335,26 @@ export function chatLogParts(spec: ChatLogSpec, partial: string | undefined = sp
 /** Something the user sent shows until the transcript has it: words, images, or both. */
 const isSending = (spec: Pick<ChatLogSpec, "sending" | "sendingImages">): boolean => !!spec.sending || !!spec.sendingImages?.length;
 
-/** A message as the signatures see it: id, length, and how many images. */
+/**
+ * The steps the turn in flight is taking now: its last message, while it's a steps row. While the
+ * user's message isn't in the conversation yet, a steps row there is the last turn's.
+ */
+function liveSteps(spec: Pick<ChatLogSpec, "items" | "busy" | "sending" | "sendingImages">): ChatLine | null {
+  if (!spec.busy || isSending(spec)) return null;
+  for (let i = spec.items.length - 1; i >= 0; i--) {
+    const item = spec.items[i];
+    if (item.type === "message") return item.message.steps?.length ? item.message : null;
+  }
+  return null;
+}
+
+/** A message as the signatures see it: id, length, how many images, and its steps. */
 const itemSig = (i: LogItem): string =>
-  i.type === "message" ? `${i.message.id ?? ""}:${i.message.content.length}:${i.message.images?.length || 0}` : i.type === "note" ? `n:${i.note.id}` : `h:${i.key}:${i.sig}`;
+  i.type === "message"
+    ? `${i.message.id ?? ""}:${i.message.content.length}:${i.message.images?.length || 0}${i.message.steps ? `:${stepsSig(i.message.steps)}` : ""}`
+    : i.type === "note"
+      ? `n:${i.note.id}`
+      : `h:${i.key}:${i.sig}`;
 
 /** What's being sent, in a few bytes: its words and its images. */
 const sendingSig = (spec: Pick<ChatLogSpec, "sending" | "sendingImages">): string =>
@@ -349,6 +371,8 @@ function historySig(spec: ChatLogSpec): string {
     spec.items.map(itemSig),
     !!spec.loading,
     spec.notice ?? "",
+    // The steps row of the turn in flight reads "Using…" until the turn ends.
+    liveSteps(spec)?.id ?? "",
     // The empty card shows only when there is nothing else at all.
     spec.empty && !isSending(spec) && !spec.steered?.length && !spec.busy && !spec.trailer && !spec.queued?.length ? spec.empty : "",
   ]);
@@ -540,6 +564,7 @@ function logPaint(log: HTMLElement): LogPaint {
   const known = paints.get(log);
   if (known && known.flow.parentNode === log && known.history.parentNode === known.flow && known.tail.parentNode === known.flow) return known;
   log.innerHTML = `<div class="chat-flow"><div class="chat-hist"></div><div class="chat-tail"></div></div>`;
+  wireSteps(log);
   const flow = log.firstElementChild as HTMLElement;
   const p: LogPaint = {
     flow,

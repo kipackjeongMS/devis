@@ -13,7 +13,7 @@ import { onConfigChange, readConfig, type NeedsIn } from "./config.mjs";
 import { effortProblem, carriedEffort, getModelCatalog, sessionModelState, switchSessionModel, type ModelChoice, type ModelState } from "./models.mjs";
 import { MessageQueue, sendMode, steer, type QueuedMessage } from "./chat-queue.mjs";
 import { imageAttachments, requestImages, type ChatImage } from "./chat-images.mjs";
-import { promptFor } from "./chat-transcript.mjs";
+import { ChatTranscript, promptFor, withOpenSteps, type EventLike } from "./chat-transcript.mjs";
 import { applyCommandResult, askAside, asideHistory, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
 import { chatMessagesFromEvents, type ChatMessage } from "./reviewer-session.mjs";
 import {
@@ -426,6 +426,8 @@ interface LeadState {
     cache: { version: number; at: number; session: CopilotSession; messages: ChatMessage[]; model: ModelState } | null;
     /** Bumps on every release: a resume that started before it lets its session go instead of taking over. */
     generation: number;
+    /** The turn in flight as its events arrive, for the tools it's using before its next words. */
+    turn: ChatTranscript;
 }
 
 const lead: LeadState = {
@@ -444,6 +446,7 @@ const lead: LeadState = {
     version: 0,
     cache: null,
     generation: 0,
+    turn: new ChatTranscript(),
 };
 
 /** The Lead's reply in flight, for the background service's idle check. */
@@ -464,9 +467,11 @@ function wire(session: CopilotSession): void {
         }),
         session.on("assistant.message", (event) => {
             if (!event.data.parentToolCallId) lead.partial = "";
+            lead.turn.add(event as unknown as EventLike);
             lead.version++;
         }),
-        session.on("user.message", () => {
+        session.on("user.message", (event) => {
+            lead.turn.add(event as unknown as EventLike);
             lead.version++;
         }),
         session.on("tool.execution_start", (event) => {
@@ -474,12 +479,19 @@ function wire(session: CopilotSession): void {
                 lead.activity = event.data.toolName;
                 activityCall = event.data.toolCallId;
             }
+            lead.turn.add(event as unknown as EventLike);
         }),
         session.on("tool.execution_complete", (event) => {
             if (event.data.toolCallId === activityCall) {
                 lead.activity = "";
                 activityCall = null;
             }
+            lead.turn.add(event as unknown as EventLike);
+        }),
+        // A stop is in the session's history: read the chat again to show its steps stopped.
+        session.on("abort", (event) => {
+            lead.turn.add(event as unknown as EventLike);
+            lead.version++;
         }),
     ];
 }
@@ -630,7 +642,7 @@ let warmFailedAt = 0;
 
 async function saveSnapshot(sessionId: string, messages: ChatMessage[], model: ModelState): Promise<void> {
     const last = messages[messages.length - 1];
-    const sig = JSON.stringify([sessionId, messages.length, last?.id, last?.content.length, model.model, model.effort]);
+    const sig = JSON.stringify([sessionId, messages.length, last?.id, last?.content.length, last?.steps?.map((s) => s.status), model.model, model.effort]);
     if (sig === snapshotSig) return;
     snapshotSig = sig;
     const snapshot: LeadSnapshot = { sessionId, messages, model: model.model, effort: model.effort };
@@ -702,7 +714,8 @@ export async function getLeadChat(): Promise<LeadChat> {
     }
     return {
         sessionId: lead.sessionId,
-        messages,
+        // While a turn runs, the tools it's using show before its next words land in the read.
+        messages: lead.busy ? withOpenSteps(messages, lead.turn.openGroup()) : messages,
         ...liveFields(),
         model: await savedModel(),
         effort: await savedEffort(),
@@ -816,6 +829,7 @@ function startLeadTurn(text: string, images: readonly ChatImage[] = [], displayP
     lead.partial = "";
     lead.activity = "";
     lead.error = null;
+    lead.turn = new ChatTranscript();
     // A turn the user starts lets what's queued run after it.
     lead.queue.resume();
     const stopTurn = new AbortController();
@@ -1018,6 +1032,7 @@ export async function resetLead(): Promise<void> {
     lead.sessionId = null;
     lead.error = null;
     lead.stopped = false;
+    lead.turn = new ChatTranscript();
     lead.queue.clear();
 }
 

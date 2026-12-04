@@ -1097,6 +1097,19 @@ try {
         const live = await workers.workerTurnView(qw.sessionId);
         assert.deepEqual([live.busy, live.state, typeof live.updatedAt], [true, "working", "string"], "the live view carries the saved state too");
 
+        // The tools it uses join the turn as one row that grows as calls start and end; a sub-agent's stay out.
+        const lastRow = async () => (await workers.workerTurnView(qw.sessionId)).turn.at(-1);
+        qs.emit("tool.execution_start", { toolCallId: "c1", toolName: "powershell", arguments: { command: "npm test", description: "Run the tests" } }, "e-c1");
+        qs.emit("tool.execution_start", { toolCallId: "c2", toolName: "grep", arguments: { pattern: "x" }, parentToolCallId: "c1" }, "e-c2");
+        let row = await lastRow();
+        assert.deepEqual([row.id, row.steps.map((s) => [s.name, s.detail, s.status])], ["steps-c1", [["powershell", "Run the tests", "running"]]]);
+        qs.emit("tool.execution_complete", { toolCallId: "c1", success: false }, "e-c1d");
+        qs.emit("tool.execution_start", { toolCallId: "c3", toolName: "view", arguments: { path: "README.md" } }, "e-c3");
+        row = await lastRow();
+        assert.deepEqual(row.steps.map((s) => `${s.name}:${s.status}`), ["powershell:failed", "view:running"]);
+        qs.emit("abort", { reason: "user initiated" }, "e-ab");
+        assert.deepEqual((await lastRow()).steps.map((s) => s.status), ["failed", "stopped"], "a stop marks what was running");
+
         // The turn ends; the queue runs as the next turn, and what was steered is part of the last one.
         finish();
         await until(() => turns.includes("Queued one") && finish, "the queued message ran");

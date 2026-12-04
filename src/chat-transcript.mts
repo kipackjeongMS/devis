@@ -1,12 +1,26 @@
 // The chat a Copilot session's events describe: its top-level user and assistant messages,
-// without tool or sub-agent chatter. The transcript read after a turn and a worker's live
-// view of the turn in flight both build it here, so they agree message for message (same
-// ids, same content) and a chat can swap one for the other without a visible change.
+// and between them the tools and skills it used, without sub-agent chatter. The transcript
+// read after a turn and a worker's live view of the turn in flight both build it here, so
+// they agree message for message (same ids, same content) and a chat can swap one for the
+// other without a visible change.
 
 /** An image the user pasted into a chat: its file name in the app's images folder, and what to call it. */
 export interface ChatImage {
     id: string;
     name: string;
+}
+
+/** A tool call or a skill the session used, as the chat lists it. */
+export interface ChatStep {
+    /** The tool call's id, or the skill event's: the same in every read. */
+    id: string;
+    kind: "tool" | "skill";
+    /** The tool's name, or the skill's. */
+    name: string;
+    /** What it worked on, in a short line (a file, a command, a search); absent when there's nothing short to say. */
+    detail?: string;
+    /** "stopped": the turn was stopped before the call ended. */
+    status: "running" | "done" | "failed" | "stopped";
 }
 
 export interface ChatMessage {
@@ -16,6 +30,11 @@ export interface ChatMessage {
     timestamp: string;
     /** Images the user sent with the message (user messages only; absent when none). */
     images?: ChatImage[];
+    /**
+     * The tools and skills the session used between two of its messages, in order. A message
+     * with steps has no content: the chat shows it as one row that opens to list them.
+     */
+    steps?: ChatStep[];
 }
 
 /** An image's id: a content hash plus its type, the name of its file in the app's images folder. */
@@ -67,18 +86,82 @@ export interface EventLike {
 const REVIEW_TASK_MARKER = "===REVIEW TASK START===";
 export const REVIEW_TASK_LABEL = "Review task (PR data and review instructions)";
 
+/** Tools that run a command: what the call is for says more than the command line. */
+const SHELL_TOOLS = new Set(["powershell", "bash", "shell"]);
+/** The arguments that say what a call worked on, best first. */
+const DETAIL_KEYS = ["description", "pattern", "query", "path", "filePath", "file", "url", "question", "intent", "title", "name", "text", "command", "prompt"];
+const PATH_KEYS = new Set(["path", "filePath", "file"]);
+const DETAIL_MAX = 120;
+
+/** What a tool call worked on, in one short line, from its arguments; "" when nothing fits. */
+export function stepDetail(toolName: string, args: unknown, displayCommand?: unknown): string {
+    const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+    const text = (value: unknown): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
+    let detail = "";
+    if (SHELL_TOOLS.has(toolName)) detail = text(a.description) || text(displayCommand) || text(a.command);
+    else {
+        for (const key of DETAIL_KEYS) {
+            detail = text(a[key]);
+            if (!detail) continue;
+            if (PATH_KEYS.has(key)) {
+                const parts = detail.split(/[\\/]+/).filter(Boolean);
+                if (parts.length > 4) detail = `…/${parts.slice(-3).join("/")}`;
+            }
+            break;
+        }
+    }
+    return detail.length > DETAIL_MAX ? `${detail.slice(0, DETAIL_MAX - 1)}…` : detail;
+}
+
+/**
+ * The messages with the tools still running in a turn: `open` takes the place of the message with
+ * its id, or joins at the end. A transcript read early in a turn has the group as it was then.
+ */
+export function withOpenSteps(messages: ChatMessage[], open: ChatMessage | null): ChatMessage[] {
+    if (!open) return messages;
+    const at = messages.findIndex((message) => message.id === open.id);
+    if (at < 0) return [...messages, open];
+    const next = [...messages];
+    next[at] = open;
+    return next;
+}
+
+const copyMessage = (message: ChatMessage): ChatMessage => ({
+    ...message,
+    ...(message.images ? { images: message.images.map((i) => ({ ...i })) } : {}),
+    ...(message.steps ? { steps: message.steps.map((s) => ({ ...s })) } : {}),
+});
+
 /** Builds the chat one event at a time. */
 export class ChatTranscript {
     private list: ChatMessage[] = [];
     private readonly assistantById = new Map<string, ChatMessage>();
+    /** The steps since the last message with text; the next one, or the user's next message, closes it. */
+    private group: ChatMessage | null = null;
+    private readonly stepById = new Map<string, ChatStep>();
+    private readonly groupOf = new Map<string, ChatMessage>();
 
     /** Take in one event. Returns the message it added or grew, or null for anything else. */
     add(event: EventLike): ChatMessage | null {
         const data = event.data || {};
         if (event.agentId || data.parentToolCallId) return null;
+        if (event.type === "tool.execution_start") return this.startStep(event, data);
+        if (event.type === "tool.execution_complete") {
+            const step = this.stepById.get(String(data.toolCallId ?? ""));
+            if (!step) return null;
+            if (step.status === "running") step.status = data.success === false ? "failed" : "done";
+            return this.groupOf.get(step.id) || null;
+        }
+        if (event.type === "abort") {
+            const stopped = this.group;
+            for (const step of this.stepById.values()) if (step.status === "running") step.status = "stopped";
+            this.group = null;
+            return stopped;
+        }
         const content = typeof data.content === "string" ? data.content : "";
         if (event.type === "user.message") {
             if (data.source && data.source !== "user") return null;
+            this.group = null;
             const images = imagesFromAttachments(data.attachments);
             const shown = images.length && IMAGE_ONLY.has(content.trim()) ? "" : content;
             const message: ChatMessage = {
@@ -92,6 +175,8 @@ export class ChatTranscript {
             return message;
         }
         if (event.type !== "assistant.message") return null;
+        // Words close the steps before them; a message that only carries tool calls doesn't.
+        if (content.trim()) this.group = null;
         const messageId = String(data.messageId ?? event.id ?? `assistant-${this.list.length}`);
         const existing = this.assistantById.get(messageId);
         if (existing) {
@@ -104,15 +189,38 @@ export class ChatTranscript {
         return message;
     }
 
+    private startStep(event: EventLike, data: Record<string, unknown>): ChatMessage | null {
+        const id = String(data.toolCallId ?? event.id ?? "");
+        if (!id || this.stepById.has(id)) return this.groupOf.get(id) || null;
+        const toolName = typeof data.toolName === "string" ? data.toolName : "tool";
+        const args = data.arguments && typeof data.arguments === "object" ? (data.arguments as Record<string, unknown>) : {};
+        // A skill the session loads is a call to its skill tool, named in the arguments.
+        const skill = toolName === "skill" && typeof args.skill === "string" ? args.skill.trim() : "";
+        const shell = data.shellToolInfo as { displayCommand?: unknown } | undefined;
+        const detail = skill ? "" : stepDetail(toolName, args, shell?.displayCommand);
+        const step: ChatStep = { id, kind: skill ? "skill" : "tool", name: skill || toolName, ...(detail ? { detail } : {}), status: "running" };
+        if (!this.group) {
+            this.group = { id: `steps-${id}`, role: "assistant", content: "", timestamp: event.timestamp || "", steps: [] };
+            this.list.push(this.group);
+        }
+        this.group.steps!.push(step);
+        this.stepById.set(id, step);
+        this.groupOf.set(id, this.group);
+        return this.group;
+    }
+
     /** The messages so far, in order, each a copy; empty ones (a tool call's carrier) are left out. */
     messages(): ChatMessage[] {
-        return this.list
-            .filter((message) => message.content.trim() || message.images?.length)
-            .map((message) => ({ ...message, ...(message.images ? { images: message.images.map((i) => ({ ...i })) } : {}) }));
+        return this.list.filter((message) => message.content.trim() || message.images?.length || message.steps?.length).map(copyMessage);
+    }
+
+    /** The steps group still taking calls, as a copy, or null when the last thing was a message. */
+    openGroup(): ChatMessage | null {
+        return this.group ? copyMessage(this.group) : null;
     }
 }
 
-/** Top-level user and assistant messages; tool and sub-agent chatter is omitted. */
+/** Top-level user and assistant messages, with the tools and skills used between them; sub-agent chatter is omitted. */
 export function chatMessagesFromEvents(events: readonly EventLike[]): ChatMessage[] {
     const transcript = new ChatTranscript();
     for (const event of events) transcript.add(event);

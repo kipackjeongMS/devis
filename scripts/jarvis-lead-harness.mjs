@@ -616,6 +616,31 @@ try {
     assert.deepEqual(await lead.sendLeadQueuedNow(parked.id), { result: "sent" });
     await until(async () => stopper.prompts.at(-1) === "parked" && !(await lead.getLeadChat()).pending, "parked ran");
 
+    // ---- the tools and skills a turn uses show as it goes, and stay once it's over ----
+    stopper.reply = (prompt) => (prompt === "tools" ? new Promise((r) => (release = r)) : `You said: ${prompt}`);
+    await lead.sendLead("tools");
+    await until(() => lead.getLeadChat().then((c) => c.canSteer), "tools live");
+    const tool = (type, data) => {
+        stopper.events.push({ id: `t${stopper.events.length}`, type, data });
+        stopper.emit(type, data);
+    };
+    tool("tool.execution_start", { toolCallId: "c1", toolName: "devis_workspace", arguments: { query: "open tasks" } });
+    let group = (await lead.getLeadChat()).messages.at(-1);
+    assert.deepEqual(group.steps?.map((s) => [s.name, s.detail, s.status]), [["devis_workspace", "open tasks", "running"]], "a call shows while it runs");
+    tool("tool.execution_complete", { toolCallId: "c1", success: true });
+    tool("tool.execution_start", { toolCallId: "c2", toolName: "skill", arguments: { skill: "no-ai-slop" } });
+    group = (await lead.getLeadChat()).messages.at(-1);
+    assert.deepEqual(group.steps.map((s) => [s.kind, s.name, s.status]), [["tool", "devis_workspace", "done"], ["skill", "no-ai-slop", "running"]], "the open group grows between reads");
+    tool("tool.execution_complete", { toolCallId: "c2" });
+    release("All done.");
+    await until(async () => !(await lead.getLeadChat()).pending, "tools turn over");
+    chat = await lead.getLeadChat();
+    assert.deepEqual(
+        chat.messages.slice(-3).map((m) => (m.steps ? `steps:${m.steps.map((s) => s.status).join(",")}` : `${m.role}:${m.content}`)),
+        ["user:tools", "steps:done,done", "assistant:All done."],
+        "the saved conversation keeps them between the message and the reply"
+    );
+
     // The queue has a limit; a new session forgets it.
     stopper.reply = (prompt) => (prompt === "busy" ? new Promise((r) => (release = r)) : `You said: ${prompt}`);
     await lead.sendLead("busy");

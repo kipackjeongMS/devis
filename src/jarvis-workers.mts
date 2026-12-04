@@ -1074,6 +1074,7 @@ function wire(sessionId: string, entry: Live, session: CopilotSession): void {
                 entry.activity = event.data.toolName;
                 entry.activityCall = event.data.toolCallId;
             }
+            entry.turn.add(event as unknown as EventLike);
             const call: ToolCall = { toolName: event.data.toolName, mcpToolName: event.data.mcpToolName, arguments: event.data.arguments };
             if (isPrCreateCall(call)) entry.prCalls.set(event.data.toolCallId, call);
         }),
@@ -1084,6 +1085,7 @@ function wire(sessionId: string, entry: Live, session: CopilotSession): void {
                 entry.activity = "";
                 entry.activityCall = null;
             }
+            entry.turn.add(event as unknown as EventLike);
             const call = entry.prCalls.get(event.data.toolCallId);
             if (!call) return;
             entry.prCalls.delete(event.data.toolCallId);
@@ -1097,6 +1099,9 @@ function wire(sessionId: string, entry: Live, session: CopilotSession): void {
         // What the session runs, kept current so the chat head never asks the runtime.
         session.on("session.model_change", (event) => {
             entry.modelState = { model: event.data.newModel || null, effort: event.data.reasoningEffort || null };
+        }),
+        session.on("abort", (event) => {
+            entry.turn.add(event as unknown as EventLike);
         }),
     ];
     entry.session = session;

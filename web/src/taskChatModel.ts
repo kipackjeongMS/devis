@@ -3,6 +3,7 @@
 // the compiled module directly.
 
 import { sameImages, type ChatImage } from "./chatImages.js";
+import { stepsSig, type ChatStep } from "./chatSteps.js";
 
 /** A slash command the worker can run: a Copilot CLI built-in or one of the user's skills. */
 export interface ChatCommand {
@@ -37,6 +38,8 @@ export interface ChatMessage {
   timestamp: string;
   /** Images the user sent with it. */
   images?: ChatImage[];
+  /** The tools and skills the worker used between two messages. */
+  steps?: ChatStep[];
 }
 
 /** Something the chat shows that isn't in the session's history: command output, a list to pick from, an error. */
@@ -138,7 +141,10 @@ export function chatItems(messages: ChatMessage[], notes: ChatNote[]): ChatItem[
  * A message the user just sent shows until the transcript has it: the same words and the same
  * images. The transcript stores a command as what it displayed ("/skill args").
  */
-export function pendingShown(messages: ChatMessage[], pending: { text: string; at: number; images?: ChatImage[] } | null): boolean {
+export function pendingShown(
+  messages: ReadonlyArray<Pick<ChatMessage, "role" | "content" | "images"> & { timestamp?: string }>,
+  pending: { text: string; at: number; images?: ChatImage[] } | null
+): boolean {
   if (!pending) return false;
   const want = pending.text.trim();
   return !messages.some(
@@ -146,7 +152,7 @@ export function pendingShown(messages: ChatMessage[], pending: { text: string; a
       m.role === "user" &&
       m.content.trim() === want &&
       sameImages(m.images, pending.images) &&
-      (Date.parse(m.timestamp) || pending.at) >= pending.at - 5000
+      (Date.parse(m.timestamp || "") || pending.at) >= pending.at - 5000
   );
 }
 
@@ -160,24 +166,36 @@ export interface SeenMessage extends ChatMessage {
   seenAt: number;
 }
 
-/** Take in a live read of the turn: new messages join in order; ones seen before take their latest content. */
+/** Take in a live read of the turn: new messages join in order; ones seen before take their latest content and steps. */
 export function noteTurn(seen: SeenMessage[], turn: ChatMessage[], now: number): SeenMessage[] {
   if (!turn.length) return seen;
   const next = [...seen];
   for (const m of turn) {
     const at = next.findIndex((s) => s.id === m.id);
     if (at < 0) next.push({ ...m, seenAt: now });
-    else if (next[at].content !== m.content) next[at] = { ...m, seenAt: next[at].seenAt };
+    else if (next[at].content !== m.content || stepsSig(next[at].steps) !== stepsSig(m.steps)) next[at] = { ...m, seenAt: next[at].seenAt };
   }
   return next;
 }
 
-/** The conversation: the transcript, then what the turn added that the transcript doesn't have yet. */
+/**
+ * The conversation: the transcript, then what the turn added that the transcript doesn't have yet.
+ * A steps row the transcript read mid-turn has grown since: the live one takes its place.
+ */
 export function withTurn(transcript: ChatMessage[], seen: SeenMessage[]): ChatMessage[] {
   if (!seen.length) return transcript;
+  const strip = ({ seenAt: _seenAt, ...m }: SeenMessage): ChatMessage => m;
+  const byId = new Map(seen.map((m) => [m.id, m]));
+  let grown = false;
+  const merged = transcript.map((m) => {
+    const live = m.steps ? byId.get(m.id) : undefined;
+    if (!live?.steps || stepsSig(live.steps) === stepsSig(m.steps)) return m;
+    grown = true;
+    return strip(live);
+  });
   const ids = new Set(transcript.map((m) => m.id));
   const extra = seen.filter((m) => !ids.has(m.id));
-  return extra.length ? [...transcript, ...extra.map(({ seenAt: _seenAt, ...m }) => m)] : transcript;
+  return extra.length ? [...merged, ...extra.map(strip)] : grown ? merged : transcript;
 }
 
 /**

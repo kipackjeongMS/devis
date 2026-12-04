@@ -48,10 +48,11 @@ import {
 } from "./needsChat.js";
 import { loadModelCatalog, modelCatalog } from "./modelCatalog.js";
 import { SlashList, commandHint } from "./chatSlash.js";
-import { NOTES_KEPT, composerIntent, noteFromOutcome, type ChatCommand, type ChatNote, type CommandOutcome } from "./taskChatModel.js";
+import { NOTES_KEPT, composerIntent, noteFromOutcome, pendingShown, type ChatCommand, type ChatNote, type CommandOutcome } from "./taskChatModel.js";
 import { SideChat, dropSideChat } from "./sideChat.js";
 import { asideQuestion, type AsideTurn } from "./sideChatModel.js";
-import { ImageDraft, paintTray, sameImages, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
+import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
+import { stepsSig, type ChatStep } from "./chatSteps.js";
 import { effortLabel, nextChoice, type PickerState } from "./modelChoice.js";
 import { MODEL_FIELDS, chosenModel, wireModelFields } from "./modelFields.js";
 import { createTodoList, onTodosChanged, type TodoList } from "./todoList.js";
@@ -169,6 +170,8 @@ interface ChatMessage {
   /** When it was sent, from the session's events: Devis's notices are placed by it. */
   timestamp?: string;
   images?: ChatImage[];
+  /** The tools and skills Devis used between two messages. */
+  steps?: ChatStep[];
 }
 
 interface LeadChat {
@@ -248,6 +251,8 @@ let todayToken = 0;
 let todayAskedAt = 0;
 let lead: LeadChat | null = null;
 let leadSent = "";
+/** When leadSent was sent: an earlier message with the same words doesn't count as it. */
+let leadSentAt = 0;
 /** The images sent with leadSent. */
 let leadSentImages: ChatImage[] = [];
 /** Images waiting to go with the next message to Devis. */
@@ -970,7 +975,7 @@ function renderLead(): void {
   const chat = lead;
   const notices = threadNotices(Date.now());
   const sig = JSON.stringify([
-    chat?.messages.map((m) => `${m.id}:${m.content.length}:${m.images?.length || 0}`),
+    chat?.messages.map((m) => `${m.id}:${m.content.length}:${m.images?.length || 0}:${stepsSig(m.steps)}`),
     chat?.pending,
     chat?.partial,
     chat?.activity,
@@ -994,11 +999,11 @@ function renderLead(): void {
   if (sig === leadSig) return renderLeadPicker();
   leadSig = sig;
   const messages = chat?.messages || [];
-  const last = messages[messages.length - 1];
   // A turn is running (or the one just sent is starting): what's sent now is queued, or steered in.
   const working = !!chat?.pending || leadSending();
-  // What was just sent shows until the transcript has it: the same words and images.
-  const shownSent = leadSending() && !(last?.role === "user" && last.content === leadSent && sameImages(last.images, leadSentImages));
+  // What was just sent shows until the transcript has it: the same words and images. The tools
+  // the turn uses can follow it before any reply, so it isn't always the last message.
+  const shownSent = leadSending() && pendingShown(messages, { text: leadSent, at: leadSentAt, images: leadSentImages });
   const welcome = emptyHtml(
     "Ask Devis",
     `I watch your Workspace and keep its history: tasks, the workers on them, the pull requests waiting for you, and your to-dos and quick note when you ask.${needsPanelOn() ? "" : " What needs you shows up here too."}`,
@@ -1147,6 +1152,7 @@ async function runLeadSlash(text: string): Promise<void> {
     // A prompt command started a turn: show it as sent, like a message, until the chat has it.
     if (res.outcome.kind === "sent") {
       leadSent = res.outcome.display;
+      leadSentAt = Date.now();
       leadSentImages = [];
     }
     const note = noteFromOutcome(res.outcome, text, `ln${++leadNoteSeq}`, new Date().toISOString());
@@ -1220,6 +1226,7 @@ async function sendToLead(text: string, how: "send" | "now" = "send"): Promise<v
   leadPosting = true;
   if (!working) {
     leadSent = message;
+    leadSentAt = Date.now();
     leadSentImages = images;
   }
   leadPane.input.value = "";
@@ -1230,6 +1237,7 @@ async function sendToLead(text: string, how: "send" | "now" = "send"): Promise<v
     // The turn ended on the way: it started as a new one.
     if (res.result === "sent") {
       leadSent = message;
+      leadSentAt = Date.now();
       leadSentImages = images;
     }
     leadDraft?.release(taken);
