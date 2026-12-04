@@ -522,7 +522,8 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
             const artifacts = await listArtifacts(id);
             // The Artifacts window names its task in the title bar.
             const title = (await getTask(id))?.title ?? "";
-            return sendJson(res, 200, { artifacts, dir: artifactsDir(id), title });
+            const workers = (await listWorkers(id)).map(({ sessionId, label, state }) => ({ sessionId, label, busy: state === "working" || state === "needsInput" }));
+            return sendJson(res, 200, { artifacts, dir: artifactsDir(id), title, workers });
         }
         if (p === "/api/jarvis/artifacts/open-folder" && post) {
             const b = await readBody(req);

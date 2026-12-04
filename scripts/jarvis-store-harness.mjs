@@ -44,6 +44,19 @@ try {
         assert.throws(() => store.artifactName(bad), /Name it like design\.md/, `rejects ${String(bad).slice(0, 20)}`);
     }
     assert.equal(store.artifactName("  design notes.md "), "design notes.md");
+    const river = "76b3f05a-4dae-4b1a-8ec2-3ee1031caaef", sky = "bbdaeea3-e908-4bb3-9359-b4b00bac08cc";
+    await store.appendArtifact(custom.id, "review.md", "First entry", "River", river);
+    await store.writeArtifact(custom.id, "review.md", "An edit by Sky", { creatorSessionId: sky });
+    assert.equal((await store.readArtifact(custom.id, "review.md")).creatorSessionId, river, "changing a file does not transfer authorship");
+    await store.deleteArtifact(custom.id, "review.md");
+    await store.writeArtifact(custom.id, "review.md", "Created again", { creatorSessionId: sky });
+    assert.equal((await store.readArtifact(custom.id, "review.md")).creatorSessionId, sky);
+    const external = join(store.artifactsDir(custom.id), "review.md");
+    rmSync(external);
+    writeFileSync(external, "Recreated outside the app");
+    assert.equal((await store.readArtifact(custom.id, "review.md")).creatorSessionId, undefined);
+    await store.deleteArtifact(custom.id, "review.md");
+    assert.equal((await store.readArtifact(custom.id, "note.md")).creatorSessionId, undefined, "a signed shared entry is not a file owner");
     const design = await store.writeArtifact(custom.id, "design.md", "# Design\n", { create: true });
     assert.equal(design.name, "design.md");
     assert.equal(design.content, "# Design\n");

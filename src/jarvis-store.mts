@@ -149,6 +149,10 @@ export function jarvisDb(): Promise<DatabaseSync> {
                     updated_at    TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_jarvis_workers_task ON jarvis_workers(task_id);
+                CREATE TABLE IF NOT EXISTS jarvis_artifact_creators (
+                    task_id TEXT NOT NULL, name TEXT NOT NULL, file_identity TEXT NOT NULL, session_id TEXT NOT NULL,
+                    PRIMARY KEY (task_id, name)
+                );
                 CREATE TABLE IF NOT EXISTS jarvis_events (
                     id          INTEGER PRIMARY KEY AUTOINCREMENT,
                     at          TEXT NOT NULL,
@@ -754,6 +758,7 @@ export async function deleteTask(id: string, extra?: Record<string, unknown>): P
     db.exec("BEGIN IMMEDIATE");
     try {
         db.prepare("DELETE FROM jarvis_workers WHERE task_id = ?").run(id);
+        db.prepare("DELETE FROM jarvis_artifact_creators WHERE task_id = ?").run(id);
         db.prepare("DELETE FROM jarvis_status WHERE task_id = ?").run(id);
         db.prepare("DELETE FROM jarvis_task_prs WHERE task_id = ?").run(id);
         db.prepare("DELETE FROM jarvis_worker_branches WHERE task_id = ?").run(id);
@@ -827,6 +832,7 @@ export interface ArtifactInfo {
 export type ArtifactKind = "text" | "image" | "video" | "binary" | "large";
 
 export interface Artifact extends ArtifactInfo {
+    creatorSessionId?: string;
     /** The text, for kind "text"; empty otherwise. */
     content: string;
     path: string;
@@ -957,6 +963,25 @@ async function requireTask(taskId: string): Promise<JarvisTask> {
 const RANK: Record<string, number> = { [NOTE_NAME]: 0, [RECAP_NAME]: 1 };
 const OWN_NOTES = new Set([NOTE_NAME, RECAP_NAME]);
 
+const fileIdentity = (s: Stats): string => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
+
+function artifactCreator(db: DatabaseSync, id: string, file: string, stat: Stats): string | undefined {
+    const row = db.prepare("SELECT session_id FROM jarvis_artifact_creators WHERE task_id = ? AND name = ? AND file_identity = ?")
+        .get(id, file.toLowerCase(), fileIdentity(stat));
+    return typeof row?.session_id === "string" ? row.session_id : undefined;
+}
+
+/** Our atomic writes replace the inode. Carry a verified creator across that swap, but not across external replacements. */
+function writeArtifactText(db: DatabaseSync, id: string, file: string, path: string, text: string, writer?: string): void {
+    const before = statOf(path);
+    const creator = !OWN_NOTES.has(file.toLowerCase()) && (before ? artifactCreator(db, id, file, before) : asJarvisId(writer));
+    writeFileAtomic(path, text);
+    if (creator) {
+        db.prepare("INSERT OR REPLACE INTO jarvis_artifact_creators (task_id, name, file_identity, session_id) VALUES (?, ?, ?, ?)")
+            .run(id, file.toLowerCase(), fileIdentity(statSync(path)), creator);
+    } else db.prepare("DELETE FROM jarvis_artifact_creators WHERE task_id = ? AND name = ?").run(id, file.toLowerCase());
+}
+
 /** note.md first, then recap.md, then the rest, newest first. Every file is listed, whatever its type. */
 export async function listArtifacts(taskId: string): Promise<ArtifactInfo[]> {
     const task = await requireTask(taskId);
@@ -990,13 +1015,15 @@ function readKind(path: string, name: string, size: number): { kind: ArtifactKin
 
 export async function readArtifact(taskId: string, name: string): Promise<Artifact> {
     const task = await requireTask(taskId);
+    const db = await jarvisDb();
     const file = fileName(name);
     const path = join(ensureArtifacts(task.id), file);
     const stat = statOf(path);
     if (stat?.isFile()) {
         try {
             const { kind, content } = readKind(path, file, stat.size);
-            return { name: file, content, path, size: stat.size, modifiedAt: stat.mtime.toISOString(), kind };
+            const creatorSessionId = artifactCreator(db, task.id, file, stat);
+            return { name: file, content, path, size: stat.size, modifiedAt: stat.mtime.toISOString(), kind, ...(creatorSessionId ? { creatorSessionId } : {}) };
         } catch {
             /* removed since */
         }
@@ -1047,6 +1074,8 @@ function checkNew(dir: string, file: string): void {
 }
 
 export interface WriteArtifact {
+    /** From the worker invocation only, never the HTTP request or tool arguments. */
+    creatorSessionId?: string;
     /** The text the editor started from: the save is refused if the file changed since. */
     base?: string;
     /** Only create: refused when the name is taken. */
@@ -1055,6 +1084,7 @@ export interface WriteArtifact {
 
 export async function writeArtifact(taskId: string, name: string, content: unknown, options: WriteArtifact = {}): Promise<Artifact> {
     const task = await requireTask(taskId);
+    const db = await jarvisDb();
     const file = fileName(name);
     if (typeof content !== "string") throw new JarvisError("The artifact's text is missing.");
     if (content.length > ARTIFACT_MAX) throw new JarvisError(`${file} is too long.`);
@@ -1066,7 +1096,7 @@ export async function writeArtifact(taskId: string, name: string, content: unkno
     if (options.base !== undefined && (current ?? "") !== options.base) {
         throw new JarvisError(`${file} changed while you were editing it.`, 409);
     }
-    writeFileAtomic(path, content);
+    writeArtifactText(db, task.id, file, path, content, options.creatorSessionId);
     return readArtifact(task.id, file);
 }
 
@@ -1079,8 +1109,9 @@ function listCount(dir: string): number {
 }
 
 /** Add a dated, signed entry to the end of an artifact (note.md by default). */
-export async function appendArtifact(taskId: string, name: string, text: string, author: string): Promise<void> {
+export async function appendArtifact(taskId: string, name: string, text: string, author: string, creatorSessionId?: string): Promise<void> {
     const task = await requireTask(taskId);
+    const db = await jarvisDb();
     const file = fileName(name);
     const body = String(text ?? "").trim();
     if (!body) throw new JarvisError("Nothing to add.");
@@ -1092,16 +1123,18 @@ export async function appendArtifact(taskId: string, name: string, text: string,
     const stamp = new Date().toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
     const next = `${(current ?? "").replace(/\s*$/, "")}\n\n## ${stamp} · ${author}\n\n${body}\n`.replace(/^\n+/, "");
     if (next.length > ARTIFACT_MAX) throw new JarvisError(`${file} is full. Start a new artifact.`);
-    writeFileAtomic(path, next);
+    writeArtifactText(db, task.id, file, path, next, creatorSessionId);
 }
 
 export async function deleteArtifact(taskId: string, name: string): Promise<void> {
     const task = await requireTask(taskId);
+    const db = await jarvisDb();
     const file = fileName(name);
     if (file.toLowerCase() === NOTE_NAME) throw new JarvisError("note.md is the task's shared note; clear it instead of deleting it.");
     const path = join(ensureArtifacts(task.id), file);
     if (!statOf(path)?.isFile()) throw new JarvisError(`There is no artifact named ${file}.`, 404);
     rmSync(path, { force: true });
+    db.prepare("DELETE FROM jarvis_artifact_creators WHERE task_id = ? AND name = ?").run(task.id, file.toLowerCase());
 }
 
 function initialNote(task: JarvisTask): string {

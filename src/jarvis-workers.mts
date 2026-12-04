@@ -552,7 +552,7 @@ function formatSize(bytes: number): string {
  * takes appends only, so nobody wipes the shared note, and recap.md is the
  * app's to write when the task ends.
  */
-export async function runArtifactAction(taskId: string, author: string, args: unknown): Promise<string> {
+export async function runArtifactAction(taskId: string, author: string, args: unknown, creatorSessionId?: string): Promise<string> {
     const a = (args || {}) as { action?: unknown; name?: unknown; content?: unknown };
     const named = typeof a.name === "string" && a.name.trim() ? a.name.trim() : "";
     const name = named || NOTE_NAME;
@@ -574,7 +574,7 @@ export async function runArtifactAction(taskId: string, author: string, args: un
             }
             case "append":
                 if (!content.trim()) return "Put the text to add in content.";
-                await appendArtifact(taskId, name, content.slice(0, 20_000), author);
+                await appendArtifact(taskId, name, content.slice(0, 20_000), author, creatorSessionId);
                 return `Added to ${name}.`;
             case "write": {
                 if (!named) return "Name the artifact to write, like design.md.";
@@ -582,7 +582,7 @@ export async function runArtifactAction(taskId: string, author: string, args: un
                 if (lower === NOTE_NAME) return "note.md is shared: add to it with append instead of replacing it.";
                 if (lower === RECAP_NAME) return "recap.md is written when the task ends.";
                 if (!content.trim()) return "Put the artifact's text in content.";
-                await writeArtifact(taskId, named, content);
+                await writeArtifact(taskId, named, content, { creatorSessionId });
                 return `Saved ${named}.`;
             }
             default:
@@ -613,7 +613,7 @@ function taskArtifactsTool(): Tool<unknown> {
         handler: async (args, invocation) => {
             const worker = await getWorker(invocation.sessionId);
             if (!worker) return "This session is not one of the Workspace's workers.";
-            return runArtifactAction(worker.taskId, worker.label, args);
+            return runArtifactAction(worker.taskId, worker.label, args, worker.sessionId);
         },
     });
 }

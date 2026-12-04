@@ -1983,6 +1983,7 @@ export interface ArtifactInfo {
 export type ArtifactKind = "text" | "image" | "video" | "binary" | "large";
 
 export interface Artifact extends ArtifactInfo {
+  creatorSessionId?: string;
   content: string;
   path: string;
   kind?: ArtifactKind;
