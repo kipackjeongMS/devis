@@ -1,11 +1,13 @@
 // Entry for artifacts.html: a task's Artifacts window. The desktop shell opens one per task with ?task=<id>, and
 // #file=<name> (with &edit=1 for the editor) names the file to show; the task's Artifacts tab opens it, and a second
 // open brings it forward on that file (src/artifacts-window.mts). The task's files are on the left, the open file on
-// the right, read as Markdown and edited in place. Changes made here tell the Workspace (artifactsWindow.ts).
+// the right, read as Markdown and edited in place, saved as it's typed. Changes made here tell the Workspace
+// (artifactsWindow.ts).
 import { applyShellClasses } from "./shell.js";
 import { bindIdentity, getJSON, postJSON, type ApiError } from "./api.js";
 import { esc } from "./util.js";
 import { icon } from "./icons.js";
+import { markdownPreviewBlocks } from "./markdown.js";
 import { mountLiveEditor } from "./artifactLiveEditor.js";
 import { mountArtifactAsks, type ArtifactWorker } from "./artifactAsks.js";
 import { patchHtml } from "./patch.js";
@@ -29,6 +31,11 @@ import { announceArtifactsChanged, artifactMediaUrl, artifactsHash, readArtifact
 
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POLL_MS = 10_000;
+/** Typing pauses this long before it's written. */
+const SAVE_MS = 700;
+/** A failed save tries again by itself, waiting longer each time. */
+const RETRY_MIN_MS = 2_000;
+const RETRY_MAX_MS = 60_000;
 const PLAIN_TITLE = "Artifacts \u00b7 Devis";
 
 const params = new URLSearchParams(location.search);
@@ -39,8 +46,9 @@ const titleEl = document.getElementById("artsTitle") as HTMLElement;
 const rawTask = (params.get("task") || "").trim();
 const taskId = TASK_ID.test(rawTask) ? rawTask.toLowerCase() : "";
 
-/** "edit" and "new" hold what's typed: polls and other files wait until it's saved or cancelled. */
+/** "edit" holds what's typed until it's on disk, so polls don't repaint it; "new" is the new-note form. */
 type Mode = "view" | "edit" | "new";
+type SaveState = "" | "saving" | "saved" | "failed" | "conflict";
 
 let list: ArtifactInfo[] | null = null;
 let dir = "";
@@ -56,11 +64,17 @@ let file: Artifact | null = null;
 let fileError = "";
 let fileToken = 0;
 let mode: Mode = "view";
-/** The text the editor started from, so a worker's newer write isn't overwritten. */
+/** The file's text on disk as this edit last saw it, so a worker's newer write isn't overwritten. */
 let editBase = "";
-/** What the editor showed when it opened: Escape drops the edit only while nothing was typed. */
-let editStart = "";
-let saving = false;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+/** The write on its way, and the text it carries. */
+let saving: Promise<boolean> | null = null;
+let savingText: string | null = null;
+let retryMs = 0;
+let saveState: SaveState = "";
+let saveError = "";
+/** A worker's newer copy, found by a save: saving waits until the user keeps theirs or takes it. */
+let conflict: Artifact | null = null;
 let live: ReturnType<typeof mountLiveEditor> | null = null;
 let asks: ReturnType<typeof mountArtifactAsks> | undefined;
 let workers: ArtifactWorker[] = [];
@@ -85,7 +99,8 @@ function mount(): void {
     </aside>
     <section class="aw-main" aria-label="File"></section>`;
   asks = mountArtifactAsks({ root, taskId, file: () => file, files: entries, workers: () => workers,
-    canAsk: () => !gone && mode === "view", open: openFile });
+    canAsk: () => !gone && mode !== "new", open: name => pick(name), text: draft,
+    block: () => { const area = live?.area(); return area && live ? { area, index: live.index() } : null; } });
 }
 
 function setTitle(title: string): void {
@@ -123,30 +138,34 @@ function paintGone(): void {
   root.querySelector<HTMLElement>('[data-act="aw-close"]')?.focus();
 }
 
-/** The task was removed. An open editor stays, so its text can still be copied; it closes into the notice. */
+/** The task was removed. Text that wasn't saved stays, read-only, so it can still be copied. */
 function markGone(): void {
   if (gone) return;
+  const text = unsaved() ? draft() : null;
   gone = true;
   asks?.destroy();
+  asks = undefined;
   clearTimeout(pollTimer);
-  if (mode === "edit") {
-    if (live) {
-      const source = live.value();
-      const paper = mainEl()?.querySelector<HTMLElement>(".aw-md");
-      const area = document.createElement("textarea");
-      area.className = "ask-q aw-text";
-      area.setAttribute("aria-label", `Unsaved Markdown for ${open}`);
-      area.value = source;
-      area.readOnly = true;
-      paper?.replaceWith(area);
-      live = null;
-      area.focus();
-    }
-    const save = mainEl()?.querySelector<HTMLButtonElement>('[data-act="aw-save"]');
-    if (save) save.disabled = true;
-    toast("This task was removed, so the edit can't be saved. Copy the text if you need it.", "err");
-  }
-  else paintGone();
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  live?.dispose();
+  live = null;
+  const main = mainEl();
+  const paper = main?.querySelector<HTMLElement>(".aw-md, .aw-plain");
+  if (text === null || !main || !paper) return paintGone();
+  setTitle("");
+  const name = file?.name || open;
+  const area = document.createElement("textarea");
+  area.className = "ask-q aw-text";
+  area.setAttribute("aria-label", `Unsaved text for ${name}`);
+  area.value = text;
+  area.readOnly = true;
+  paper.closest(".aw-body")?.replaceWith(area);
+  main.querySelector(".aw-head")!.innerHTML =
+    `<span class="aw-crumb" title="${esc(name)}">Unsaved ${esc(name)}</span>` +
+    `<button type="button" class="btn sm ghost" data-act="aw-close">Close window</button>`;
+  area.focus();
+  toast("This task was removed, so the edit can't be saved. Copy the text if you need it.", "err");
 }
 
 // ---- the file list --------------------------------------------------------------------
@@ -249,7 +268,10 @@ async function openFile(name: string, edit = false): Promise<void> {
   if (gone) return;
   const same = sameName(name, open);
   open = name;
-  if (!same) file = null;
+  if (!same) {
+    file = null;
+    saveState = "";
+  }
   fileError = "";
   history.replaceState(history.state, "", artifactsHash(name));
   paintList();
@@ -261,7 +283,7 @@ async function openFile(name: string, edit = false): Promise<void> {
     file = res.artifact as Artifact;
     // Only text opens in the editor; a link asking to edit anything else shows it instead.
     paintMain();
-    if (edit && mode === "view" && artifactKind(file) === "text") startEdit(true);
+    if (edit && mode === "view" && artifactKind(file) === "text") startEdit();
   } catch (e) {
     if (token !== fileToken || gone) return;
     const status = (e as ApiError).status;
@@ -291,6 +313,7 @@ function paintMain(): void {
   const focusBlock = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".aw-block")?.dataset.block;
   const focused = main.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.act : undefined;
   const markdown = !!file && kind === "text" && isMarkdownName(name);
+  live?.dispose();
   live = null;
   let body: string;
   if (fileError && !file) {
@@ -304,21 +327,14 @@ function paintMain(): void {
       : `<video class="aw-video" src="${src}" aria-label="${esc(name)}" controls playsinline preload="metadata"></video>`) + `</div>`;
   } else if (kind !== "text") {
     body = notTextHtml(file);
-  } else if (markdown) {
-    body = `<div class="md aw-md"></div>`;
-  } else if (!file.content.trim()) {
-    body = `<p class="aw-muted">${isNote ? "Empty. You and the task's workers share this note: decisions, findings, open questions." : "Empty."}</p>`;
   } else {
-    body = `<pre class="aw-pre">${esc(file.content)}</pre>`;
+    body = markdown ? `<div class="md aw-md"></div>` : `<div class="aw-plain"></div>`;
   }
   const action = !file
     ? ""
-    : markdown
-      ? `<span class="aw-edit-hint">Click a block to edit</span>
-         <button type="button" class="btn sm ghost" data-act="aw-cancel" hidden>Cancel</button>
-         <button type="button" class="btn sm accent" data-act="aw-save" title="Save (Ctrl+S)" aria-keyshortcuts="Control+S Meta+S" hidden>Save</button>`
     : kind === "text"
-      ? `<button type="button" class="btn sm ghost" data-act="aw-edit">${icon("edit")}<span>Edit</span></button>`
+      ? `<span class="aw-edit-hint">${markdown ? "Click a block to edit" : "Click to edit"}</span>` +
+        `<span class="aw-save"><span class="aw-save-text" role="status" aria-live="polite"></span><span class="aw-save-acts"></span></span>`
       : kind === "image" || kind === "video"
         ? revealButton()
         : "";
@@ -338,30 +354,31 @@ function paintMain(): void {
   const nextBody = main.querySelector<HTMLElement>(".aw-body")!;
   if (bodyFocused) nextBody.focus({ preventScroll: true });
   else if (focused) main.querySelector<HTMLElement>(`[data-act="${focused}"]`)?.focus();
-  const paper = main.querySelector<HTMLElement>(".aw-md");
+  const paper = main.querySelector<HTMLElement>(".aw-md, .aw-plain");
   if (paper && file) {
-    live = mountLiveEditor(paper, file.content, { localMedia: dest => resolveArtifactMedia(taskId, dest) }, {
-      empty: isNote ? "This note is shared with the task's workers. Click to write." : "Click to write.",
+    const split = markdown
+      ? (src: string) => markdownPreviewBlocks(src, { localMedia: dest => resolveArtifactMedia(taskId, dest) })
+      : (src: string) => [{ start: 0, end: src.length, html: src.trim() ? `<pre class="aw-pre">${esc(src)}</pre>` : "" }];
+    live = mountLiveEditor(paper, file.content, split, {
+      empty: isNote ? "This note is shared with the task's workers. Click to write." : "Empty. Click to write.",
+      label: markdown ? "Markdown source" : `Text of ${name}`,
       begin: () => {
-        if (saving || gone || !file) return false;
+        if (gone || !file) return false;
         if (mode === "view") {
+          // A read on its way would repaint over the edit.
           ++fileToken;
-          editBase = editStart = file.content;
+          editBase = file.content;
           mode = "edit";
-          liveHeader(true);
+          paintHead();
         }
         return true;
       },
-      leave: dirty => {
-        if (!dirty && !saving && !gone && mode === "edit" && editBase === editStart) {
-          mode = "view";
-          liveHeader(false);
-          followList();
-        }
-      },
+      change: scheduleSave,
+      leave: () => void flush(),
     });
     if (focusBlock) paper.querySelector<HTMLElement>(`[data-block="${Number(focusBlock)}"]`)?.focus({ preventScroll: true });
   }
+  paintHead();
   if (keepScroll) nextBody.scrollTop = keepScroll;
   const media = main.querySelector<HTMLElement>(".aw-img, .aw-video");
   const shown = file;
@@ -402,129 +419,233 @@ function focusListItem(name: string): void {
   (item || root.querySelector<HTMLElement>('[data-act="aw-new"]'))?.focus();
 }
 
-/** A file picked here, or asked for by the Workspace. An open editor keeps it; the new-note form gives way. */
-function pick(name: string, edit = false): void {
+/** A file picked here, or asked for by the Workspace. What's typed is saved first; the new-note form gives way. */
+async function pick(name: string, edit = false): Promise<void> {
   if (!name || gone) return;
-  if (mode === "edit") {
-    if (file && !sameName(name, file.name)) toast(`Save or cancel your edit to ${file.name} first.`, "warn");
+  if (mode === "edit" && file && sameName(name, file.name)) {
     history.replaceState(history.state, "", artifactsHash(open));
-    mainEl()?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+    if (edit) live?.editEnd();
+    else live?.area()?.focus();
     return;
   }
+  if (mode === "edit" && !(await leaveEdit())) {
+    if (!gone) history.replaceState(history.state, "", artifactsHash(open));
+    return;
+  }
+  if (gone) return;
   if (mode === "new") {
     mode = "view";
     paintMain();
   }
-  void openFile(name, edit);
+  return openFile(name, edit);
 }
 
 // ---- editing --------------------------------------------------------------------------
 
-function startEdit(caretAtEnd = false): void {
-  const main = mainEl();
-  if (!main || !file || mode !== "view" || gone || artifactKind(file) !== "text") return;
-  if (live) return live.editEnd();
-  ++fileToken;
-  mode = "edit";
-  asks?.sync();
-  editBase = file.content;
-  editStart = file.content;
-  main.innerHTML = `
-    <div class="aw-head">
-      <span class="aw-crumb" title="${esc(file.name)}">Editing ${esc(file.name)}</span>
-      <button type="button" class="btn sm ghost" data-act="aw-cancel">Cancel</button>
-      <button type="button" class="btn sm accent" data-act="aw-save" title="Save (Ctrl+S)" aria-keyshortcuts="Control+S">Save</button>
-    </div>
-    <textarea class="ask-q aw-text" spellcheck="true" aria-label="Edit ${esc(file.name)}"></textarea>`;
-  const area = main.querySelector<HTMLTextAreaElement>("textarea")!;
-  area.value = file.content;
-  area.focus();
-  const at = caretAtEnd ? area.value.length : 0;
-  area.setSelectionRange(at, at);
-  if (!caretAtEnd) area.scrollTop = 0;
+/** What the editor holds now, open block and all. */
+function draft(): string {
+  return live?.value() ?? file?.content ?? "";
 }
 
-function liveHeader(editing: boolean): void {
-  asks?.sync();
-  const main = mainEl()!;
-  const crumb = main.querySelector<HTMLElement>(".aw-crumb")!;
-  crumb.textContent = editing ? `Editing ${open}` : open;
-  for (const el of main.querySelectorAll<HTMLElement>('[data-act="aw-cancel"], [data-act="aw-save"]')) el.hidden = !editing;
-  for (const el of main.querySelectorAll<HTMLElement>('.aw-edit-hint, [data-act="aw-delete"]')) el.hidden = editing;
+function unsaved(): boolean {
+  return mode === "edit" && !!file && draft() !== editBase;
 }
 
-function focusEdit(): void {
-  const main = mainEl();
-  main?.querySelector<HTMLElement>(".aw-block, [data-act='aw-edit']")?.focus({ preventScroll: true });
+/** The caret at the end of the file, in its last block. */
+function startEdit(): void {
+  if (!file || mode !== "view" || gone || artifactKind(file) !== "text") return;
+  live?.editEnd();
 }
 
-function cancelEdit(): void {
-  if (mode !== "edit" || saving) return;
-  mode = "view";
-  if (gone) return paintGone();
-  paintMain();
-  focusEdit();
-  // A worker may have written it meanwhile.
-  void openFile(open);
+function scheduleSave(): void {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  if (conflict || gone) return;
+  saveTimer = setTimeout(() => void flush(), SAVE_MS);
 }
 
-async function saveEdit(): Promise<void> {
-  const main = mainEl();
-  if (mode !== "edit" || !file || saving || !main || gone) return;
-  const area = main.querySelector<HTMLTextAreaElement>("textarea");
-  const buttons = [...main.querySelectorAll<HTMLButtonElement>('[data-act="aw-save"], [data-act="aw-cancel"]')];
-  const content = live ? live.value() : area?.value;
-  if (content === undefined) return;
-  const name = file.name;
-  saving = true;
-  if (area) area.readOnly = true;
-  for (const b of buttons) b.disabled = true;
+/** Write what's typed until the file holds it all: true once it does. A block still open stays open. */
+async function flush(): Promise<boolean> {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  for (;;) {
+    if (saving) {
+      if (!(await saving)) return false;
+      continue;
+    }
+    if (mode !== "edit" || !file) return true;
+    if (gone || conflict) return false;
+    const content = draft();
+    if (content === editBase) {
+      settle();
+      return true;
+    }
+    const run: Promise<boolean> = write(file.name, content).finally(() => {
+      if (saving === run) {
+        saving = null;
+        savingText = null;
+      }
+    });
+    saving = run;
+    savingText = content;
+    if (!(await run)) return false;
+  }
+}
+
+async function write(name: string, content: string): Promise<boolean> {
+  saveState = "saving";
+  paintHead();
   try {
     const res = await postJSON("/api/jarvis/artifact", { id: taskId, name, content, base: editBase });
+    if (gone) return false;
     // A read that left before the save would bring back the older text.
     ++fileToken;
-    file = res.artifact as Artifact;
-    open = file.name;
-    mode = "view";
-    saving = false;
-    paintMain();
-    focusEdit();
-    toast(`Saved ${name}`, "ok");
+    editBase = content;
+    const saved = (file = res.artifact as Artifact);
+    // The list on hand is older than the write; it shouldn't read as a worker's change.
+    if (list) list = list.map((i) => (sameName(i.name, saved.name) ? { name: i.name, size: saved.size, modifiedAt: saved.modifiedAt } : i));
+    retryMs = 0;
+    saveState = "saved";
+    paintHead();
     announceArtifactsChanged(taskId);
     void loadList();
+    return true;
   } catch (e) {
-    const message = errorText(e);
-    if (/changed while you were editing/.test(message)) {
-      // Keep the user's text; the next Save replaces the newer copy on purpose.
-      try {
-        const res = await getJSON(`/api/jarvis/artifact?id=${encodeURIComponent(taskId)}&name=${encodeURIComponent(name)}`);
-        editBase = (res.artifact as Artifact).content;
-        file = res.artifact as Artifact;
-      } catch {
-        /* the next Save reports it */
+    if (gone) return false;
+    const status = (e as ApiError).status;
+    if (status === 409 && /changed while you were editing/.test(errorText(e))) {
+      const latest = await readLatest(name);
+      if (gone) return false;
+      if (latest) {
+        conflict = latest;
+        saveState = "conflict";
+        paintHead();
+        return false;
       }
-      toast(`${name} changed while you edited it, likely a worker's entry. Your text is kept. Save again to replace it, or Cancel to see the new version.`, "err");
-    } else {
-      toast(message, "err");
     }
-  } finally {
-    saving = false;
-    for (const b of buttons) if (b.isConnected) b.disabled = false;
-    // Disabling the focused Save dropped focus to the page; after a failed save, it goes back to the text.
-    if (area) area.readOnly = false;
-    if (mode === "edit" && area?.isConnected && !root.contains(document.activeElement)) area.focus();
+    if (status === 404) void loadList();
+    saveState = "failed";
+    saveError = errorText(e);
+    retryMs = Math.min(RETRY_MAX_MS, retryMs ? retryMs * 2 : RETRY_MIN_MS);
+    saveTimer = setTimeout(() => void flush(), retryMs);
+    paintHead();
+    return false;
   }
+}
+
+/** The file as a worker left it; deleted reads as empty, so keeping the edit writes it back. */
+async function readLatest(name: string): Promise<Artifact | null> {
+  try {
+    const res = await getJSON(`/api/jarvis/artifact?id=${encodeURIComponent(taskId)}&name=${encodeURIComponent(name)}`);
+    return res.artifact as Artifact;
+  } catch (e) {
+    return (e as ApiError).status === 404 && file ? { ...file, content: "", size: 0, modifiedAt: "" } : null;
+  }
+}
+
+/** Back to reading once everything typed is on disk and no block is open. */
+function settle(): void {
+  if (mode !== "edit" || saving || saveTimer || conflict || gone || live?.editing() || draft() !== editBase) return;
+  mode = "view";
+  paintHead();
+  followList();
+}
+
+/** Close the open block and save what it held before something else takes the window; false says why not. */
+async function leaveEdit(): Promise<boolean> {
+  if (mode !== "edit") return true;
+  const name = file?.name || open;
+  live?.finish();
+  if (await flush()) return true;
+  if (gone) return false;
+  toast(conflict ? `${name} changed while you edited it. Keep yours or use the saved one first.` : `Couldn't save ${name}, so it stays open.`, "warn");
+  return false;
+}
+
+/** Save over the worker's copy: the edit was made on the older one. */
+async function keepMine(): Promise<void> {
+  if (!conflict) return;
+  editBase = conflict.content;
+  file = conflict;
+  conflict = null;
+  await flush();
+  refocus();
+}
+
+/** Drop the edit for the worker's copy. */
+function useSaved(): void {
+  if (!conflict) return;
+  ++fileToken;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  file = conflict;
+  conflict = null;
+  mode = "view";
+  saveState = "";
+  paintMain();
+  refocus();
+  // A deleted file leaves the list; the list knows.
+  void loadList();
+}
+
+async function retrySave(): Promise<void> {
+  await flush();
+  refocus();
+}
+
+/** A head button that went away with its save leaves focus on the page: it goes back into the file. */
+function refocus(): void {
+  const active = document.activeElement;
+  if (active && active !== document.body && root.contains(active)) return;
+  const main = mainEl();
+  (main?.querySelector<HTMLElement>('.aw-save-acts button') ?? live?.area() ?? main?.querySelector<HTMLElement>(".aw-block, .aw-body"))
+    ?.focus({ preventScroll: true });
+}
+
+const SAVE_ACTS: Partial<Record<SaveState, string>> = {
+  failed: `<button type="button" class="btn sm ghost" data-act="aw-save-retry">Retry</button>`,
+  conflict:
+    `<button type="button" class="btn sm accent" data-act="aw-keep" title="Save your text over the newer copy">Keep mine</button>` +
+    `<button type="button" class="btn sm ghost" data-act="aw-theirs" title="Drop your edit and show the newer copy">Use the saved one</button>`,
+};
+
+/** The head follows the edit: the file's name, and whether what's typed is saved. */
+function paintHead(): void {
+  asks?.sync();
+  const head = mainEl()?.querySelector<HTMLElement>(".aw-head");
+  const status = head?.querySelector<HTMLElement>(".aw-save-text");
+  if (gone || !head || !status || !file) return;
+  const name = file.name;
+  const crumb = head.querySelector<HTMLElement>(".aw-crumb")!;
+  const label = mode === "edit" ? `Editing ${name}` : name;
+  if (crumb.textContent !== label) crumb.textContent = label;
+  const deleted = !!conflict && !conflict.modifiedAt;
+  const line =
+    saveState === "saving" ? "Saving\u2026" :
+    saveState === "saved" ? "Saved" :
+    saveState === "failed" ? `Couldn't save: ${saveError}` :
+    saveState === "conflict" ? `${name} ${deleted ? "was deleted" : "changed"} while you edited it` : "";
+  if (status.textContent !== line) status.textContent = line;
+  status.title =
+    saveState === "failed" ? "Devis tries again by itself. Retry tries now." :
+    saveState === "conflict" ? "Likely a worker's write. Keep mine saves your text over it; Use the saved one drops your edit." : "";
+  const box = head.querySelector<HTMLElement>(".aw-save")!;
+  box.dataset.tone = saveState === "failed" ? "err" : saveState === "conflict" ? "warn" : "";
+  const acts = head.querySelector<HTMLElement>(".aw-save-acts")!;
+  const html = SAVE_ACTS[saveState] ?? "";
+  if (acts.innerHTML !== html) acts.innerHTML = html;
+  for (const el of head.querySelectorAll<HTMLElement>(".aw-edit-hint")) el.hidden = mode === "edit" || !!saveState;
+  for (const el of head.querySelectorAll<HTMLElement>('[data-act="aw-delete"]')) el.hidden = mode === "edit";
 }
 
 // ---- new, delete, folder ----------------------------------------------------------------
 
-function startNew(): void {
+async function startNew(): Promise<void> {
+  if (!mainEl() || gone || mode === "new") return;
+  if (mode === "edit" && !(await leaveEdit())) return;
   const main = mainEl();
-  if (!main || gone) return;
-  if (mode === "edit") {
-    toast(`Save or cancel your edit to ${file?.name || open} first.`, "warn");
-    return;
-  }
+  // A second click waited on the same save.
+  if (!main || gone || (mode as Mode) === "new") return;
   const name = nextArtifactName(entries().map((i) => i.name));
   mode = "new";
   asks?.sync();
@@ -570,7 +691,7 @@ async function createNote(form: HTMLFormElement): Promise<void> {
     history.replaceState(history.state, "", artifactsHash(open));
     paintList();
     paintMain();
-    startEdit(true);
+    startEdit();
   } catch (e) {
     toast(errorText(e), "err");
     if (input.isConnected) input.focus();
@@ -646,21 +767,21 @@ root.addEventListener("click", (e) => {
   if (!node || !root.contains(node)) return;
   switch (node.dataset.act) {
     case "aw-open":
-      return pick(node.dataset.name || "");
+      return void pick(node.dataset.name || "");
     case "aw-new":
-      return startNew();
+      return void startNew();
     case "aw-new-cancel":
       return cancelNew();
     case "aw-folder":
       return void openFolder(node);
     case "aw-reveal":
       return void revealOpenFile(node);
-    case "aw-edit":
-      return startEdit();
-    case "aw-cancel":
-      return cancelEdit();
-    case "aw-save":
-      return void saveEdit();
+    case "aw-save-retry":
+      return void retrySave();
+    case "aw-keep":
+      return void keepMine();
+    case "aw-theirs":
+      return useSaved();
     case "aw-delete":
       return confirmDelete();
     case "aw-retry":
@@ -685,7 +806,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && asks?.escape()) { e.preventDefault(); return; }
   if ((e.key === "s" || e.key === "S") && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
     e.preventDefault();
-    if (mode === "edit") void saveEdit();
+    if (mode === "edit") void flush();
     return;
   }
   if (e.key === "Escape") {
@@ -693,12 +814,10 @@ document.addEventListener("keydown", (e) => {
       e.preventDefault();
       return cancelNew();
     }
-    if (mode === "edit" && !saving) {
+    // Closing the block saves it.
+    if (mode === "edit" && live?.editing()) {
       e.preventDefault();
-      const area = mainEl()?.querySelector<HTMLTextAreaElement>("textarea");
-      if ((live ? live.value() : area?.value) === editStart) return cancelEdit();
-      live?.finish(true);
-      toast("Your edit isn't saved. Save it, or Cancel to drop it.", "warn");
+      live.finish(true);
     }
     return;
   }
@@ -723,13 +842,21 @@ window.addEventListener("hashchange", () => {
     history.replaceState(history.state, "", artifactsHash(open));
     return;
   }
-  pick(want.file, want.edit);
+  void pick(want.file, want.edit);
 });
 
 window.addEventListener("focus", () => void loadList());
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearTimeout(pollTimer);
-  else void loadList();
+  if (!document.hidden) return void loadList();
+  clearTimeout(pollTimer);
+  if (mode === "edit") void flush();
+});
+
+// Closing the window mid-edit: the last keystrokes go out on a request that outlives the page.
+window.addEventListener("pagehide", () => {
+  if (gone || conflict || !unsaved() || !file) return;
+  const body = JSON.stringify({ id: taskId, name: file.name, content: draft(), base: savingText ?? editBase });
+  fetch("/api/jarvis/artifact", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body }).catch(() => {});
 });
 
 async function boot(): Promise<void> {

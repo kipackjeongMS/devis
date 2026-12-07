@@ -7658,6 +7658,14 @@ html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
 .aw-md > :first-child { margin-top: 0; }
 .aw-edit-hint { color: var(--text-3); font-size: var(--fs-readout); }
 .aw-head [hidden] { display: none; }
+.aw-save { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; }
+.aw-save-text { min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-readout); text-overflow: ellipsis; white-space: nowrap; }
+.aw-save[data-tone="err"] .aw-save-text { color: var(--critical); }
+.aw-save[data-tone="warn"] .aw-save-text { color: var(--caution); }
+.aw-save-acts { display: flex; flex: none; gap: 6px; }
+.aw-save-acts:empty { display: none; }
+/* Pinned beside selected text in the window, above the scrolling file. */
+.cw-askpill.aw-askpill { position: fixed; z-index: 30; }
 .aw-block { min-height: 1.4em; cursor: text; }
 .aw-block:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: var(--r-control); }
 .aw-block:first-child > :first-child { margin-top: 0; }

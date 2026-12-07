@@ -1,14 +1,24 @@
-import { markdownPreviewBlocks, type MarkdownBlock, type MarkdownOptions } from "./markdown.js";
+import type { MarkdownBlock } from "./markdown.js";
 import { renderMermaid } from "./mermaid.js";
 
+/** What opens over the block being edited to ask about it: focus going there keeps the block open. */
+export const ASK_LAYER = ".ctx-menu, .cw-ask, .aw-askpill";
+
 interface Host {
+  /** A block is about to open; false keeps the document as it is. */
   begin(): boolean;
-  leave(dirty: boolean): void;
+  /** The open block's text changed. */
+  change(): void;
+  /** The open block closed, its text back in the document. */
+  leave(): void;
+  /** What an empty document says. */
   empty: string;
+  /** What the open block's textarea holds, for its label: "Markdown source" or "Text". */
+  label: string;
 }
 
-/** The document is always Markdown. Only the focused block is a textarea; rendering never writes the file. */
-export function mountLiveEditor(paper: HTMLElement, original: string, opts: MarkdownOptions, host: Host) {
+/** The document is rendered by `split`; only the open block is a textarea. Rendering never writes the file. */
+export function mountLiveEditor(paper: HTMLElement, original: string, split: (source: string) => MarkdownBlock[], host: Host) {
   let source = original;
   let blocks: MarkdownBlock[] = [];
   let editor: { index: number; area: HTMLTextAreaElement; initial: string } | null = null;
@@ -25,7 +35,7 @@ export function mountLiveEditor(paper: HTMLElement, original: string, opts: Mark
     blocks.forEach((b, i) => {
       if (i !== active) reusable.set(b.start + (i > active ? delta : 0), { el: paper.children[i] as HTMLElement, html: b.html });
     });
-    blocks = markdownPreviewBlocks(source, opts);
+    blocks = split(source);
     // Keep neighboring elements alive: a blur can happen between pointer-down and click on the next block.
     const nodes = blocks.map((b, i) => {
       const old = reusable.get(b.start);
@@ -58,7 +68,7 @@ export function mountLiveEditor(paper: HTMLElement, original: string, opts: Mark
       const i = blocks.findIndex(b => b.end >= at);
       (paper.children[i < 0 ? blocks.length - 1 : i] as HTMLElement).focus({ preventScroll: true });
     }
-    host.leave(source !== original);
+    host.leave();
   }
 
   function activate(i: number, atEnd = false): void {
@@ -73,7 +83,7 @@ export function mountLiveEditor(paper: HTMLElement, original: string, opts: Mark
     if (atEnd && i === blocks.length - 1) block.end = source.length;
     const area = document.createElement("textarea");
     area.className = "ask-q aw-block-source";
-    area.setAttribute("aria-label", `Markdown source for block ${i + 1}`);
+    area.setAttribute("aria-label", blocks.length > 1 ? `${host.label} for block ${i + 1}` : host.label);
     area.spellcheck = true;
     area.value = source.slice(block.start, block.end);
     const min = Math.min(el.offsetHeight, 180);
@@ -84,12 +94,26 @@ export function mountLiveEditor(paper: HTMLElement, original: string, opts: Mark
     editor = { index: i, area, initial: area.value };
     el.replaceChildren(area);
     el.tabIndex = -1;
-    area.addEventListener("input", fit);
-    area.addEventListener("blur", () => { if (area.isConnected && editor?.area === area) finish(); });
+    area.addEventListener("input", () => { fit(); host.change(); });
+    area.addEventListener("blur", e => {
+      if (!area.isConnected || editor?.area !== area) return;
+      if ((e.relatedTarget as Element | null)?.closest?.(ASK_LAYER)) return;
+      finish();
+    });
     fit();
     area.focus({ preventScroll: true });
     const at = atEnd ? area.value.length : 0;
     area.setSelectionRange(at, at);
+  }
+
+  // The block stays open under an ask about it; once focus is elsewhere, it closes.
+  function settle(): void {
+    setTimeout(() => {
+      if (!editor || !editor.area.isConnected) return;
+      const active = document.activeElement;
+      if (active === editor.area || active?.closest(ASK_LAYER)) return;
+      finish();
+    });
   }
 
   paper.addEventListener("click", e => {
@@ -105,6 +129,19 @@ export function mountLiveEditor(paper: HTMLElement, original: string, opts: Mark
       activate(Number(row.dataset.block));
     }
   });
+  document.addEventListener("focusin", settle);
+  document.addEventListener("pointerdown", settle, true);
   render();
-  return { value, finish, editEnd: () => activate(blocks.length - 1, true) };
+  return {
+    value,
+    finish,
+    editEnd: () => activate(blocks.length - 1, true),
+    editing: () => !!editor,
+    area: () => editor?.area ?? null,
+    index: () => editor?.index ?? -1,
+    dispose(): void {
+      document.removeEventListener("focusin", settle);
+      document.removeEventListener("pointerdown", settle, true);
+    },
+  };
 }

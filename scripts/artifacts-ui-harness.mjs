@@ -1,6 +1,6 @@
 // The Artifacts window (artifacts.html, artifacts.ts) and the task drawer's Artifacts tab that opens it, in hidden
-// Electron windows: the list and the file beside it, files picked here or asked for through the hash, editing and
-// saving (with a worker's write in between), new notes, delete, pictures and files that aren't text, following a
+// Electron windows: the list and the file beside it, files picked here or asked for through the hash, asking a worker
+// about selected text, editing with saves as it's typed (failed saves, and a worker's write in between), new notes, delete, pictures and files that aren't text, following a
 // worker's changes, a removed task, and the drawer opening the window, making a note into its editor, and reading
 // its list again on the window's word.
 // Set ADO_PR_OPS_UI_SCREENSHOT to a .png path to save the window at 1080 × 820 (and at 600 × 700, beside it as -narrow.png),
@@ -78,6 +78,10 @@ function fake(task) {
         if (url.pathname === "/api/jarvis/workers/live") return json({ live: { busy: false, queue: [] } });
         const id = body?.id ?? q.get("id");
         if (S.gone || id !== task) return json({ error: "Task not found." }, 404);
+        if (S.failSaves && method === "POST" && url.pathname === "/api/jarvis/artifact") {
+            S.failSaves--;
+            return json({ error: "The disk is full." }, 500);
+        }
         switch (url.pathname) {
             case "/api/jarvis/artifacts":
                 return json({ artifacts: list(), dir, title: S.title, workers: S.workers });
@@ -152,9 +156,17 @@ function windowSteps(task) {
     const press = (target, key, opts = {}) =>
         target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...opts }));
     const shows = (name, test) => until(`${name} shows`, () => crumb() === name && !$(".aw-main .spinner") && (!test || test()));
-    const viewing = () => !!$(".aw-block, [data-act='aw-edit']") && !area() && !crumb().startsWith("Editing ");
+    const viewing = () => !!$(".aw-block") && !area() && !crumb().startsWith("Editing ");
     const first = () => $(".aw-block");
     const clearToast = () => { if ($("#toast")) $("#toast").hidden = true; };
+    // Longer than the window waits after typing before it saves.
+    const SAVE_PAUSE = 900;
+    const type = (el, text) => { el.value = text; el.dispatchEvent(new Event("input", { bubbles: true })); };
+    const saveText = () => $(".aw-save-text")?.textContent || "";
+    const pill = () => $(".aw-askpill");
+    const menuItem = (label) => $$(".ctx-menu .detail-menu-item").find((b) => b.querySelector(".detail-menu-label")?.textContent === label);
+    const menuLabels = () => $$(".ctx-menu .detail-menu-label").map((n) => n.textContent);
+    const rightClick = (el) => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 240, clientY: 240 }));
 
     return (async () => {
         // ---- the first paint ----
@@ -216,6 +228,72 @@ function windowSteps(task) {
         await until("one batch is sent to the creator", () => calls.some(c => c.path === "/api/jarvis/workers/message" &&
             c.body.sessionId === S.workers[0].sessionId && c.body.mode === "queue" && c.body.text === preview));
         await until("numbered replies appear in the Artifacts window", () => $(".cw-sent")?.textContent.includes("It is the artifact window."), 10000);
+
+        // ---- asking about a selection ----
+        const queued = (text) => $$(".cw-qi").some((q) => q.textContent.includes(text));
+        select($(".aw-md p"));
+        await until("a selection shows the Ask pill", () => pill() && !pill().hidden);
+        check("the pill names the creator", pill().textContent.includes("Ask River"));
+        pill().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        pill().click();
+        await until("the pill opens the question box", () => $(".cw-ask textarea"));
+        check("the question box quotes the selection", $(".cw-ask .cw-qi-ex")?.textContent === "The window.");
+        check("the pill gives way to the question box", pill().hidden);
+        add("Why a window?");
+        check("the pill's question joins the queue", queued("Why a window?"));
+        select($(".aw-md p"));
+        rightClick($(".aw-md p"));
+        await until("right-click on a selection offers Ask", () => menuItem("Ask River about the selection\u2026"));
+        check("and Copy", menuLabels().includes("Copy"));
+        menuItem("Ask River about the selection\u2026").click();
+        await until("the menu opens the question box", () => $(".cw-ask textarea"));
+        add("And the menu?");
+        check("the menu's question joins the queue", queued("And the menu?"));
+        getSelection().removeAllRanges();
+        document.dispatchEvent(new Event("selectionchange"));
+        await until("without a selection the pill hides", () => pill().hidden);
+        rightClick($(".aw-md p"));
+        check("right-click without a selection isn't taken", !$(".ctx-menu"));
+
+        // A selection in the block being edited asks about its source.
+        press($(".aw-md p").closest(".aw-block"), "Enter");
+        await until("the block opens", () => area()?.value === "The window.");
+        area().setSelectionRange(4, 10);
+        area().dispatchEvent(new Event("select", { bubbles: true }));
+        await until("a selection in the open block shows the pill", () => !pill().hidden);
+        pill().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        pill().click();
+        await until("the edit's pill opens the question box", () => $(".cw-ask textarea"));
+        check("it quotes the selected source", $(".cw-ask .cw-qi-ex")?.textContent === "window");
+        check("the block stays open under the question box", !!area() && crumb() === "Editing design.md");
+        press($(".cw-ask textarea"), "Escape");
+        check("closing the question box goes back to the block", document.activeElement === area());
+        area().setSelectionRange(0, 3);
+        rightClick(area());
+        await until("right-click in the open block offers Ask", () => menuItem("Ask River about the selection\u2026"));
+        check("the block stays open under the menu", !!area());
+        press(document.activeElement, "Escape");
+        check("closing the menu goes back to the block", document.activeElement === area());
+        press(area(), "Escape");
+        await until("Escape closes the untouched block", viewing);
+
+        // Without a known creator, the pill and the menu list the task's workers.
+        item("recap.md").click();
+        await shows("recap.md", () => $(".aw-md p"));
+        select($(".aw-md p"));
+        await until("the pill shows on a shared file", () => !pill().hidden);
+        check("it asks who should answer", pill().textContent.includes("Ask a worker"));
+        pill().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        pill().click();
+        await until("the pill lists the workers", () => menuItem("Ask River\u2026") && menuItem("Ask Sky\u2026"));
+        menuItem("Ask Sky\u2026").click();
+        await until("the chosen worker's question box opens", () => $(".cw-ask")?.getAttribute("aria-label") === "Ask Sky");
+        check("the choice sticks for the file", $(".aw-ask-worker").value === S.workers[1].sessionId);
+        press($(".cw-ask textarea"), "Escape");
+        getSelection().removeAllRanges();
+        item("design.md").click();
+        await shows("design.md", () => queued("Why a window?") && queued("And the menu?"));
+        check("the creator's queue kept both selection asks", $$(".cw-qi").length === 2);
         item("data.json").click();
         await shows("data.json", () => $(".aw-pre")?.textContent === '{ "a": 1 }');
         check("a file that isn't Markdown shows as text", !$(".aw-md"));
@@ -234,67 +312,122 @@ function windowSteps(task) {
         press(item("data.json"), "Home");
         check("Home moves to the first file", document.activeElement === item("note.md"));
 
-        // ---- editing ----
+        // ---- editing: what's typed is saved, with no Save button ----
         item("design.md").click();
         await shows("design.md", () => !!$(".aw-md h1"));
         const original = find("design.md").content;
         const paragraph = $(".aw-md p").closest(".aw-block");
         press(paragraph, "Enter");
         check("only the chosen block shows its source", area()?.value === "The window." && document.activeElement === area() && !!$(".aw-md h1"));
-        check("the head says what's being edited", crumb() === "Editing design.md" && !!$('[data-act="aw-save"]') && !!$('[data-act="aw-cancel"]'));
-        area().value = "The **window**.\n\nMore.";
+        check("the head says what's being edited, with no Save or Cancel",
+            crumb() === "Editing design.md" && !$('[data-act="aw-save"], [data-act="aw-cancel"], [data-act="aw-edit"]'));
+        let sent = posts().length;
+        type(area(), "The **window**.\n\nMore.");
         first().focus();
         check("blur closes the block textarea", !area());
         check("blur renders the draft", $(".aw-md p strong")?.textContent === "window");
-        check("blur does not write the file", find("design.md").content === original);
-        first().click();
-        area().value = "# Design draft";
-        const draft = original.replace("# Design", "# Design draft").replace("The window.", "The **window**.\n\nMore.");
-        press(area(), "s", { ctrlKey: true });
-        await until("Ctrl+S saves", () => viewing() && $(".aw-md")?.textContent.includes("More."));
-        const saved = posts().at(-1)?.body;
-        check("one save includes both blocks and keeps untouched Markdown", saved?.content === draft && saved?.base === original && saved?.id === task);
-        check("the save says so", toastText() === "Saved design.md");
-        check("focus goes back to the document", document.activeElement === first());
+        const afterBlur = original.replace("The window.", "The **window**.\n\nMore.");
+        await until("blur saves at once", () => posts().length === sent + 1 && viewing() && saveText() === "Saved", 1000);
+        const blurSave = posts().at(-1)?.body;
+        check("the save keeps untouched Markdown and names its base", blurSave?.content === afterBlur && blurSave?.base === original && blurSave?.id === task);
+        check("the file holds it", find("design.md").content === afterBlur && crumb() === "design.md");
         await until("the save tells the Workspace", () => broadcasts.some((b) => b.type === "changed" && b.taskId === task));
 
-        // A file asked for during an edit waits; the edit stays.
+        const withHeading = (h) => afterBlur.replace("# Design", h);
         first().click();
-        area().value = "Half typed";
+        sent = posts().length;
+        type(area(), "# Design d");
+        type(area(), "# Design dr");
+        await until("a pause in typing saves", () => posts().length === sent + 1);
+        await sleep(SAVE_PAUSE);
+        check("a burst of typing is one save of the whole file", posts().length === sent + 1 && posts().at(-1).body.content === withHeading("# Design dr"));
+        check("the block stays open while it's saved", document.activeElement === area() && crumb() === "Editing design.md" && saveText() === "Saved");
+        type(area(), "# Design dra");
+        sent = posts().length;
+        press(area(), "s", { ctrlKey: true });
+        await until("Ctrl+S saves at once", () => posts().length === sent + 1 && find("design.md").content === withHeading("# Design dra"), 400);
+        check("Ctrl+S keeps the block open", document.activeElement === area() && crumb() === "Editing design.md");
+        type(area(), "# Design draf");
+        press(area(), "Escape");
+        check("Escape closes the block, focus on it", !area() && document.activeElement === first());
+        await until("Escape saves", () => viewing() && find("design.md").content === withHeading("# Design draf"));
+
+        // A failed save says why and tries again by itself; Retry tries now.
+        S.failSaves = 1;
+        first().click();
+        type(area(), "# Design drafts");
+        $(".aw-body").focus();
+        await until("a failed save says why", () => saveText() === "Couldn't save: The disk is full." && !!$('[data-act="aw-save-retry"]'));
+        check("the edit stays, unsaved", crumb() === "Editing design.md" && find("design.md").content === withHeading("# Design draf") &&
+            first().textContent === "Design drafts");
+        $('[data-act="aw-save-retry"]').click();
+        await until("Retry saves it", () => viewing() && saveText() === "Saved" && find("design.md").content === withHeading("# Design drafts"));
+        check("Retry gives focus back to the file", !!document.activeElement?.closest(".aw-body"));
+
+        // Another file saves the edit first.
+        first().click();
+        type(area(), "# Design drafted");
+        item("recap.md").click();
+        await shows("recap.md", viewing);
+        check("switching files saved the edit", find("design.md").content === withHeading("# Design drafted"));
+        item("design.md").click();
+        await shows("design.md", () => viewing() && first().textContent === "Design drafted");
+
+        // An edit that can't be saved keeps the file open.
+        S.failSaves = 5;
+        first().click();
+        type(area(), "# Design draft");
         clearToast();
         location.hash = "#file=note.md";
-        await until("the switch is refused", () => toastText() === "Save or cancel your edit to design.md first.");
-        check("the edit stays", area()?.value === "Half typed" && crumb() === "Editing design.md");
+        const refused = "Couldn't save design.md, so it stays open.";
+        await until("the hash switch is refused", () => toastText() === refused);
         check("the hash goes back to the file being edited", location.hash === "#file=design.md");
+        check("the edit stays", crumb() === "Editing design.md" && first().textContent === "Design draft");
         clearToast();
         item("recap.md").click();
-        check("so does a pick in the list", toastText() === "Save or cancel your edit to design.md first." && area()?.value === "Half typed");
+        await until("so is a pick in the list", () => toastText() === refused);
+        check("and the file stays", crumb() === "Editing design.md" && current().join() === "design.md");
         clearToast();
         $('[data-act="aw-new"]').click();
-        check("and New note", toastText() === "Save or cancel your edit to design.md first." && area()?.value === "Half typed" && !$("#aw-new-name"));
+        await until("and New note", () => toastText() === refused);
+        check("without the form", !$("#aw-new-name") && crumb() === "Editing design.md");
+        S.failSaves = 0;
+        $('[data-act="aw-save-retry"]').click();
+        const draft = withHeading("# Design draft");
+        await until("it saves once it can", () => viewing() && find("design.md").content === draft);
 
-        // Escape drops an edit only while nothing was typed.
-        press(area(), "Escape");
-        check("Escape previews typed text without dropping it", !area() && first().textContent === "Half typed" && toastText().startsWith("Your edit isn't saved."));
-        $('[data-act="aw-cancel"]').click();
-        await shows("design.md", () => viewing() && $(".aw-md")?.textContent.includes("More."));
-        check("Cancel drops the edit", !$(".aw-md").textContent.includes("Half typed"));
-        first().click();
-        press(area(), "Escape");
-        check("Escape with nothing typed leaves the editor", viewing());
-
-        // A worker wrote the file during the edit: the save is refused, the text kept; saving again replaces it.
+        // A worker wrote the file during the edit: saving waits for a choice.
         first().click();
         put("design.md", "# Design\n\nA worker's version.");
-        area().value = "# Design\n\nMine.";
-        $('[data-act="aw-save"]').click();
-        await until("the conflict is explained", () => toastText().includes("changed while you edited it"));
-        check("the text is kept after a conflict", area()?.value === "# Design\n\nMine." && crumb() === "Editing design.md");
-        check("Save is usable again", !$('[data-act="aw-save"]').disabled);
-        $('[data-act="aw-save"]').click();
-        await until("the second save goes through", () => viewing() && $(".aw-md")?.textContent.includes("Mine."));
-        check("the second save is based on the worker's version", posts().at(-1)?.body.base === "# Design\n\nA worker's version.");
+        type(area(), "# Design\n\nMine.");
+        $(".aw-body").focus();
+        await until("the conflict is explained", () => saveText() === "design.md changed while you edited it" && !!$('[data-act="aw-keep"]') && !!$('[data-act="aw-theirs"]'));
+        check("the worker's version stays until the choice", find("design.md").content === "# Design\n\nA worker's version." && crumb() === "Editing design.md");
+        sent = posts().length;
+        await sleep(SAVE_PAUSE);
+        check("no save goes out while it waits", posts().length === sent);
+        $('[data-act="aw-keep"]').click();
+        await until("Keep mine saves over it", () => viewing() && $(".aw-md")?.textContent.includes("Mine."));
+        check("the save is based on the worker's version", posts().at(-1)?.body.base === "# Design\n\nA worker's version.");
         check("the file holds the full draft", find("design.md").content === draft.replace("# Design draft", "# Design\n\nMine."));
+
+        first().click();
+        put("design.md", "# Design\n\nTheirs.");
+        type(area(), "# Mine again");
+        $(".aw-body").focus();
+        await until("another conflict", () => !!$('[data-act="aw-theirs"]'));
+        $('[data-act="aw-theirs"]').click();
+        await until("Use the saved one shows the worker's version", () => viewing() && $(".aw-md")?.textContent.includes("Theirs."));
+        check("and drops the edit", !$(".aw-md").textContent.includes("Mine again") && find("design.md").content === "# Design\n\nTheirs." && saveText() === "");
+
+        // Plain text saves the same way.
+        item("data.json").click();
+        await shows("data.json", () => $(".aw-pre"));
+        first().click();
+        check("plain text opens as one block", area()?.value === '{ "a": 1 }' && area().getAttribute("aria-label") === "Text of data.json");
+        type(area(), '{ "a": 2 }');
+        press(area(), "Escape");
+        await until("plain text saves", () => viewing() && find("data.json").content === '{ "a": 2 }' && $(".aw-pre")?.textContent === '{ "a": 2 }');
 
         // The Workspace made a note and asks for its editor.
         put("plan.md", "# Plan\n");
@@ -408,7 +541,8 @@ function windowSteps(task) {
         const mediaBlock = $(".aw-md video").closest(".aw-block");
         press(mediaBlock, "Enter");
         check("editing sees the original media Markdown", area()?.value === "[Play demo](Walk%20through.webm)" && $$(".aw-md video").length === 1);
-        $('[data-act="aw-cancel"]').click();
+        press(area(), "Escape");
+        check("closing it untouched writes nothing", viewing() && find("media.md").content === source);
 
         item("shot.png").click();
         await shows("shot.png", () => $(".aw-img")?.complete && $(".aw-img").naturalWidth > 0);
@@ -454,14 +588,13 @@ function windowSteps(task) {
 
         // ---- the task is removed during an edit ----
         first().click();
-        area().value = "Keep me";
+        type(area(), "Keep me");
         S.gone = true;
         clearToast();
         window.dispatchEvent(new Event("focus"));
         await until("the edit hears the task is gone", () => toastText().startsWith("This task was removed"));
         check("the full unsaved Markdown stays to copy", area()?.value === "Keep me\n\nDecisions go here." && area().readOnly);
-        $('[data-act="aw-cancel"]').click();
-        check("Cancel shows the task is gone", $(".cw-state-title")?.textContent === "This task is gone" && !!$('[data-act="aw-close"]'));
+        check("the head says it's unsaved, with Close window", crumb() === "Unsaved note.md" && !!$('.aw-head [data-act="aw-close"]') && !$(".aw-askpill"));
         check("the title drops the task", document.title === "Artifacts \u00b7 Devis");
         const after = calls.length;
         window.dispatchEvent(new Event("focus"));

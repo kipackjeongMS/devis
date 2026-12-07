@@ -46,7 +46,8 @@ export interface AskQueueContext {
 
 export interface AskQueue {
   sending(): boolean;
-  askPassage(passage: ArtifactPassage, anchor: HTMLElement): void;
+  /** `at` places the box, under selected text; it opens under `anchor` otherwise, and focus goes back to `anchor`. */
+  askPassage(passage: ArtifactPassage, anchor: HTMLElement, at?: DOMRect): void;
   /** After the host re-renders or re-selects the tree. */
   syncTree(): void;
   /** After the host replaces the diff body. */
@@ -1803,10 +1804,10 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
 
   return {
     sending: () => sending,
-    askPassage(passage, anchor): void {
+    askPassage(passage, anchor, at): void {
       const key = ctx.currentKey();
       const file = key && refFor(key);
-      if (file && ctx.artifacts) openPopover({ kind: "passage", label: "selected passage", file, ...passage }, anchor, anchor.getBoundingClientRect());
+      if (file && ctx.artifacts) openPopover({ kind: "passage", label: "selected passage", file, ...passage }, anchor, at ?? anchor.getBoundingClientRect());
     },
     syncTree,
     afterDiff(): void {
