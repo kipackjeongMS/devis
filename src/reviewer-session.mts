@@ -23,7 +23,7 @@ import { askAside, type AsideTurn } from "./chat-commands.mjs";
 import { askFork, type ForkOptions } from "./side-sessions.mjs";
 import { getMeta, setMeta } from "./jarvis-store.mjs";
 import { sessionModelState, switchSessionModel, type ModelSelection } from "./models.mjs";
-import { chatMessagesFromEvents, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
+import { chatMessagesFromEvents, type ChatImage, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
 import type { WorkItem } from "./service-files.mjs";
 
 // Strict UUID. Session ids are only ever read from the review store, but a
@@ -321,10 +321,10 @@ export function sendReviewerChat(sessionId: string, scope: ReviewerScope, text: 
 }
 
 /** Fork the PR's reviewer context with the same scoped tools and permission policy. */
-export async function askReviewerAside(sessionId: string, scope: ReviewerScope, question: string, history: AsideTurn[] = [], thread?: unknown, settings?: ForkOptions): Promise<string> {
+export async function askReviewerAside(sessionId: string, scope: ReviewerScope, question: string, history: AsideTurn[] = [], thread?: unknown, settings?: ForkOptions, images: readonly ChatImage[] = []): Promise<string> {
     const id = asReviewerSessionId(sessionId);
     if (!id) throw new Error("invalid reviewer session id");
-    return askAside(await acquire(id, scope), question, async () => reviewerConfig(scope), thread, history, settings);
+    return askAside(await acquire(id, scope), question, async () => reviewerConfig(scope), thread, history, settings, images);
 }
 
 /** Serialize finding turns separately from the main reviewer and /btw. Each finding resumes its own child. */

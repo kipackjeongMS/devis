@@ -148,6 +148,19 @@ assert.ok(capped.length <= 10 && capped.length >= 1);
 assert.ok(capped.every((t) => t.answer.length <= 8_000), "each answer is clipped");
 assert.ok(capped.reduce((n, t) => n + t.question.length + t.answer.length, 0) <= 20_000, "the whole is capped");
 assert.equal(capped.at(-1).question, "q11", "the newest are kept");
+// A question keeps its images; as history, a new fork is told they were there.
+const pic = { id: "a".repeat(32) + ".png", name: "pic.png" };
+const looked = newSideThread("s9");
+const withImage = addSideTurn(looked, "what's this?", [pic]);
+const imageOnly = addSideTurn(looked, "", [pic, pic]);
+assert.deepEqual(withImage.images, [pic]);
+assert.equal("images" in addSideTurn(looked, "plain?"), false, "no images: none kept");
+Object.assign(withImage, { state: "done", answer: "A chart." });
+Object.assign(imageOnly, { state: "done", answer: "Two charts." });
+assert.deepEqual(sideHistory(looked.turns, 99), [
+    { question: "what's this?\n[An image was attached here.]", answer: "A chart." },
+    { question: "[2 images were attached here.]", answer: "Two charts." },
+]);
 
 // Earlier exchanges are only a fallback when a retained fork has expired.
 assert.equal(asidePrompt("Alone?", []), "Alone?");
@@ -160,6 +173,7 @@ assert.deepEqual(asideHistory("nope"), []);
 await assert.rejects(askReviewerAside("not-a-session", {}, "Why?"), /invalid reviewer session id/);
 const chatUi = await readFile(new URL("../web/src/reviewerChat.ts", import.meta.url), "utf8");
 assert.match(chatUi, /\/api\/reviewer-chat\/btw/);
+assert.match(chatUi, /reviewer-chat\/btw", \{[^}]*\.\.\.\(images\.length \? \{ images \} : \{\}\)/, "the reviewer's side chat sends its images");
 assert.match(chatUi, /return side\.ask\([^;\n]*\);\s*\}\s*if \(pending\) return;/, "a side question goes out even while the reviewer replies");
 assert.match(chatUi, /new SideChat\(/, "side questions go to the side chat panel, not the conversation");
 

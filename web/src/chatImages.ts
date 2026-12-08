@@ -269,7 +269,10 @@ export function wireImages(pane: ImagePane, host: ImageHost): void {
   });
   pane.root.addEventListener("click", (e) => {
     const open = (e.target as HTMLElement).closest<HTMLElement>("[data-image]");
-    if (open) openImageViewer({ id: open.dataset.image!, name: open.dataset.imageName || "" }, open);
+    // A pane inside another (the side chat in a chat) opens it once: the inner one claims the click.
+    if (!open || e.defaultPrevented) return;
+    e.preventDefault();
+    openImageViewer({ id: open.dataset.image!, name: open.dataset.imageName || "" }, open);
   });
 }
 

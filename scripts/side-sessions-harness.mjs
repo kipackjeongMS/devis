@@ -27,7 +27,7 @@ const config = async () => ({
 let started;
 const waiting = new Promise((resolve) => { started = resolve; });
 let cancelled = false;
-const { forks, released, removed } = fakeAsides(async (_parent, prompt, options, id, fork) => {
+const { forks, released, removed, sent } = fakeAsides(async (_parent, prompt, options, id, fork) => {
     assert.deepEqual(options.mcpServers, (await config()).mcpServers);
     assert.deepEqual(options.skillDirectories, ["fixture-skills"]);
     if (prompt === "Second") assert.equal(options.model, "parent-model", "repainting the parent cannot switch an existing fork");
@@ -61,6 +61,11 @@ try {
     assert.deepEqual(released, [child, child], "follow-up resumed the same child without re-sending history");
     await askFork(parent, config, "Local", ticket, "Local", { selection: { model: "local-model", effort: "high" } });
     assert.equal(parentModel, "changed-parent");
+    // Images go to the fork as file attachments with the question; a question without them carries none.
+    const shot = [{ type: "file", path: "C:\\images\\shot.png", displayName: "shot.png" }];
+    await askFork(parent, config, "Look", ticket, "Look", { attachments: shot });
+    assert.deepEqual(sent.at(-1), { id: child, prompt: "Look", attachments: shot });
+    assert.equal(sent.find((s) => s.prompt === "Local").attachments, undefined);
     const other = { ...parent, sessionId: randomUUID() };
     await assert.rejects(askFork(other, config, "Crossed", ticket), /different or closed/);
     await endAsideThread(other.sessionId, ticket);

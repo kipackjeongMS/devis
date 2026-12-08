@@ -7229,6 +7229,8 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .chat-quote-words { display: -webkit-box; flex: 1 1 auto; min-width: 0; margin-top: 1px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .chat-quote-draft .icon-btn { flex: none; width: 22px; height: 22px; }
 .side-chat > .chat-quote-draft { margin: 6px 10px 0; }
+.side-chat > .side-chat-tray { padding: 6px 10px 0; }
+.side-chat-form .chat-attach { flex: none; width: 28px; height: 28px; }
 .rev-chat > .chat-quote-draft { margin: 0 16px 8px; }
 .chat-att { position: relative; width: 64px; height: 64px; overflow: hidden; border: 1px solid var(--stroke-card); border-radius: 8px; background: var(--well); }
 .chat-att img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -7257,6 +7259,7 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .chat-att-x svg.ic { width: 12px; height: 12px; }
 /* Files dragged over the box: let go to attach them. */
 .chat-compose.drop { border-color: var(--accent); background: var(--accent-tint); }
+.side-chat-form.drop .side-chat-input { border-color: var(--accent); background: var(--accent-tint); }
 .chat-attach svg.ic { width: 15px; height: 15px; }
 /* One image at full size over everything; Escape or a click outside closes it. No blur (see the Lean Rule). */
 .img-view {

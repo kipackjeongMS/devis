@@ -3,12 +3,15 @@
 // but neither joins it, so the thread lives only on this page.
 
 import type { ReviewReceipt } from "./reviewPreview.js";
+import type { ChatImage } from "./chatImages.js";
 
 /** One side question and its answer. */
 export interface SideTurn {
   reviews?: ReviewReceipt[];
   id: number;
   question: string;
+  /** Images sent with the question; absent when none. */
+  images?: ChatImage[];
   /** Empty until it's answered. */
   answer: string;
   error: string;
@@ -64,9 +67,9 @@ export function sideThreadFor(current: SideThread | undefined, owner: string): S
   return newSideThread(owner);
 }
 
-/** Add a question to the end of the thread, to be asked when the ones before it are answered. */
-export function addSideTurn(thread: SideThread, question: string): SideTurn {
-  const turn: SideTurn = { id: ++thread.seq, question, answer: "", error: "", state: "queued" };
+/** Add a question (with any images) to the end of the thread, to be asked when the ones before it are answered. */
+export function addSideTurn(thread: SideThread, question: string, images: readonly ChatImage[] = []): SideTurn {
+  const turn: SideTurn = { id: ++thread.seq, question, answer: "", error: "", state: "queued", ...(images.length ? { images: [...images] } : {}) };
   thread.turns = [...thread.turns, turn].slice(-SIDE_TURNS_KEPT);
   return turn;
 }
@@ -82,13 +85,21 @@ export function sideBusy(thread: SideThread): boolean {
   return thread.turns.some((t) => t.state === "asking" || t.state === "queued");
 }
 
+/** A turn's question as history. Its images don't go again, so a new fork is told they were there. */
+function askedText(t: SideTurn): string {
+  const n = t.images?.length || 0;
+  if (!n) return t.question;
+  const note = n === 1 ? "[An image was attached here.]" : `[${n} images were attached here.]`;
+  return t.question ? `${t.question}\n${note}` : note;
+}
+
 /** The answered exchanges before turn `id`, newest kept within the caps, to send with it. */
 export function sideHistory(turns: readonly SideTurn[], id: number): AsideTurn[] {
   const clip = (text: string) => (text.length > HISTORY_FIELD_MAX ? text.slice(0, HISTORY_FIELD_MAX - 1).trimEnd() + "…" : text);
   const done = turns
     .filter((t) => t.id < id && t.state === "done" && t.answer)
     .slice(-HISTORY_TURNS)
-    .map((t) => ({ question: clip(t.question), answer: clip(t.answer) }));
+    .map((t) => ({ question: clip(askedText(t)), answer: clip(t.answer) }));
   let total = done.reduce((n, t) => n + t.question.length + t.answer.length, 0);
   while (done.length > 1 && total > HISTORY_MAX) {
     const dropped = done.shift()!;

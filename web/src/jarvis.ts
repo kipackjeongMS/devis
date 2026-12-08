@@ -1204,8 +1204,8 @@ function showLeadSide(): void {
     owner,
     name: "Devis",
     configuration: leadPickerState,
-    ask: (question, history, thread, selection) =>
-      postJSON("/api/jarvis/lead/btw", { question, history, thread, owner, selection }, { timeoutMs: 0 }),
+    ask: (question, history, thread, selection, images) =>
+      postJSON("/api/jarvis/lead/btw", { question, history, thread, owner, selection, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
   });
 }
 
@@ -1216,12 +1216,14 @@ function showLeadSide(): void {
 async function sendToLead(text: string, how: "send" | "now" = "send"): Promise<void> {
   const aside = asideQuestion(text);
   if (aside !== null) {
+    // The tray's images go with the side question, or wait in the side chat's tray for one.
+    if (leadDraft?.uploading) return toast("An image is still uploading. Ask once it's in.", "err");
     leadPane.input.value = "";
     autoSize(leadPane.input);
     leadSlash.hide();
     syncSlashHint();
     // A quoted passage goes with the side question.
-    return leadSide.ask(aside ? withQuote(leadQuote.take(), aside) : aside);
+    return leadSide.ask(aside ? withQuote(leadQuote.take(), aside) : aside, leadDraft?.take() || []);
   }
   const intent = composerIntent(text);
   const typed = intent.kind === "empty" ? "" : intent.text;

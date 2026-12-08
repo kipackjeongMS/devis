@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { setAsideRuntime } from "../side-sessions.mjs";
 
-/** Separate child handles over a retained transcript; never send a test question to its parent. */
+/** Separate child handles over a retained transcript; never send a test question to its parent. `sent` lists each message a fork got. */
 export function fakeAsides(answer = async (parent, question) => {
     parent.asides.push(question);
     if (parent.asideFails) throw parent.asideFails;
     return `Aside: ${question}`;
 }) {
-    const forks = new Map(), removed = [], released = [];
+    const forks = new Map(), removed = [], released = [], sent = [];
     setAsideRuntime({
         async fork(parent) {
             const id = randomUUID();
@@ -32,8 +32,9 @@ export function fakeAsides(answer = async (parent, question) => {
                         },
                     },
                 },
-                async sendAndWait({ prompt }) {
+                async sendAndWait({ prompt, attachments }) {
                     fork.prompts.push(prompt);
+                    sent.push({ id, prompt, attachments });
                     return { data: { content: await Promise.race([answer(fork.parent, prompt, config, id, fork), stopped]) } };
                 },
                 async abort() { abort(""); },
@@ -45,5 +46,5 @@ export function fakeAsides(answer = async (parent, question) => {
             removed.push(id);
         },
     });
-    return { forks, removed, released };
+    return { forks, removed, released, sent };
 }

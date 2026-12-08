@@ -15,7 +15,7 @@ const images = await import("../chat-images.mjs");
 const prsModule = await import("../jarvis-prs.mjs");
 const { closeDb } = await import("../store.mjs");
 const { fakeAsides } = await import("./fake-aside.mjs");
-fakeAsides();
+const asideRuntime = fakeAsides();
 
 // PRs a worker creates are read from a fake ADO; git finds no repository.
 const fakePrs = new Map();
@@ -755,6 +755,15 @@ try {
     assert.match(followUp.answer, /^Aside: Earlier side questions[\s\S]*Q: what's left\?\nA: Tests\.[\s\S]*follow-up: and after that\?$/);
     assert.equal(live.sent.length, sentBefore, "a side chat question isn't sent");
     await assert.rejects(workers.askWorkerAside(plain.sessionId, "", []), /\/btw needs a question/);
+    // Images go with a side question as files; images alone ask the fork to look at them.
+    const sideBytes = Buffer.alloc(64, 31);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(sideBytes);
+    const sideShot = await images.saveImage({ data: sideBytes.toString("base64"), name: "side.png" });
+    const sideAnswer = await workers.askWorkerAside(plain.sessionId, "", [], undefined, undefined, [{ id: sideShot.id, name: "side.png" }]);
+    assert.equal(sideAnswer.answer, "Aside: Take a look at the attached image.");
+    assert.deepEqual(asideRuntime.sent.at(-1).attachments, [{ type: "file", path: images.imagePath(sideShot.id), displayName: "side.png" }]);
+    await assert.rejects(workers.askWorkerAside(plain.sessionId, "look?", [], undefined, undefined, [{ id: "..\\reviews.db" }]), /isn't one the app saved/);
+    assert.equal(live.sent.length, sentBefore, "side questions with images aren't sent to the worker");
     await assert.rejects(workers.askWorkerAside("nobody", "hi?", []), /./);
     live.history = [];
 

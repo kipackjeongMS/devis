@@ -14,7 +14,7 @@ const lead = await import("../jarvis-lead.mjs");
 const images = await import("../chat-images.mjs");
 const { closeDb } = await import("../store.mjs");
 const { fakeAsides } = await import("./fake-aside.mjs");
-fakeAsides();
+const asideRuntime = fakeAsides();
 
 async function until(check, label, ms = 3000) {
     const end = Date.now() + ms;
@@ -736,6 +736,12 @@ try {
     });
     assert.match(cmdLead.asides.at(-1), /Q: what did I ask\?\nA: Aside\.[\s\S]*follow-up: and then\?$/);
     await assert.rejects(lead.askLeadAside("  ", []), /\/btw needs a question/);
+    // Images go with a side question as files; images alone ask the fork to look at them.
+    assert.deepEqual(await lead.askLeadAside("", [], undefined, undefined, undefined, [{ id: shot.id, name: "shot.png" }]), {
+        answer: "Aside: Take a look at the attached image.",
+    });
+    assert.deepEqual(asideRuntime.sent.at(-1).attachments, [{ type: "file", path: images.imagePath(shot.id), displayName: "shot.png" }]);
+    await assert.rejects(lead.askLeadAside("look?", [], undefined, undefined, undefined, [{ id: "..\\reviews.db" }]), /isn't one the app saved/);
     assert.deepEqual([cmdLead.events.length, cmdLead.prompts.length], [eventsBefore, promptsBefore], "side chat questions aren't sent or saved");
     // /model is the app's: Current is what the session runs, then a switch.
     cmdLead.model = "claude-y";

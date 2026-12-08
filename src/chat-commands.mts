@@ -7,6 +7,8 @@ import { askFork, type ForkOptions } from "./side-sessions.mjs";
 import type { ReviewReceipt } from "./worker-review.mjs";
 import type { ModelSelection, ModelState } from "./models.mjs";
 import { JarvisError } from "./jarvis-store.mjs";
+import { imageAttachments, type ChatImage } from "./chat-images.mjs";
+import { promptFor } from "./chat-transcript.mjs";
 
 export interface ChatCommand {
     name: string;
@@ -147,11 +149,15 @@ export function asidePrompt(question: string, history: AsideTurn[]): string {
     ].join("\n\n");
 }
 
-/** A new fork takes the parent's saved context; a retained fork already has its side exchanges. */
-export async function askAside(session: CopilotSession, question: string, config: () => Promise<ResumeSessionConfig>, thread?: unknown, history: AsideTurn[] = [], settings?: ForkOptions): Promise<string> {
-    const asked = question.trim();
+/**
+ * A new fork takes the parent's saved context; a retained fork already has its side exchanges.
+ * `images` (checked with requestImages) go as file attachments; images alone ask the session to look at them.
+ */
+export async function askAside(session: CopilotSession, question: string, config: () => Promise<ResumeSessionConfig>, thread?: unknown, history: AsideTurn[] = [], settings?: ForkOptions, images: readonly ChatImage[] = []): Promise<string> {
+    const asked = promptFor(question, images);
     if (!asked) throw new JarvisError("/btw needs a question.");
-    return askFork(session, config, asked, thread, asidePrompt(asked, history), settings);
+    const attachments = images.length ? { attachments: imageAttachments(images) } : {};
+    return askFork(session, config, asked, thread, asidePrompt(asked, history), { ...settings, ...attachments });
 }
 
 export async function asideReply(selection: ModelSelection | undefined, run: (settings: ForkOptions) => Promise<string>) {

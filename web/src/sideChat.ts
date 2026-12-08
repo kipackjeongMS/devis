@@ -6,12 +6,18 @@
 // worker switch, a repaint that rebuilds the reviewer chat). They go with a new side chat, a new
 // session behind the chat, the host dropping them, or a reload. An answer for a dropped thread
 // is thrown away when it lands.
+//
+// Images go with a side question as with a message: pasted, dropped or attached in the panel's
+// box, or carried over from the chat's tray by "/btw". Each thread keeps its own tray.
 
 import { esc } from "./util.js";
 import { postJSON } from "./api.js";
 import { icon } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
+import { patchHtml } from "./patch.js";
+import { toast } from "./toast.js";
 import { autoSize } from "./chatPane.js";
+import { IMAGE_TYPES, ImageDraft, messageImagesHtml, paintTray, uploadWith, wireImages, type ChatImage, type DraftImage } from "./chatImages.js";
 import { quotedWordsHtml, withQuote } from "./chatQuote.js";
 import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
 import { copyReview, reviewReceiptHtml, type ReviewReceipt } from "./reviewPreview.js";
@@ -36,9 +42,15 @@ export interface SideChatTarget {
   owner: string;
   /** Who answers, as the panel names it, like "Devis". */
   name: string;
-  /** Ask the session: the question with the thread's earlier exchanges. Resolves to the answer. */
   configuration(): Configuration;
-  ask(question: string, history: AsideTurn[], thread: string, selection: Choice): Promise<{ answer: string; reviews?: ReviewReceipt[] } & Partial<Running>>;
+  /** Ask the session: the question and its images, with the thread's earlier exchanges. Resolves to the answer. */
+  ask(
+    question: string,
+    history: AsideTurn[],
+    thread: string,
+    selection: Choice,
+    images: ChatImage[]
+  ): Promise<{ answer: string; reviews?: ReviewReceipt[] } & Partial<Running>>;
 }
 
 interface Thread extends SideThread {
@@ -48,9 +60,12 @@ interface Thread extends SideThread {
   sending?: Choice;
   /** Part of an answer quoted for the next question. */
   quote?: string;
+  /** Images waiting to go with the next question; made on first use. */
+  images?: ImageDraft;
 }
 
 const threads = new Map<string, Thread>();
+const uploadImage = uploadWith((path, body) => postJSON(path, body));
 /** Chats with a question out: one at a time each, since the server answers one per session. */
 const asking = new Set<string>();
 const panels = new Set<SideChat>();
@@ -60,6 +75,7 @@ export function dropSideChat(key: string): void {
   const thread = threads.get(key);
   if (!thread) return;
   threads.delete(key);
+  thread.images?.release(thread.images.items);
   if (thread.turns.length) void postJSON("/api/btw/end", { owner: thread.owner, thread: thread.id }).catch((e) => console.warn("Side chat cleanup:", e));
   repaint(key);
 }
@@ -76,6 +92,11 @@ function repaint(key: string): void {
   }
 }
 
+/** The thread's tray, made the first time an image comes. */
+function trayOf(key: string, thread: Thread): ImageDraft {
+  return (thread.images ??= new ImageDraft(uploadImage, () => repaint(key)));
+}
+
 /** Ask the thread's next question when none is out. */
 function pump(key: string): void {
   const thread = threads.get(key);
@@ -88,7 +109,7 @@ function pump(key: string): void {
   asking.add(key);
   repaint(key);
   thread
-    .ask(turn.question, sideHistory(thread.turns, turn.id), thread.id, turnChoice(settings, true))
+    .ask(turn.question, sideHistory(thread.turns, turn.id), thread.id, turnChoice(settings, true), turn.images || [])
     .then(
       (reply) => {
         if ("currentModel" in reply) Object.assign(settings, { currentModel: reply.currentModel, currentEffort: reply.currentEffort });
@@ -105,7 +126,7 @@ function pump(key: string): void {
 }
 
 function turnHtml(t: SideTurn, name: string): string {
-  const question = `<div class="chat-msg user side-chat-q">${quotedWordsHtml(t.question)}</div>`;
+  const question = `<div class="chat-msg user side-chat-q${t.images?.length ? " has-imgs" : ""}">${messageImagesHtml(t.images)}${quotedWordsHtml(t.question)}</div>`;
   if (t.state === "done") return `${question}${(t.reviews || []).map(r => `<div class="chat-msg assistant">${reviewReceiptHtml(r)}</div>`).join("")}<div class="chat-msg assistant md" data-turn="${t.id}"></div>`;
   if (t.state === "error") {
     return `${question}<div class="chat-out err"><p>${esc(t.error)}</p><button type="button" class="btn sm" data-aside="retry" data-turn="${t.id}">Ask again</button></div>`;
@@ -123,6 +144,7 @@ export class SideChat {
   private readonly pill: HTMLButtonElement;
   private readonly log: HTMLElement;
   private readonly input: HTMLTextAreaElement;
+  private readonly tray: HTMLElement;
   private readonly note: HTMLElement;
   private readonly fresh: HTMLButtonElement;
   private readonly quote: QuoteDraft;
@@ -146,9 +168,12 @@ export class SideChat {
       </header>
       <div class="side-chat-log" role="log" aria-live="polite" tabindex="0"></div>
       <div class="chat-tools"></div>
+      <div class="chat-tray side-chat-tray" role="list" aria-label="Images to send" hidden></div>
       <form class="side-chat-form">
         <textarea class="side-chat-input" rows="1" data-max="160" spellcheck="true" aria-label="Ask a side question"
           placeholder="Ask a side question… (Enter to ask, Shift+Enter for a new line)"></textarea>
+        <button type="button" class="icon-btn sm chat-attach" title="Attach images (or paste or drop them in)" aria-label="Attach images">${icon("image")}</button>
+        <input type="file" class="chat-file" accept="${IMAGE_TYPES.join(",")}" multiple hidden tabindex="-1">
         <button type="submit" class="btn sm accent">Ask</button>
       </form>`;
     this.pill = document.createElement("button");
@@ -158,13 +183,25 @@ export class SideChat {
     this.pill.hidden = true;
     this.log = this.el.querySelector(".side-chat-log")!;
     this.input = this.el.querySelector(".side-chat-input")!;
+    this.tray = this.el.querySelector(".side-chat-tray")!;
     this.note = this.el.querySelector(".side-chat-note")!;
     this.fresh = this.el.querySelector('[data-aside="new"]')!;
     this.quote = new QuoteDraft(this.input, (quote) => {
       const thread = this.thread();
       if (thread) thread.quote = quote;
     });
-    this.el.querySelector(".side-chat-form")!.before(this.quote.el);
+    this.tray.before(this.quote.el);
+    const form = this.el.querySelector<HTMLFormElement>(".side-chat-form")!;
+    wireImages(
+      { root: this.el, form, input: this.input, tray: this.tray, attach: this.el.querySelector(".chat-attach")!, file: this.el.querySelector(".chat-file")! },
+      {
+        draft: () => {
+          const thread = this.thread();
+          return thread ? trayOf(this.key, thread) : null;
+        },
+        refused: (problems) => toast(problems.join(" "), "err"),
+      }
+    );
     quoteReplies({
       log: this.log,
       replies: ".chat-msg.assistant.md",
@@ -186,7 +223,7 @@ export class SideChat {
     host.append(this.el, this.pill);
     this.el.addEventListener("click", (e) => this.onClick(e));
     this.pill.addEventListener("click", () => this.open());
-    this.el.querySelector("form")!.addEventListener("submit", (e) => {
+    form.addEventListener("submit", (e) => {
       e.preventDefault();
       e.stopPropagation();
       this.submit();
@@ -228,18 +265,29 @@ export class SideChat {
     this.paint();
   }
 
-  /** "/btw question" from the chat's box: open the panel, and ask the question when there is one. */
-  ask(question: string): void {
+  /**
+   * "/btw" from the chat's box, with the images taken from its tray: open the panel and ask the
+   * question with them. With no question, the images wait in the panel's tray for one.
+   */
+  ask(question: string, images: readonly DraftImage[] = []): void {
     // Dropped (Start over) and not shown again yet: a new thread for the same chat.
     if (this.target && !this.thread()) this.show(this.target);
     const thread = this.thread();
     if (!thread) return;
     thread.open = true;
     thread.settings ??= snapshot(this.target?.configuration());
-    if (question) addSideTurn(thread, question);
+    if (question) this.post(thread, question, images);
+    else if (images.length) trayOf(this.key, thread).restore(images);
     repaint(this.key);
     if (question) pump(this.key);
     this.input.focus();
+  }
+
+  /** Queue a question (it may be images alone). The chat shows the saved images, so the previews go. */
+  private post(thread: Thread, question: string, images: readonly DraftImage[]): void {
+    const sent: ChatImage[] = images.filter((d) => d.id).map((d) => ({ id: d.id!, name: d.name }));
+    addSideTurn(thread, question, sent);
+    if (images.length) trayOf(this.key, thread).release(images);
   }
 
   open(): void {
@@ -278,6 +326,7 @@ export class SideChat {
       this.sig = "";
     }
     if (this.quote.value !== (thread.quote || "")) this.quote.set(thread.quote || "");
+    paintTray(this.tray, thread.images ?? null, patchHtml);
     const opening = this.el.hidden && thread.open;
     this.el.hidden = !thread.open;
     this.paintPicker();
@@ -312,13 +361,19 @@ export class SideChat {
   private submit(): void {
     const thread = this.thread();
     const text = this.input.value.trim();
-    if (!thread || !text) return;
+    const tray = thread?.images;
+    if (!thread || (!text && !tray?.items.length)) return;
+    if (tray?.uploading) return toast("An image is still uploading. Ask once it's in.", "err");
     // "/btw question" here too reads as the question.
     const question = asideQuestion(text) ?? text;
     this.input.value = "";
     thread.draft = "";
     autoSize(this.input);
-    if (question) this.ask(withQuote(this.quote.take(), question));
+    const images = tray?.take() || [];
+    if (!question && !images.length) return;
+    this.post(thread, withQuote(this.quote.take(), question), images);
+    this.open();
+    pump(this.key);
   }
 
   private onClick(e: MouseEvent): void {
@@ -329,11 +384,17 @@ export class SideChat {
     const act = button.dataset.aside;
     if (act === "close") return this.close();
     if (act === "new" && this.target) {
+      // What's typed and the tray carry over to the new thread.
       const draft = thread?.draft || "";
+      const images = thread?.images;
+      if (thread) thread.images = undefined;
       dropSideChat(this.target.key);
       this.show(this.target);
       const next = this.thread();
-      if (next) next.draft = this.input.value = draft;
+      if (next) {
+        next.draft = this.input.value = draft;
+        next.images = images;
+      }
       return this.open();
     }
     if (act === "retry" && thread) {

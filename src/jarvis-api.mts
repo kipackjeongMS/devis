@@ -705,7 +705,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         // The side chat (/btw): answered beside any turn in flight, and not saved to the session.
         if (p === "/api/jarvis/workers/btw" && post) {
             const b = await readBody(req);
-            return sendJson(res, 200, await askWorkerAside(b?.sessionId, b?.question, b?.history, b?.thread, b?.selection));
+            return sendJson(res, 200, await askWorkerAside(b?.sessionId, b?.question, b?.history, b?.thread, b?.selection, b?.images));
         }
 
         // ---- the codebase: repos workers get worktrees of, cloned under the Jarvis folder ----
@@ -780,7 +780,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         }
         if (p === "/api/jarvis/lead/btw" && post) {
             const b = await readBody(req);
-            return sendJson(res, 200, await askLeadAside(b?.question, b?.history, b?.thread, b?.owner, b?.selection));
+            return sendJson(res, 200, await askLeadAside(b?.question, b?.history, b?.thread, b?.owner, b?.selection, b?.images));
         }
 
         return sendJson(res, 404, { error: "no such endpoint" });

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { CopilotSession, ResumeSessionConfig } from "@github/copilot-sdk";
+import type { CopilotSession, MessageOptions, ResumeSessionConfig } from "@github/copilot-sdk";
 import { explainCopilotError, getCopilotClient, replyText, sendAndSettle } from "./copilot-runtime.mjs";
 import { chatMessagesFromEvents, type EventLike } from "./chat-transcript.mjs";
 import { JarvisError, setMeta, savedAsideForks } from "./jarvis-store.mjs";
@@ -111,6 +111,8 @@ export interface ForkOptions {
     selection?: ModelSelection;
     onModel?: (state: ModelState) => void;
     lane?: Thread["lane"];
+    /** Images the user sent with this question, as files the runtime reads. */
+    attachments?: MessageOptions["attachments"];
 }
 
 async function run(t: Thread, parent: CopilotSession, config: () => Promise<ResumeSessionConfig>, question: string, initialPrompt: string, settings: ForkOptions): Promise<string> {
@@ -153,7 +155,8 @@ async function run(t: Thread, parent: CopilotSession, config: () => Promise<Resu
         t.selection = choice;
         if (settings.onModel) settings.onModel(await sessionModelState(session));
         stop.signal.throwIfAborted();
-        const answer = replyText(await sendAndSettle(session, { prompt: fresh ? initialPrompt : question }, TURN_MS, {
+        const attachments = settings.attachments?.length ? { attachments: settings.attachments } : {};
+        const answer = replyText(await sendAndSettle(session, { prompt: fresh ? initialPrompt : question, ...attachments }, TURN_MS, {
             signal: stop.signal, waiting: () => scope.waiting > 0,
         }));
         stop.signal.throwIfAborted();

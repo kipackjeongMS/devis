@@ -78,6 +78,7 @@ import { pipelineRunOptions } from "./jarvis-validation.mjs";
 import { notePrActivity, rememberPrs } from "./jarvis-today.mjs";
 import { JarvisError, recordEvent } from "./jarvis-store.mjs";
 import { asideHistory, asideReply } from "./chat-commands.mjs";
+import { requestImages } from "./chat-images.mjs";
 import { endAsideThread } from "./side-sessions.mjs";
 import {
     getPrDescriptionImage,
@@ -620,7 +621,8 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
         if (p === "/api/reviewer-chat/btw" && req.method === "POST") {
             const b = await readBody(req);
             const question = typeof b.question === "string" ? b.question.trim() : "";
-            if (!question) return sendJson(res, 400, { error: "/btw needs a question." });
+            const images = await requestImages(b.images);
+            if (!question && !images.length) return sendJson(res, 400, { error: "/btw needs a question." });
             if (question.length > 20_000) return sendJson(res, 400, { error: "The question is too long." });
             const identity = asReviewIdentity(b);
             const sessionId = await reviewerSessionFor(identity);
@@ -628,7 +630,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             try {
                 if (b.owner && b.owner !== sessionId) return sendJson(res, 409, { error: "The reviewer session changed. Open a new side chat." });
                 return sendJson(res, 200, await asideReply(await chatSelection(b.selection), (settings) =>
-                    askReviewerAside(sessionId, identity, question, asideHistory(b.history), b.thread, settings)));
+                    askReviewerAside(sessionId, identity, question, asideHistory(b.history), b.thread, settings, images)));
             } catch (e) {
                 return sendJson(res, e instanceof JarvisError ? e.status : 502, { error: (e as Error).message });
             }

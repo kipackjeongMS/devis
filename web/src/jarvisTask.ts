@@ -1808,8 +1808,8 @@ function workerSide(w: TodayWorker): SideChatTarget {
     owner: sessionId,
     name: w.label,
     configuration: () => workerPickerState(w),
-    ask: (question, history, thread, selection) =>
-      postJSON("/api/jarvis/workers/btw", { sessionId, question, history, thread, selection }, { timeoutMs: 0 }),
+    ask: (question, history, thread, selection, images) =>
+      postJSON("/api/jarvis/workers/btw", { sessionId, question, history, thread, selection, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
   };
 }
 
@@ -1827,12 +1827,15 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
   const raw = typed ? m.input.value : textOverride;
   const aside = typed ? asideQuestion(raw) : null;
   if (aside !== null) {
+    // The tray's images go with the side question, or wait in the side chat's tray for one.
+    const tray = imageDrafts.get(w.sessionId);
+    if (tray?.uploading) return toast("An image is still uploading. Ask once it's in.", "err");
     m.input.value = "";
     draftsBySession.delete(w.sessionId);
     autoSize(m.input);
     hidePopup();
     // A quoted passage goes with the side question.
-    m.side.ask(aside ? withQuote(m.quote.take(), aside) : aside);
+    m.side.ask(aside ? withQuote(m.quote.take(), aside) : aside, tray?.take() || []);
     return;
   }
   if (m.sending) return;

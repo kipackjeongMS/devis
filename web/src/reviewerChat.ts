@@ -93,8 +93,8 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     owner: sessionId,
     name: "The reviewer",
     configuration: () => settings,
-    ask: (question, history, thread, selection) =>
-      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history, thread, selection, owner: sessionId }, { timeoutMs: 0 }),
+    ask: (question, history, thread, selection, images) =>
+      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history, thread, selection, owner: sessionId, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
   });
 
   let loaded = false;
