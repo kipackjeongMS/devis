@@ -7010,6 +7010,21 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .chat-about { display: flex; align-items: center; gap: 5px; margin: 0 0 4px; color: var(--caution); font-size: var(--fs-caption); line-height: 16px; }
 .chat-about svg.ic { flex: none; width: 12px; height: 12px; }
 .chat-queued-body .chat-about { margin-bottom: 2px; }
+/* A message about part of a reply (chatQuote.ts): the passage, clamped, over the words. */
+.chat-quote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 1px 0 1px 8px;
+  border-left: 2px solid var(--accent);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 17px;
+}
+.chat-quote svg.ic { flex: none; width: 12px; height: 12px; margin-top: 2px; color: var(--accent-text); }
+.chat-quote > span { display: -webkit-box; min-width: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.rev-chat-msg.user p { margin: 0; }
 .chat-msg { max-width: 880px; margin: 0 0 14px; color: var(--text-1); font-size: var(--fs-label); line-height: 21px; }
 .chat-msg.user {
   width: fit-content;
@@ -7194,6 +7209,27 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 /* Images waiting to go with the next message, over the box. */
 .chat-tray { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 4px; }
 .chat-tray[hidden] { display: none; }
+/* The passage waiting to go with the next message, over the box (chatQuoteUi.ts). */
+.chat-quote-draft {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 2px 4px 8px;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 var(--r-control) var(--r-control) 0;
+  background: var(--well);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 17px;
+}
+.chat-quote-draft[hidden] { display: none; }
+.chat-quote-draft > svg.ic { flex: none; width: 12px; height: 12px; margin-top: 3px; color: var(--accent-text); }
+.chat-quote-words { display: -webkit-box; flex: 1 1 auto; min-width: 0; margin-top: 1px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.chat-quote-draft .icon-btn { flex: none; width: 22px; height: 22px; }
+.side-chat > .chat-quote-draft { margin: 6px 10px 0; }
+.rev-chat > .chat-quote-draft { margin: 0 16px 8px; }
 .chat-att { position: relative; width: 64px; height: 64px; overflow: hidden; border: 1px solid var(--stroke-card); border-radius: 8px; background: var(--well); }
 .chat-att img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .chat-att.uploading img { opacity: .5; }
@@ -8426,6 +8462,8 @@ html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
 .cw-askpill[hidden] { display: none; }
 .cw-askpill svg.ic { width: 14px; height: 14px; stroke-width: 1.5; }
 .cw-askpill .cw-pill-tgt { font-family: var(--mono); font-weight: 400; opacity: .78; }
+/* By text selected in a chat reply (chatQuoteUi.ts): over drawers and dialogs, under menus. */
+.cw-askpill.chat-quote-pill { position: fixed; z-index: 140; }
 
 /* Right-click menu (rides on .detail-menu.ctx-menu) */
 .cw-ctx { min-width: 240px; }

@@ -12,6 +12,8 @@ import { stepsHtml, wireSteps } from "./chatSteps.js";
 import { SideChat } from "./sideChat.js";
 import { asideQuestion } from "./sideChatModel.js";
 import { bindChatPicker, snapshot, type Choice, type Configuration } from "./chatPicker.js";
+import { quotedWordsHtml, withQuote } from "./chatQuote.js";
+import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
 import type { PR } from "./types.js";
 
 const POLL_MS = 1500;
@@ -28,7 +30,7 @@ function itemElement(item: ChatItem): HTMLElement {
   }
   if (item.kind === "user") {
     const node = el('<div class="rev-chat-msg user"></div>');
-    node.textContent = item.text;
+    node.innerHTML = quotedWordsHtml(item.text);
     return node;
   }
   const node = el(`<div class="rev-chat-msg assistant md${item.streaming ? " streaming" : ""}"></div>`);
@@ -66,6 +68,18 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
   const form = section.querySelector(".rev-chat-form") as HTMLFormElement;
   const input = section.querySelector(".rev-chat-input") as HTMLTextAreaElement;
   const send = section.querySelector(".rev-chat-send") as HTMLButtonElement;
+  const quote = new QuoteDraft(input);
+  form.before(quote.el);
+  quoteReplies({
+    log,
+    replies: ".rev-chat-msg.assistant.md:not(.streaming)",
+    name: () => "the reviewer",
+    enabled: () => loaded,
+    quote: (text) => {
+      quote.set(text);
+      input.focus();
+    },
+  });
   let settings = snapshot();
   let switching = false;
   let revision = 0;
@@ -175,19 +189,23 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     const question = asideQuestion(text);
     if (question !== null) {
       input.value = "";
-      return side.ask(question);
+      // A quoted passage goes with the side question.
+      return side.ask(question ? withQuote(quote.take(), question) : question);
     }
     if (pending) return;
+    const quoted = quote.value;
+    const message = withQuote(quoted, text);
     setBusy(true);
     setStatus("");
     try {
-      await postJSON("/api/reviewer-chat", { ...prIdentity(pr), text });
+      await postJSON("/api/reviewer-chat", { ...prIdentity(pr), text: message });
     } catch (e) {
       setBusy(false);
       setStatus("Could not send: " + (e as Error).message, true);
       return;
     }
-    sentText = text;
+    if (quote.value === quoted) quote.set("");
+    sentText = message;
     input.value = "";
     void load();
   }

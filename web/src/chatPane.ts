@@ -16,6 +16,7 @@ import { pickerView, type PickerOption, type PickerState } from "./modelChoice.j
 import { IMAGE_TYPES, messageImagesHtml, type ChatImage } from "./chatImages.js";
 import { stepsHtml, stepsSig, wireSteps, type ChatStep } from "./chatSteps.js";
 import { aboutOf } from "./needsChat.js";
+import { quotedWordsHtml, unquoted } from "./chatQuote.js";
 import { dayStart } from "./jarvisModel.js";
 import { reviewReceiptHtml, type Review } from "./reviewPreview.js";
 
@@ -216,12 +217,12 @@ export function noteHtml(n: ChatNote): string {
 /**
  * The user's words in their bubble; none for a message that is only images. A message sent with
  * a Needs you item attached shows the item's name over the words, and keeps its details for Devis.
+ * Part of a reply the user quoted shows as a quote over the words.
  */
 const userText = (content: string): string => {
   const about = aboutOf(content);
-  const words = about ? about.text : content;
   const ref = about ? `<span class="chat-about">${icon("warning")}<span>${esc(about.label)}</span></span>` : "";
-  return ref + (words.trim() ? `<p>${esc(words)}</p>` : "");
+  return ref + quotedWordsHtml(about ? about.text : content);
 };
 
 export const thinkingHtml = (text: string): string => `<p class="chat-thinking" data-key="thinking"><span class="spinner"></span> ${esc(text)}</p>`;
@@ -428,10 +429,10 @@ export const INDEX_MIN = 2;
 export const PROMPT_PAD = 12;
 const PROMPT_TEXT_MAX = 200;
 
-/** A prompt's line for the rail: its words on one line, else the item it's about, else its images. */
+/** A prompt's line for the rail: its words on one line (not the passage it quotes), else the item it's about, else its images. */
 export function promptText(content: string, images = 0): string {
   const about = aboutOf(content);
-  const line = (about ? about.text : content).replace(/\s+/g, " ").trim();
+  const line = unquoted(about ? about.text : content).replace(/\s+/g, " ").trim();
   const text = line || about?.label || (images === 1 ? "An image" : images > 1 ? `${images} images` : "");
   return text.length > PROMPT_TEXT_MAX ? text.slice(0, PROMPT_TEXT_MAX - 1).trimEnd() + "…" : text;
 }

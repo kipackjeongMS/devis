@@ -160,7 +160,7 @@ assert.deepEqual(asideHistory("nope"), []);
 await assert.rejects(askReviewerAside("not-a-session", {}, "Why?"), /invalid reviewer session id/);
 const chatUi = await readFile(new URL("../web/src/reviewerChat.ts", import.meta.url), "utf8");
 assert.match(chatUi, /\/api\/reviewer-chat\/btw/);
-assert.match(chatUi, /return side\.ask\(question\);\s*\}\s*if \(pending\) return;/, "a side question goes out even while the reviewer replies");
+assert.match(chatUi, /return side\.ask\([^;\n]*\);\s*\}\s*if \(pending\) return;/, "a side question goes out even while the reviewer replies");
 assert.match(chatUi, /new SideChat\(/, "side questions go to the side chat panel, not the conversation");
 
 // ---- wiring: the done panel offers chat + terminal only with a reviewer session ----

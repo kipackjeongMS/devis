@@ -19,6 +19,8 @@ import { renderMarkdown } from "./markdown.js";
 import { renderMermaid } from "./mermaid.js";
 import { nextSideTurn, sideHistory, type AsideTurn } from "./sideChatModel.js";
 import { bindChatPicker, snapshot, turnChoice, type Choice, type Configuration } from "./chatPicker.js";
+import { quotedWordsHtml, withQuote } from "./chatQuote.js";
+import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
 import {
   addAskTurn,
   askThread,
@@ -214,6 +216,8 @@ interface Thread extends AskThread {
   sending?: Choice;
   loading: boolean;
   modelError: string;
+  /** Part of an answer quoted for the next question. */
+  quote?: string;
 }
 
 const threads = new Map<string, Thread>();
@@ -325,7 +329,7 @@ async function send(thread: Thread, turn: AskTurn): Promise<string> {
 }
 
 function turnHtml(t: AskTurn): string {
-  const question = `<div class="chat-msg user"><p>${esc(t.question)}</p></div>`;
+  const question = `<div class="chat-msg user">${quotedWordsHtml(t.question)}</div>`;
   if (t.state === "done") return `${question}<div class="chat-msg assistant md"></div>`;
   if (t.state === "error") {
     return `${question}<div class="chat-out err" role="alert"><p>${esc(t.error)}</p><button type="button" class="btn sm" data-ask="retry">Ask again</button></div>`;
@@ -380,6 +384,19 @@ function openAsk(opts: AskOptions): void {
   const log = dialog.querySelector(".ask-log") as HTMLElement;
   const sendBtn = dialog.querySelector<HTMLButtonElement>(".ask-send")!;
   const modelStatus = dialog.querySelector<HTMLElement>(".ask-model-status")!;
+  const quote = new QuoteDraft(ta, (text) => {
+    thread.quote = text;
+  });
+  dialog.querySelector(".ask-form")!.before(quote.el);
+  quoteReplies({
+    log,
+    replies: ".chat-msg.assistant.md",
+    name: () => (thread.turns.some((t) => t.via === "reviewer-session") ? "the reviewer" : "Copilot"),
+    quote: (text) => {
+      quote.set(text);
+      ta.focus();
+    },
+  });
   const paintPicker = bindChatPicker(dialog.querySelector(".chat-tools")!, opts.title, () => ({
     ...thread.settings, disabled: thread.loading, busy: !!thread.sending,
     nextTurn: !!thread.sending && (thread.sending.model !== thread.settings.model || thread.sending.effort !== thread.settings.effort),
@@ -392,6 +409,7 @@ function openAsk(opts: AskOptions): void {
   // Repaints only the turns that changed, so answers already shown (and their diagrams) stay put.
   function paint(): void {
     paintPicker();
+    if (quote.value !== (thread.quote || "")) quote.set(thread.quote || "");
     sendBtn.disabled = thread.loading;
     modelStatus.textContent = thread.loading ? "Reading the reviewer’s model…" : thread.modelError;
     modelStatus.hidden = !modelStatus.textContent;
@@ -454,7 +472,7 @@ function openAsk(opts: AskOptions): void {
     ta.value = "";
     thread.draft = "";
     fitInput(ta);
-    addAskTurn(thread, question);
+    addAskTurn(thread, withQuote(quote.take(), question));
     paint();
     pump(thread);
     ta.focus();

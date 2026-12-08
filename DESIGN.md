@@ -772,6 +772,15 @@ The Lead and every worker chat the same way, like the Copilot CLI and app.
   - **The main box stays free:** `/btw` never marks the chat's box as busy, so while a side answer is out you can still send, queue or steer a message to the session itself.
 - The Lead's tools and the app's own notices (a failed validation run) never queue: they wait for a free worker, as before.
 
+#### Asking about part of a reply
+
+Every chat lets you ask about part of an answer, the way ChatGPT's "Ask ChatGPT" and Claude's "Reply" do: the Lead, each worker, `/btw`, the PR reviewer, Ask Copilot and Elaborate (`chatQuote.ts`, `chatQuoteUi.ts`).
+
+- **Picking:** select text inside one reply and an **Ask [name]** pill ("Ask Devis", "Ask retry-worker-1", "Ask the reviewer") appears over the start of the selection, or under its end when there's no room. It waits for the mouse button to come up and follows the selection as the conversation scrolls. Your own messages, a selection across two replies, a reply still streaming and a finished task's worker get no pill. Like the chat products, there's no right-click entry.
+- **The quote:** clicking the pill keeps the passage in a chip over the message box, two lines at most (the whole passage in its tooltip), with ✕ to drop it, and puts the cursor in the box. Picking another passage replaces it. Each worker keeps its own, like its typed draft; a side or Ask thread keeps its own while the page is open. A passage over 8,000 characters isn't taken: a toast asks for a shorter one. Lead **Start over** and removing a worker drop theirs.
+- **Sending:** the passage goes with your next message, or with images sent alone, as Markdown quote lines under "[About this part of your reply]" ahead of your words. Every session reads it as context, so no API changed. A quote alone doesn't send, and a `/command` or a picked option leaves it in the chip. `/btw question` takes it to the side chat instead. If the send fails, the chip gets it back.
+- **In the conversation:** your message shows the passage as a quote over your words: an accent bar, three lines at most, the whole in its tooltip. The prompt rail names your words, not the passage.
+
 #### Images in the chats
 
 The Lead and every worker take images, the same way.

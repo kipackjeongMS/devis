@@ -83,6 +83,8 @@ import {
 import { createValidationPanel, type ValidationPanel } from "./taskValidation.js";
 import { SideChat, pruneSideChats, type SideChatTarget } from "./sideChat.js";
 import { asideQuestion } from "./sideChatModel.js";
+import { withQuote } from "./chatQuote.js";
+import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
 import { createPrCommentsPanel, type PrCommentsPanel } from "./taskPrComments.js";
 import { attachSplitter } from "./splitter.js";
 import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
@@ -298,6 +300,8 @@ export async function warnUnsaved(dialog: HTMLElement, query: string): Promise<v
 
 const notesBySession = new Map<string, ChatNote[]>();
 const draftsBySession = new Map<string, string>();
+/** Passages quoted from a worker's replies for its next message, per worker, like the text drafts. */
+const quotesBySession = new Map<string, string>();
 /** Images waiting to go with the next message, per worker, like the text drafts. */
 const imageDrafts = new Map<string, ImageDraft>();
 const uploadImage = uploadWith((path, body) => postJSON(path, body));
@@ -317,6 +321,14 @@ function draftFor(sessionId: string): ImageDraft {
   }
   return draft;
 }
+
+/** The chip changed: keep its passage for the shown worker. */
+function keepQuote(quote: string): void {
+  const id = modal?.sessionId;
+  if (!id) return;
+  if (quote) quotesBySession.set(id, quote);
+  else quotesBySession.delete(id);
+}
 const answerDrafts = new Map<string, string>();
 const selectedByTask = new Map<string, string>();
 const leftTabByTask = new Map<string, LeftTab>();
@@ -326,6 +338,7 @@ let noteSeq = 0;
 export function pruneTaskModalState(taskIds: Set<string>, sessionIds: Set<string>, requestIds: Set<string>): void {
   for (const id of [...notesBySession.keys()]) if (!sessionIds.has(id)) notesBySession.delete(id);
   for (const id of [...draftsBySession.keys()]) if (!sessionIds.has(id)) draftsBySession.delete(id);
+  for (const id of [...quotesBySession.keys()]) if (!sessionIds.has(id)) quotesBySession.delete(id);
   for (const [id, draft] of [...imageDrafts]) {
     if (sessionIds.has(id)) continue;
     draft.release(draft.items);
@@ -465,6 +478,8 @@ interface Modal {
   hintError: string;
   /** "/btw" questions about the shown worker's session, in a panel over its chat. */
   side: SideChat;
+  /** Part of a reply quoted for the next message: the shown worker's, from quotesBySession. */
+  quote: QuoteDraft;
 }
 
 let modal: Modal | null = null;
@@ -600,8 +615,20 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     returnFocus,
     hintError: "",
     side: new SideChat(pane.view, () => pane.input),
+    quote: new QuoteDraft(pane.input, keepQuote),
   };
   const m = modal;
+  pane.tray.before(m.quote.el);
+  quoteReplies({
+    log: pane.log,
+    replies: ".chat-msg.assistant.md:not(.streaming)",
+    name: () => currentWorker()?.label || "the worker",
+    enabled: () => modal === m && !!m.sessionId && !m.input.disabled,
+    quote: (text) => {
+      m.quote.set(text);
+      m.input.focus();
+    },
+  });
   // Split the way the last one was left (drag the border between the panels).
   const body = q<HTMLElement>(".tm-body");
   attachSplitter({
@@ -901,6 +928,9 @@ function render(): void {
       autoSize(m.input);
     }
   }
+  // The chip shows the shown worker's quoted passage, whichever way it came to be shown.
+  const quote = (m.sessionId && quotesBySession.get(m.sessionId)) || "";
+  if (m.quote.value !== quote) m.quote.set(quote);
   const minute = Math.floor(now / 60_000);
   region("head", JSON.stringify([task.title, task.status, task.workItem, task.org, task.project, task.doneAt, minute]), () => renderHead(task, now));
   syncTimeline(task);
@@ -1801,7 +1831,8 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
     draftsBySession.delete(w.sessionId);
     autoSize(m.input);
     hidePopup();
-    m.side.ask(aside);
+    // A quoted passage goes with the side question.
+    m.side.ask(aside ? withQuote(m.quote.take(), aside) : aside);
     return;
   }
   if (m.sending) return;
@@ -1826,6 +1857,9 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
   const sessionId = w.sessionId;
   const taken = intent.kind === "message" ? draft?.take() || [] : [];
   const images: ChatImage[] = taken.map((d) => ({ id: d.id!, name: d.name }));
+  // A passage quoted from a reply goes with what's typed, not with a chip or a command.
+  const quote = typed && intent.kind === "message" ? m.quote.take() : "";
+  const text = withQuote(quote, intent.text);
   m.sending = true;
   m.hintError = "";
   hidePopup();
@@ -1838,15 +1872,15 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
     if (intent.kind === "message") {
       // A queued message shows in the queue, and one sent now as sent mid-turn, once Today reloads.
       const withImages = images.length ? { images } : {};
-      if (!mode) m.pending.set(sessionId, { text: intent.text, at: Date.now(), accepted: false, ...withImages });
+      if (!mode) m.pending.set(sessionId, { text, at: Date.now(), accepted: false, ...withImages });
       render();
-      const res: { result?: string } = await postJSON("/api/jarvis/workers/message", { sessionId, text: intent.text, ...(mode ? { mode } : {}), ...withImages });
+      const res: { result?: string } = await postJSON("/api/jarvis/workers/message", { sessionId, text, ...(mode ? { mode } : {}), ...withImages });
       draft?.release(taken);
       // Sent: it reads as sent, and the turn it started is followed from here. (The turn may also
       // have ended on the way, so a queued or steered message became a new turn.)
       if (res.result === "sent") {
         const had = m.pending.get(sessionId);
-        m.pending.set(sessionId, { text: intent.text, at: had?.at ?? Date.now(), accepted: true, ...withImages });
+        m.pending.set(sessionId, { text, at: had?.at ?? Date.now(), accepted: true, ...withImages });
       }
       if (mode === "now" && res.result === "queued") toast(`${w.label} was starting its turn, so this is queued to run after it.`, "ok");
       if (res.result === "queued" || res.result === "steered") announce(res.result === "queued" ? "Queued for after this turn" : "Sent into this turn");
@@ -1861,6 +1895,8 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
   } catch (e) {
     m.pending.delete(sessionId);
     draft?.restore(taken);
+    if (quote && modal === m && m.sessionId === sessionId) m.quote.restore(quote);
+    else if (quote && !quotesBySession.has(sessionId)) quotesBySession.set(sessionId, quote);
     addNote(sessionId, errorNote(intent.kind === "command" ? intent.text : "Message not sent", (e as Error).message));
     if (typed && modal === m && m.sessionId === sessionId && !m.input.value) {
       m.input.value = raw.trim();
@@ -1911,6 +1947,7 @@ function confirmRemoveWorker(w: TodayWorker): void {
       await postJSON("/api/jarvis/workers/remove", { sessionId: w.sessionId });
       notesBySession.delete(w.sessionId);
       draftsBySession.delete(w.sessionId);
+      quotesBySession.delete(w.sessionId);
       if (modal === m) {
         m.logs.delete(w.sessionId);
         m.commands.delete(w.sessionId);

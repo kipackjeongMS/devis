@@ -12,6 +12,8 @@ import { postJSON } from "./api.js";
 import { icon } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { autoSize } from "./chatPane.js";
+import { quotedWordsHtml, withQuote } from "./chatQuote.js";
+import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
 import { copyReview, reviewReceiptHtml, type ReviewReceipt } from "./reviewPreview.js";
 import { bindChatPicker, snapshot, turnChoice, type Choice, type Configuration, type Running } from "./chatPicker.js";
 import {
@@ -44,6 +46,8 @@ interface Thread extends SideThread {
   ask: SideChatTarget["ask"];
   settings?: Configuration;
   sending?: Choice;
+  /** Part of an answer quoted for the next question. */
+  quote?: string;
 }
 
 const threads = new Map<string, Thread>();
@@ -101,7 +105,7 @@ function pump(key: string): void {
 }
 
 function turnHtml(t: SideTurn, name: string): string {
-  const question = `<div class="chat-msg user side-chat-q"><p>${esc(t.question)}</p></div>`;
+  const question = `<div class="chat-msg user side-chat-q">${quotedWordsHtml(t.question)}</div>`;
   if (t.state === "done") return `${question}${(t.reviews || []).map(r => `<div class="chat-msg assistant">${reviewReceiptHtml(r)}</div>`).join("")}<div class="chat-msg assistant md" data-turn="${t.id}"></div>`;
   if (t.state === "error") {
     return `${question}<div class="chat-out err"><p>${esc(t.error)}</p><button type="button" class="btn sm" data-aside="retry" data-turn="${t.id}">Ask again</button></div>`;
@@ -121,6 +125,7 @@ export class SideChat {
   private readonly input: HTMLTextAreaElement;
   private readonly note: HTMLElement;
   private readonly fresh: HTMLButtonElement;
+  private readonly quote: QuoteDraft;
   private readonly paintPicker: () => void;
   private target: SideChatTarget | null = null;
   private sig = "";
@@ -155,6 +160,20 @@ export class SideChat {
     this.input = this.el.querySelector(".side-chat-input")!;
     this.note = this.el.querySelector(".side-chat-note")!;
     this.fresh = this.el.querySelector('[data-aside="new"]')!;
+    this.quote = new QuoteDraft(this.input, (quote) => {
+      const thread = this.thread();
+      if (thread) thread.quote = quote;
+    });
+    this.el.querySelector(".side-chat-form")!.before(this.quote.el);
+    quoteReplies({
+      log: this.log,
+      replies: ".chat-msg.assistant.md",
+      name: () => (this.target?.name || "the side chat").replace(/^The /, "the "),
+      quote: (text) => {
+        this.quote.set(text);
+        this.input.focus();
+      },
+    });
     this.paintPicker = bindChatPicker(this.el.querySelector(".chat-tools")!, "Side chat", () => {
       const t = this.thread();
       if (!t?.settings || !t.open) return;
@@ -258,6 +277,7 @@ export class SideChat {
       autoSize(this.input);
       this.sig = "";
     }
+    if (this.quote.value !== (thread.quote || "")) this.quote.set(thread.quote || "");
     const opening = this.el.hidden && thread.open;
     this.el.hidden = !thread.open;
     this.paintPicker();
@@ -298,7 +318,7 @@ export class SideChat {
     this.input.value = "";
     thread.draft = "";
     autoSize(this.input);
-    if (question) this.ask(question);
+    if (question) this.ask(withQuote(this.quote.take(), question));
   }
 
   private onClick(e: MouseEvent): void {

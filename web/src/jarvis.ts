@@ -51,6 +51,8 @@ import { SlashList, commandHint } from "./chatSlash.js";
 import { NOTES_KEPT, composerIntent, noteFromOutcome, pendingShown, type ChatCommand, type ChatNote, type CommandOutcome } from "./taskChatModel.js";
 import { SideChat, dropSideChat } from "./sideChat.js";
 import { asideQuestion } from "./sideChatModel.js";
+import { withQuote } from "./chatQuote.js";
+import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
 import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
 import { stepsSig, type ChatStep } from "./chatSteps.js";
 import { effortLabel, nextChoice, type PickerState } from "./modelChoice.js";
@@ -310,6 +312,8 @@ let noteSending: [string, string] | null = null;
 let leadPane: ChatPane;
 /** The Lead's side chat (/btw): over its thread, about its conversation. */
 let leadSide: SideChat;
+/** Part of a Devis reply quoted for the next message. */
+let leadQuote: QuoteDraft;
 /** The Lead's run state in the chat head, beside its model picker. */
 let leadState: HTMLElement;
 /** Where the model and effort picker is patched in. */
@@ -686,6 +690,17 @@ function mount(): void {
   leadPane.view.append(noticePill);
   leadSide = new SideChat(leadPane.view, () => leadPane.input);
   showLeadSide();
+  leadQuote = new QuoteDraft(leadPane.input);
+  leadPane.tray.before(leadQuote.el);
+  quoteReplies({
+    log: leadPane.log,
+    replies: ".chat-msg.assistant.md:not(.streaming)",
+    name: () => "Devis",
+    quote: (text) => {
+      leadQuote.set(text);
+      leadPane.input.focus();
+    },
+  });
   leadPane.log.addEventListener("scroll", paintNoticePill, { passive: true });
   new ResizeObserver(paintNoticePill).observe(leadPane.log);
   leadPane.tools.addEventListener("change", onLeadPick);
@@ -1205,7 +1220,8 @@ async function sendToLead(text: string, how: "send" | "now" = "send"): Promise<v
     autoSize(leadPane.input);
     leadSlash.hide();
     syncSlashHint();
-    return leadSide.ask(aside);
+    // A quoted passage goes with the side question.
+    return leadSide.ask(aside ? withQuote(leadQuote.take(), aside) : aside);
   }
   const intent = composerIntent(text);
   const typed = intent.kind === "empty" ? "" : intent.text;
@@ -1221,7 +1237,9 @@ async function sendToLead(text: string, how: "send" | "now" = "send"): Promise<v
   if (leadDraft?.uploading) return toast("An image is still uploading. Send once it's in.", "err");
   // A notice the user asked about goes with the message: Devis reads its details, the bubble shows its name.
   const about = leadAbout;
-  const message = about ? withAbout(about.label.charAt(0).toUpperCase() + about.label.slice(1), about.context, typed) : typed;
+  const quote = leadQuote.take();
+  const words = withQuote(quote, typed);
+  const message = about ? withAbout(about.label.charAt(0).toUpperCase() + about.label.slice(1), about.context, words) : words;
   const taken = leadDraft?.take() || [];
   const images: ChatImage[] = taken.map((d) => ({ id: d.id!, name: d.name }));
   const working = !!lead?.pending || leadSending();
@@ -1261,6 +1279,7 @@ async function sendToLead(text: string, how: "send" | "now" = "send"): Promise<v
       autoSize(leadPane.input);
     }
     leadDraft?.restore(taken);
+    leadQuote.restore(quote);
     leadNote = "Could not send: " + (e as Error).message;
   } finally {
     leadPosting = false;
@@ -3637,9 +3656,10 @@ function confirmNewLead(): void {
       leadSent = "";
       leadSentImages = [];
       leadCommandNotes = [];
-      // Its side chat was about the old conversation.
+      // Its side chat was about the old conversation, and so was a quoted passage.
       dropSideChat("lead");
       showLeadSide();
+      leadQuote.set("");
       // Receipts of asks already gone are chat history too; asks still open stay.
       const kept = Object.fromEntries(Object.entries(noticeLedger).filter(([, t]) => t.goneAt === undefined));
       noticeLedger = kept;
