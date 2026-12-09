@@ -172,6 +172,8 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
   /** The task's workers now, to mark runs by a removed one. */
   let workerIds = new Set<string>();
   let workerLabels = new Set<string>();
+  /** The task's project: a pipeline from another project names its own. */
+  let taskProject = "";
   /** The selected list item: "chain:<id>", "proposal:<id>" or "new". */
   let sel = "";
   let pendingFocus = "";
@@ -236,6 +238,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     workers = task.workers.length;
     workerIds = new Set(task.workers.map((w) => w.sessionId));
     workerLabels = new Set(task.workers.map((w) => w.label));
+    taskProject = (task.project || "").toLowerCase();
     const v = task.validation;
     const chip = validationChip(v);
     host.badge.className = `tm-ltab-dot tm-val-dot${chip ? ` tone-${chip.tone}` : ""}`;
@@ -343,6 +346,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       templatePick,
       workers,
       [...workerIds],
+      taskProject,
       live,
       minute,
     ]);
@@ -424,15 +428,15 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
         key
       )}"${title ? ` title="${esc(title)}"` : ""}>
           <span class="tv-item-glyph tone-${tone}" aria-hidden="true">${glyph}</span>
-          <span class="tv-item-body"><span class="tv-item-name">${esc(name)}</span><span class="tv-item-meta">${esc(meta)}</span></span>
+          <span class="tv-item-body"><span class="tv-item-name">${esc(name)}</span>${meta ? `<span class="tv-item-meta">${esc(meta)}</span>` : ""}</span>
           ${state ? `<span class="tv-item-state tone-${tone}">${esc(state)}</span>` : ""}
         </li>`;
     };
     const chains = v.chains.map((c) => {
       const s = chainState(c);
       const used = c.summary.lastUsed;
-      const meta = used ? `${used.by} · ${agoPhrase(used.at, now)}` : `${plural(c.chain.graph.nodes.length, "pipeline")} · not run yet`;
-      const title = [c.purpose, used ? `Last run by ${used.by}, ${agoPhrase(used.at, now)}` : ""].filter(Boolean).join("\n");
+      const meta = used ? `${used.by} · ${agoPhrase(used.at, now)}` : "Not run yet";
+      const title = [c.purpose, plural(c.chain.graph.nodes.length, "pipeline"), used ? `Last run by ${used.by}, ${agoPhrase(used.at, now)}` : ""].filter(Boolean).join("\n");
       return option(`chain:${c.chain.id}`, "", s.glyph, s.tone, c.chain.name, meta, s.text, title);
     });
     const proposals = v.proposals.map((p, i) => {
@@ -441,10 +445,8 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       return option(`proposal:${p.id}`, `${i === 0 ? " sep-before" : ""} is-proposal`, svg("sparkle"), "warn", name, `${p.by} · ${agoPhrase(p.at, now)}`, "Review", p.summary);
     });
     const full = v.chains.length >= v.limits.chains;
-    const add = option("new", " sep-before is-new", svg("add"), "idle", "New chain", full ? `The most a task can have is ${v.limits.chains}` : "Ask a worker, or build one", "", "");
-    const counts = [plural(v.chains.length, "chain"), v.running ? `${v.running} running` : ""].filter(Boolean).join(" · ");
+    const add = option("new", " sep-before is-new", svg("add"), "idle", "New chain", "", "", full ? `The most a task can have is ${v.limits.chains}` : "Ask a worker, or build one");
     return `<nav class="tv-master" data-key="master" aria-label="Validation chains">
-        <p class="tv-master-h"><span>Chains</span><span class="tm-muted">${esc(counts)}</span></p>
         <ul class="tv-list" role="listbox" tabindex="0" aria-label="Chains and proposals" aria-activedescendant="${optionId(host.taskId, sel)}">${[
           ...chains,
           ...proposals,
@@ -472,10 +474,12 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     const busy = c.runs.some((r) => r.status === "running") || c.queue.length > 0;
     const runOff = !open ? ` disabled title="The task is done"` : !nodes.length ? ` disabled title="Add pipelines to it first"` : "";
 
+    const proposedBy =
+      c.acceptedBy && c.acceptedBy.toLowerCase() !== "you" ? `Proposed by ${c.acceptedBy}${c.acceptedAt ? `, accepted ${agoPhrase(c.acceptedAt, now)}` : ""}` : "";
     const head = `<div class="tv-d-head">
-        <h4 class="tv-d-name" tabindex="-1" data-vfocus>${esc(c.chain.name)}</h4>
+        <h4 class="tv-d-name" tabindex="-1" data-vfocus${proposedBy ? ` title="${esc(proposedBy)}"` : ""}>${esc(c.chain.name)}</h4>
         <div class="tv-d-tools">
-          <button type="button" class="btn sm ghost" data-vact="open">${svg("external")}<span>Open in Pipelines</span></button>
+          <button type="button" class="icon-btn" data-vact="open" title="Open in Pipelines" aria-label="Open ${esc(c.chain.name)} in Pipelines">${svg("external")}</button>
           <span class="tv-split">
             <button type="button" class="btn sm accent" data-vact="run"${runOff}>${svg("play")}<span>Run</span></button>
             <button type="button" class="btn sm accent tv-split-more" data-vact="run-menu" aria-haspopup="menu" aria-label="More ways to run ${esc(c.chain.name)}"${runOff}>${svg(
@@ -485,77 +489,60 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
         </div>
       </div>`;
 
+    // How it runs (one at a time, who may run it, whose branch it builds) is in Settings and on the blocks.
     const purpose = c.purpose
-      ? `<p class="tv-purpose">${esc(c.purpose)}</p>`
+      ? `<p class="tv-purpose is-line" title="${esc(c.purpose)}">${esc(c.purpose)}</p>`
       : `<p class="tv-purpose is-empty"><span>No purpose yet. Workers pick a chain by its purpose.</span>${
           open ? ` <button type="button" class="btn sm ghost" data-vact="edit-meta">${svg("edit")}<span>Add one</span></button>` : ""
         }</p>`;
 
-    const badges: Array<[IconName, string, string]> = [];
-    if (c.mode === "one") {
-      badges.push(["queue", c.deploys && c.concurrency === "auto" ? `One at a time · ${c.deploys} deploys` : "One at a time", "One run at a time. Later runs wait their turn."]);
-    } else {
-      badges.push([
-        "flow",
-        `Parallel · up to ${c.maxActive}`,
-        c.deploys ? `${c.deploys} reads like a deployment, but you set it to run in parallel.` : `Up to ${c.maxActive} runs at once. Later runs wait their turn.`,
-      ]);
-    }
-    badges.push(
-      c.workersMayRunNow
-        ? ["person", "Workers run it without asking", "A worker's run starts right away."]
-        : ["person", c.deploys ? "Workers ask you first · it deploys" : "Workers ask you first", "A worker's run waits for your OK in What needs you."]
-    );
-    const pr = nodes.find((n) => n.branchFrom)?.branchFrom;
-    if (c.followsRunner) badges.push(["branch", "Builds whoever runs it", "Pipelines marked so build the branch of the worker or PR the run is for."]);
-    else if (pr) badges.push(["pullRequest", `Follows ${prLabel(pr.org, pr.prId)}`, ""]);
-    if (c.acceptedBy && c.acceptedBy.toLowerCase() !== "you") {
-      badges.push(["sparkle", `Proposed by ${c.acceptedBy}`, c.acceptedAt ? `Accepted ${agoPhrase(c.acceptedAt, now)}` : ""]);
-    }
-    const badgesHtml = `<ul class="tv-badges" aria-label="How it runs">${badges
-      .map(([i, text, title]) => `<li class="tv-badge"${title ? ` title="${esc(title)}"` : ""}>${svg(i)}<span>${esc(text)}</span></li>`)
-      .join("")}</ul>`;
-
     const alerts = c.summary.failures
       .map((f) => {
         const who = f.for || f.by;
+        const line = [f.failed ? `Failed at <strong>${esc(f.failed)}</strong>` : "Failed", who ? esc(who) : "", esc(agoPhrase(f.finishedAt || f.startedAt, now))]
+          .filter(Boolean)
+          .join(" · ");
         return `<div class="tv-alert tone-bad" data-key="fail:${esc(f.runId)}">${svg("warning")}
-          <span>${who ? esc(possessive(who)) : "A"} run failed${f.failed ? ` at <strong>${esc(f.failed)}</strong>` : ""} · ${esc(agoPhrase(f.finishedAt || f.startedAt, now))}</span>
+          <span>${line}</span>
           <button type="button" class="btn sm ghost" data-vact="show-run" data-run="${esc(f.runId)}"${f.runId === run?.runId ? ` aria-pressed="true"` : ""}>Show</button>
-          <button type="button" class="btn sm ghost" data-vact="ack" data-run="${esc(f.runId)}">Got it</button>
+          <button type="button" class="icon-btn" data-vact="ack" data-run="${esc(f.runId)}" title="Got it" aria-label="Got it, hide this failure">${svg("dismiss")}</button>
         </div>`;
       })
       .join("");
 
-    // Stages, for one run.
+    // Stages, for one run; the picker picks the run.
     const pickable = c.runs.slice(0, RUNS_SHOWN);
     if (run && !pickable.includes(run)) pickable.push(run);
-    const stageHead = `<div class="tv-sec-h"><p class="tv-sub">Stages</p>${
-      run
-        ? `<label class="tv-showing"><span>Showing</span><select class="filter-select" data-vrun="${esc(id)}">${pickable
-            .map(
-              (r) =>
-                `<option value="${esc(r.runId)}"${r.runId === run.runId ? " selected" : ""}>${esc(
-                  `${runState(r.status, r.cancelRequested).text} · ${runnerLabel(r)} · ${agoPhrase(r.startedAt, now)}`
-                )}</option>`
-            )
-            .join("")}</select></label>`
-        : ""
-    }</div>`;
+    const stageHead = run
+      ? `<div class="tv-sec-h"><select class="filter-select tv-run-pick" data-vrun="${esc(id)}" aria-label="The run its stages show">${pickable
+          .map(
+            (r) =>
+              `<option value="${esc(r.runId)}"${r.runId === run.runId ? " selected" : ""}>${esc(
+                `${runState(r.status, r.cancelRequested).text} · ${runnerLabel(r)} · ${agoPhrase(r.startedAt, now)}`
+              )}</option>`
+          )
+          .join("")}</select></div>`
+      : "";
     const node = (n: ValidationNode): string => {
       const st = run?.blocks.find((b) => b.id === n.id);
       const missing = !!run && !st;
       const tone = st ? statusTone(st.status) : "idle";
       const label = missing ? "Not in this run" : st ? statusLabel(st.status) : "";
       const why = c.evidence[`${n.org.toLowerCase()}/${n.project.toLowerCase()}/${n.definitionId}`];
+      // Building whoever runs it, or the default branch, is the usual; only a branch to note shows.
+      const branch = st?.branch ? `Built ${branchLabel(st.branch)}` : !n.followRunner && (n.branchFrom || n.branch) ? branchText(n) : "";
+      const tip = [n.path ? `${n.path}\\${n.name}` : n.name, n.project, branchText(n)].join("\n");
       return `
         <li class="tv-block tone-${tone}${missing ? " is-absent" : ""}" data-key="n:${esc(n.id)}">
           <div class="tv-block-top">
-            <p class="tv-block-name" title="${esc(n.path ? `${n.path}\\${n.name}` : n.name)}">${esc(n.name)}</p>
+            <p class="tv-block-name" title="${esc(tip)}">${esc(n.name)}</p>
             ${label ? `<span class="tm-pr-state tone-${tone}">${esc(label)}</span>` : ""}
+            <button type="button" class="icon-btn tv-block-repos" data-vact="repos" data-node="${esc(n.id)}" title="${open ? "Repository branches" : "The task is done"}" aria-label="Repository branches of ${esc(
+              n.name
+            )}"${open ? "" : " disabled"}>${svg("branch")}</button>
           </div>
-          <p class="tv-block-meta">${esc(n.project)}</p>
-          <p class="tv-block-meta tv-block-branch">${svg("branch")}<span>${esc(st?.branch ? `Built ${branchLabel(st.branch)}` : branchText(n))}</span></p>
+          ${taskProject && n.project.toLowerCase() === taskProject ? "" : `<p class="tv-block-meta">${esc(n.project)}</p>`}
+          ${branch ? `<p class="tv-block-meta tv-block-branch">${svg("branch")}<span>${esc(branch)}</span></p>` : ""}
           ${
             st?.buildNumber
               ? `<p class="tv-block-meta">${st.url ? `<a href="${esc(st.url)}" target="_blank" rel="noopener">Build ${esc(st.buildNumber)}</a>` : `Build ${esc(st.buildNumber)}`}</p>`
@@ -564,19 +551,13 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
           ${st?.error ? `<p class="tv-block-err">${esc(st.error)}</p>` : ""}
           ${why ? `<p class="tv-block-why">${esc(why.reason)}</p>${evidenceHtml(why.evidence)}` : ""}
           ${repoLineHtml(n.repoBranches)}
-          <div class="tv-block-actions">
-            <button type="button" class="btn sm ghost" data-vact="repos" data-node="${esc(n.id)}" aria-label="Repository branches of ${esc(n.name)}"${
-              open ? "" : ` disabled title="The task is done"`
-            }>${svg("branch")}<span>Repository branches</span></button>
-          </div>
         </li>`;
     };
     const stages = chainStages(nodes, c.chain.graph.edges);
     const stagesHtml = nodes.length
       ? `<div class="tv-stages" data-key="stages">${stages
           .map(
-            (col, i) => `<div class="tv-stage" data-key="s:${i}">
-              <p class="tv-stage-h">Stage ${i + 1}</p>
+            (col, i) => `<div class="tv-stage" data-key="s:${i}" role="group" aria-label="Stage ${i + 1}">
               <ul class="tv-blocks">${col.map(node).join("")}</ul>
             </div>`
           )
@@ -609,7 +590,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       target && target.label !== by ? `<span class="tv-run-for">for ${whoHtml(target.label, targetKind(target), target.sessionId)}</span>` : "";
     const queueRow = (q: QueueView): string => `
       <li class="tv-run tv-queued tone-idle" data-key="q:${esc(q.id)}">
-        <div class="tv-run-main">
+        <div class="tv-run-main" title="${esc(q.waitingFor)}">
           <span class="tv-run-st tone-idle">${svg("queue")}<span>Waiting · #${q.position}</span></span>
           <span class="tv-run-who">${whoHtml(q.trigger.label, q.trigger.kind, q.trigger.sessionId)}${forHtml(q.target, q.trigger.label)}</span>
           <span class="tv-run-progress">${esc(q.waitingFor)}</span>
@@ -629,13 +610,15 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       const took = duration(r.startedAt, r.finishedAt, now);
       return `
         <li class="tv-run tone-${s.tone}${shown ? " is-shown" : ""}" data-key="r:${esc(r.runId)}">
-          <button type="button" class="tv-run-main" data-vact="show-run" data-run="${esc(r.runId)}" aria-pressed="${shown}" title="Show this run's stages">
+          <button type="button" class="tv-run-main" data-vact="show-run" data-run="${esc(r.runId)}" aria-pressed="${shown}" title="${esc(
+            progress ? `${progress}. Show this run's stages` : "Show this run's stages"
+          )}">
             <span class="tv-run-st tone-${s.tone}">${s.glyph}<span>${esc(s.text)}</span></span>
             <span class="tv-run-who">${by}${forHtml(r.target, t?.label)}</span>
             <span class="tv-run-progress">${esc(progress)}</span>
-            <time class="tv-run-at" datetime="${esc(r.startedAt)}" title="${esc(new Date(r.startedAt).toLocaleString())}">${esc(agoPhrase(r.startedAt, now))}${
-              took ? ` · ${took}` : ""
-            }</time>
+            <time class="tv-run-at" datetime="${esc(r.startedAt)}" title="${esc(`${new Date(r.startedAt).toLocaleString()}${took ? `, took ${took}` : ""}`)}">${esc(
+              agoPhrase(r.startedAt, now)
+            )}${took ? `<span class="tv-run-took"> · ${esc(took)}</span>` : ""}</time>
           </button>
           <span class="tv-run-acts">${
             r.status === "running"
@@ -643,20 +626,13 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
                   possessive(runnerLabel(r))
                 )} run">${svg("stop")}<span>${r.cancelRequested ? "Stopping…" : "Stop"}</span></button>`
               : r.status === "failed" && !r.acked
-                ? `<button type="button" class="btn sm ghost" data-vact="ack" data-run="${esc(r.runId)}">Got it</button>`
+                ? `<button type="button" class="icon-btn" data-vact="ack" data-run="${esc(r.runId)}" title="Got it" aria-label="Got it, hide this failure">${svg("dismiss")}</button>`
                 : ""
           }</span>
         </li>`;
     };
     const runs = filter ? c.runs.filter((r) => runnerLabel(r) === filter) : c.runs;
     const queue = filter ? c.queue.filter((q) => (q.target?.label ?? q.trigger.label) === filter) : c.queue;
-    const counts = [
-      c.summary.running ? `${c.summary.running} of ${c.maxActive} running` : "",
-      c.queue.length ? `${c.queue.length} waiting` : "",
-      !c.summary.running && !c.queue.length && c.runs.length ? plural(c.runs.length, "run") : "",
-    ]
-      .filter(Boolean)
-      .join(" · ");
     const runsHtml =
       runs.length || queue.length
         ? `<ul class="tv-runs" aria-label="Runs of ${esc(c.chain.name)}">${queue.map(queueRow).join("")}${runs.slice(0, RUNS_SHOWN).map(runRow).join("")}</ul>${
@@ -706,10 +682,9 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       </div>`;
 
     return `<section class="tv-detail tv-card" data-key="d:${esc(sel)}" aria-label="${esc(c.chain.name)}">
-        ${head}${purpose}${badgesHtml}${alerts}
+        ${head}${purpose}${alerts}
         ${stageHead}${run?.error ? `<p class="tv-block-err">${esc(run.error)}</p>` : ""}${stagesHtml}
-        <div class="tv-sec-h"><p class="tv-sub">Runs</p>${counts ? `<span class="tm-muted">${esc(counts)}</span>` : ""}</div>
-        ${filters}${runsHtml}
+        <div class="tv-runs-sec" data-key="runs">${filters}${runsHtml}</div>
         ${settings}${foot}
       </section>`;
   }

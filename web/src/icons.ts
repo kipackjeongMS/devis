@@ -73,6 +73,8 @@ const PATHS = {
   flag: '<path d="M3.75 14V2.5M3.75 3h8l-1.75 2.75 1.75 2.75h-8"/>',
   subtask: '<path d="M3.5 2.5v6.5a1.5 1.5 0 0 0 1.5 1.5h7M10 8l2.5 2.5L10 13"/>',
   shield: '<path d="M8 1.75 13 3.5v4c0 3.1-2.1 5.35-5 6.75-2.9-1.4-5-3.65-5-6.75v-4z"/><path d="M5.75 8 7.25 9.5 10.25 6.5"/>',
+  more: '<path d="M3.5 8h.01M8 8h.01M12.5 8h.01"/>',
+  info: '<circle cx="8" cy="8" r="5.75"/><path d="M8 7.25v3.5M8 5.1v.01"/>',
 } as const;
 
 export type IconName = keyof typeof PATHS;

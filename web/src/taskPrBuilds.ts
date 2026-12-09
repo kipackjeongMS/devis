@@ -8,7 +8,6 @@ import { icon, type IconName } from "./icons.js";
 import { toast } from "./toast.js";
 import { openActionDialog } from "./prActions.js";
 import {
-  agoPhrase,
   type BuildDecision,
   type BuildDecisionAction,
   type BuildProposal,
@@ -18,8 +17,13 @@ import {
   type PrBuildsView,
 } from "./jarvisModel.js";
 
+/** A plan item's folded extras: its reasoning ("why") and the note box for the worker ("note"). */
+export type OpenKind = "why" | "note";
+
 export interface BuildsHost {
   taskId: string;
+  /** The user opened this item's reasoning or note box. `item` is the item's data-key. */
+  opened(kind: OpenKind, pr: { org: string; prId: number }, item: string): boolean;
   open(): boolean;
   workers(): number;
   auto(): boolean;
@@ -46,6 +50,21 @@ export interface BuildsPart {
 }
 
 const svg = (name: IconName): string => icon(name);
+
+/** Opens a plan item's note box for the worker; shared with taskPrComments.ts. */
+export const NOTE_BUTTON = `<button type="button" class="tpc-why-btn" data-ui="note" aria-label="Add a note for the worker">${icon("add")}<span>Note</span></button>`;
+
+/**
+ * A plan item's reasoning, folded behind a Why button so the item reads in a few lines; shared
+ * with taskPrComments.ts. `lead` is HTML that goes before the reason. No reasoning, no button.
+ */
+export function whyHtml(open: boolean, lead: string, reason: string): { button: string; body: string } {
+  if (!lead && !reason) return { button: "", body: "" };
+  return {
+    button: `<button type="button" class="tpc-why-btn" data-ui="why" aria-expanded="${open}">${icon("chevron")}<span>Why</span></button>`,
+    body: open ? `<div class="tpc-why">${lead}${reason ? `<p class="tv-block-why">${esc(reason)}</p>` : ""}</div>` : "",
+  };
+}
 
 const STATE: Record<BuildReviewState, { label: string; tone: string }> = {
   watching: { label: "Waiting on builds", tone: "run" },
@@ -218,13 +237,11 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
     const done = pr.apply?.proposalId === p.id ? pr.apply.requeued.length : 0;
     return `
       <div class="tpc-proposal" data-key="bp:${esc(p.id)}">
-        <p class="tv-sub">${esc(p.by)}'s plan · ${esc(agoPhrase(p.at, Date.now()))}</p>
-        ${p.summary ? `<p class="tv-summary">${esc(p.summary)}</p>` : ""}
+        ${p.summary ? `<p class="tv-summary tpc-clamp" title="${esc(p.summary)}">${esc(p.summary)}</p>` : ""}
         ${done ? `<p class="tpc-line">${esc(`${plural(done, "build was", "builds were")} rerun already. Accept again to rerun the rest.`)}</p>` : ""}
         <ul class="tpc-items">${p.items.map((item) => itemHtml(pr, p, item, fixing)).join("")}</ul>
-        <p class="tpc-line tm-muted">Nothing reruns and no code changes until you accept.</p>
         <div class="tv-actions">
-          <button type="button" class="btn sm accent" data-bact="accept"${host.open() ? "" : " disabled"}>${svg("check")}<span>Accept</span></button>
+          <button type="button" class="btn sm accent" data-bact="accept" title="Nothing reruns and no code changes until you accept."${host.open() ? "" : " disabled"}>${svg("check")}<span>Accept</span></button>
           ${auditButton("Review again")}
           <button type="button" class="btn sm ghost" data-bact="dismiss">Dismiss</button>
         </div>
@@ -259,31 +276,35 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
             )
             .join("")}</div>`
         : "";
-    const plan = item.verdict === "fix" && !item.options?.length && item.plan ? `<p class="tpc-plan"><strong>Fix:</strong> ${esc(item.plan)}</p>` : "";
+    const plan = item.verdict === "fix" && !item.options?.length && item.plan ? `<p class="tpc-plan" title="${esc(item.plan)}">${esc(item.plan)}</p>` : "";
     const files = item.verdict === "fix" && item.files.length ? `<p class="tv-block-meta tpc-files">${svg("file")}<span>${item.files.map(esc).join(", ")}</span></p>` : "";
-    const note =
-      d.action === "fix"
-        ? `<input type="text" class="tpc-note" maxlength="1000" data-bfield="note" aria-label="Note for the worker" placeholder="Note for ${esc(p.by)} (optional)" value="${esc(d.note)}">`
-        : "";
+    const key = `b:${item.evaluationId}`;
+    const noting = d.action === "fix" && (!!d.note || host.opened("note", pr, key));
+    const note = noting
+      ? `<input type="text" class="tpc-note" maxlength="1000" data-bfield="note" aria-label="Note for the worker" placeholder="Note for ${esc(p.by)} (optional)" value="${esc(d.note)}">`
+      : "";
+    const why = whyHtml(host.opened("why", pr, key), "", item.reason);
     return `
-      <li class="tv-block tpc-item tone-${v.tone}" data-key="b:${esc(item.evaluationId)}" data-eval="${esc(item.evaluationId)}">
+      <li class="tv-block tpc-item tone-${v.tone}" data-key="${esc(key)}" data-eval="${esc(item.evaluationId)}">
         <div class="tv-block-top">
           <p class="tv-block-name" title="${esc(item.name)}">${esc(item.name)}</p>
           <span class="tm-pr-state tone-${v.tone}">${v.label}</span>
+          ${
+            url
+              ? `<a class="icon-btn tpc-open" href="${esc(url)}" target="_blank" rel="noopener" title="Open the build in Azure DevOps" aria-label="Open the build in Azure DevOps">${svg("external")}</a>`
+              : ""
+          }
         </div>
-        <p class="tv-block-meta"><span class="tpc-conf conf-${item.confidence}">${CONFIDENCE[item.confidence]}</span>${
-          url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener">Open the build</a>` : ""
-        }</p>
-        <p class="tpc-ask"><strong>Why it failed:</strong> ${esc(item.cause)}</p>
-        ${item.reason ? `<p class="tv-block-why">${esc(item.reason)}</p>` : ""}
+        ${item.confidence === "high" ? "" : `<p class="tv-block-meta"><span class="tpc-conf conf-${item.confidence}">${CONFIDENCE[item.confidence]}</span></p>`}
+        ${item.cause ? `<p class="tpb-cause" title="${esc(item.cause)}">${esc(item.cause)}</p>` : ""}
         ${plan}${options}${files}
         <div class="tpc-decide">
-          <select class="filter-select" data-bfield="action" aria-label="What to do with this build">${allowed(item)
+          <select class="filter-select" data-bfield="action" aria-label="What to do with this build" title="${esc(hint(pr, item, d, p.by, fixing))}">${allowed(item)
             .map((a) => `<option value="${a}"${a === d.action ? " selected" : ""}>${ACTION_LABEL[a]}</option>`)
             .join("")}</select>
-          <span class="tpc-hint">${esc(hint(pr, item, d, p.by, fixing))}</span>
+          ${why.button}${d.action === "fix" && !noting ? NOTE_BUTTON : ""}
         </div>
-        ${note}
+        ${why.body}${note}
       </li>`;
   }
 

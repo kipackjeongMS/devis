@@ -1,8 +1,9 @@
-// The task sheet's Pull requests tab: every PR linked to the task, each with its state in Azure
-// DevOps and what it needs, then its failed blocking builds (taskPrBuilds.ts) and its review
-// comments, the worker's plan for each one, and the user's call on it. Nothing is posted, rerun
-// or changed until the user accepts; replies and reruns go out now, approved changes go to the
-// worker. The tab's head (freshness, refresh, Link PR) is jarvisTask.ts's.
+// The task sheet's Pull requests tab: a head row (what needs the user, fold all, check Azure
+// DevOps, Link PR), then every PR linked to the task, each with its state in Azure DevOps and
+// what it needs, then its failed blocking builds (taskPrBuilds.ts) and its review comments, the
+// worker's plan for each one, and the user's call on it. Nothing is posted, rerun or changed until
+// the user accepts; replies and reruns go out now, approved changes go to the worker. Reading
+// Azure DevOps, the Link PR form and unlinking are jarvisTask.ts's.
 
 import { getJSON, postJSON } from "./api.js";
 import { esc } from "./util.js";
@@ -10,7 +11,8 @@ import { icon, type IconName } from "./icons.js";
 import { patchHtml } from "./patch.js";
 import { toast } from "./toast.js";
 import { openActionDialog } from "./prActions.js";
-import { createBuildsPart } from "./taskPrBuilds.js";
+import { openContextMenu, type ContextMenuEntry } from "./contextMenu.js";
+import { createBuildsPart, NOTE_BUTTON, whyHtml, type OpenKind } from "./taskPrBuilds.js";
 import {
   agoPhrase,
   groupTaskPrs,
@@ -40,6 +42,12 @@ export interface LinkedPrs {
   showFinished: boolean;
   /** The task has a work item, so its PRs in Azure DevOps show here too. */
   workItem: boolean;
+  /** Azure DevOps is being read now; when it was last read, and what went wrong. */
+  syncing: boolean;
+  syncedAt: string | null;
+  error: string;
+  /** The Link PR form is open, so its button hides. */
+  linking: boolean;
 }
 
 export interface PrCommentsHost {
@@ -51,6 +59,8 @@ export interface PrCommentsHost {
   refresh(): Promise<void>;
   visible(): boolean;
   linked(): LinkedPrs;
+  /** Unlink a PR from the task; `button` is busy meanwhile. */
+  unlink(org: string, prId: number, button: HTMLElement): void;
 }
 
 export interface PrCommentsPanel {
@@ -171,6 +181,9 @@ interface Decided {
 /** Decisions in progress, by task, PR, proposal and thread; they outlive closing the task sheet. */
 const drafts = new Map<string, Draft>();
 
+/** Plan items whose reasoning ("why") or worker note box ("note") the user opened, by task, PR and item. */
+const opened = new Set<string>();
+
 const prKey = (pr: { org: string; prId: number }): string => `${pr.org.toLowerCase()}|${pr.prId}`;
 const shortBranch = (ref: string): string => ref.replace(/^refs\/heads\//, "");
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
@@ -236,11 +249,15 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
   host.panel.addEventListener("change", onChange);
   host.panel.addEventListener("input", onInput);
 
+  const uiKey = (kind: OpenKind, pr: { org: string; prId: number }, item: string): string => `${kind}|${host.taskId}|${prKey(pr)}|${item}`;
+  const isOpen = (kind: OpenKind, pr: { org: string; prId: number }, item: string): boolean => opened.has(uiKey(kind, pr, item));
+
   const builds = createBuildsPart({
     taskId: host.taskId,
     open: () => open,
     workers: () => workers,
     auto: () => !!(view?.auto ?? bview?.auto),
+    opened: isOpen,
     paint: () => paint(),
     reload: () => {
       paintedSig = "";
@@ -388,12 +405,14 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     });
     const main = states.filter((s) => !s.fin);
     const cards = main.map((s) => cardHtml(s.p, s.f, now, s.open));
+    const many = main.length > 0 && states.length > 1;
+    const head = headHtml(linked, many ? main.filter((s) => s.needs).length : 0, many ? (states.some((s) => !s.open) ? "Expand all" : "Collapse all") : "", now);
 
     if (!linked.prs && !cards.length) {
-      patchHtml(host.panel, `<p class="tm-muted" data-key="loading"><span class="spinner"></span> Loading pull requests…</p>`);
+      patchHtml(host.panel, `${head}<p class="tm-muted" data-key="loading"><span class="spinner"></span> Loading pull requests…</p>`);
       return;
     }
-    const parts: string[] = [];
+    const parts: string[] = [head];
     if (error) parts.push(`<p class="tm-muted err" data-key="err">Couldn't read the comments: ${esc(error)}</p>`);
     if (berror) parts.push(`<p class="tm-muted err" data-key="berr">Couldn't read the builds: ${esc(berror)}</p>`);
     if (!open && any)
@@ -406,15 +425,6 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
       );
     if (!loaded && !error && !berror && cards.length)
       parts.push(`<p class="tm-muted" data-key="reading"><span class="spinner"></span> Reading comments and builds…</p>`);
-    if (main.length && states.length > 1) {
-      const need = main.filter((s) => s.needs).length;
-      const closed = states.some((s) => !s.open);
-      parts.push(`
-        <div class="tpc-bar" data-key="bar">
-          ${need ? `<span class="tm-sig tone-warn">${need} ${need === 1 ? "needs" : "need"} you</span>` : `<span class="tpc-bar-quiet">Nothing needs you</span>`}
-          <button type="button" class="btn sm ghost" data-fold-all="bar">${closed ? "Expand all" : "Collapse all"}</button>
-        </div>`);
-    }
     if (!any) parts.push(emptyHtml(linked.workItem));
     else if (!cards.length) parts.push(`<p class="tm-muted" data-key="none-open">No open pull requests.</p>`);
     parts.push(...cards);
@@ -432,11 +442,31 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     }
     if (loaded) {
       const auto = !!(view?.auto ?? bview?.auto);
+      const about =
+        "For every task: the worker reviews new comments once reviewers have been quiet for 10 minutes, and failed blocking builds once they all finish, then proposes what to do. Nothing is posted, rerun or changed until you accept.";
       parts.push(
-        `<label class="tv-opt tv-auto" data-key="auto"><input type="checkbox" data-copt="auto"${auto ? " checked" : ""}><span>For every task: have the worker review new comments once reviewers have been quiet for 10 minutes, and failed blocking builds once they all finish, then propose what to do</span></label>`
+        `<div class="tpc-auto" data-key="auto"><label class="tv-opt"><input type="checkbox" data-copt="auto" title="${esc(about)}"${auto ? " checked" : ""}><span>Review new comments and failed builds on their own</span></label><span class="tpc-info" aria-hidden="true" title="${esc(about)}">${svg("info")}</span></div>`
       );
     }
     patchHtml(host.panel, parts.join(""));
+  }
+
+  /** The tab's one head row: how many PRs need the user, fold them all, check Azure DevOps again, link a PR. */
+  function headHtml(linked: LinkedPrs, need: number, foldAll: string, now: number): string {
+    const checked = linked.syncing
+      ? "Checking Azure DevOps…"
+      : linked.syncedAt
+        ? `Checked Azure DevOps ${agoPhrase(linked.syncedAt, now)}, at ${new Date(linked.syncedAt).toLocaleTimeString()}. Check again now.`
+        : "Check Azure DevOps now";
+    return `
+      <div class="tpc-bar" data-key="bar">
+        ${need ? `<span class="tm-sig tone-warn">${need} ${need === 1 ? "needs" : "need"} you</span>` : ""}
+        <span class="tpc-bar-sp"></span>
+        ${foldAll ? `<button type="button" class="btn sm ghost" data-fold-all="bar">${foldAll}</button>` : ""}
+        <button type="button" class="icon-btn" data-act="pr-refresh" title="${esc(checked)}" aria-label="Check Azure DevOps now"${linked.syncing ? ' disabled aria-busy="true"' : ""}>${svg("sync")}</button>
+        ${linked.linking ? "" : `<button type="button" class="btn sm ghost" data-act="pr-link">${svg("add")}<span>Link PR</span></button>`}
+      </div>
+      ${linked.error ? `<p class="tm-muted err" data-key="dv-err">${esc(linked.error)}</p>` : ""}`;
   }
 
   function emptyHtml(workItem: boolean): string {
@@ -471,23 +501,23 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     const title = s?.title || fb?.title || `Pull request ${prId}`;
     const url = s?.url || fb?.url || "";
     const meta = s
-      ? [
-          s.repo,
-          `PR ${prId}`,
-          s.sourceRef && s.targetRef ? `${shortBranch(s.sourceRef)} → ${shortBranch(s.targetRef)}` : "",
-          s.status === "completed" && s.closed
-            ? `merged ${agoPhrase(s.closed, now)}`
-            : s.status === "abandoned" && s.closed
-              ? `abandoned ${agoPhrase(s.closed, now)}`
-              : s.created
-                ? `opened ${agoPhrase(s.created, now)}${s.author ? ` by ${s.author}` : ""}`
-                : "",
-        ].filter(Boolean)
+      ? [s.repo, `PR ${prId}`, s.sourceRef && s.targetRef ? `${shortBranch(s.sourceRef)} → ${shortBranch(s.targetRef)}` : ""].filter(Boolean)
       : fb
         ? [fb.repo, `PR ${prId}`, shortBranch(fb.branch)].filter(Boolean)
         : [`${org} · PR ${prId}`];
+    const when = !s
+      ? ""
+      : s.status === "completed" && s.closed
+        ? `Merged ${agoPhrase(s.closed, now)}`
+        : s.status === "abandoned" && s.closed
+          ? `Abandoned ${agoPhrase(s.closed, now)}`
+          : s.created
+            ? `Opened ${agoPhrase(s.created, now)}${s.author ? ` by ${s.author}` : ""}`
+            : "";
+    const worker = c?.worker || b?.worker;
+    const metaTip = [meta.join(" · "), when, p ? prSourceText(p.source) : "", worker ? `Worker: ${worker}` : ""].filter(Boolean).join("\n");
     const state = p ? prState(p) : null;
-    const chip = (text: string, tone: string): string => `<span class="tm-sig tone-${tone}">${esc(text)}</span>`;
+    const chip = (text: string, tone: string, tip = ""): string => `<span class="tm-sig tone-${tone}"${tip ? ` title="${esc(tip)}"` : ""}>${esc(text)}</span>`;
     // Folded, the status line also names what's waiting in the body.
     const inside = expanded
       ? []
@@ -495,39 +525,20 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
           b && builds.shows(b) ? chip(BUILD_CHIP[b.state] || "Builds", builds.state(b).tone) : "",
           c && c.state !== "watching" ? chip(COMMENT_CHIP[c.state] || "Comments", STATE[c.state].tone) : "",
         ];
-    const signals = [...inside, ...(p ? prSignals(p).map((sig) => chip(sig.text, sig.tone)) : [])].join("");
+    const signals = [...inside, ...(p ? prSignals(p).map((sig) => chip(sig.short ?? sig.text, sig.tone, sig.short ? sig.text : "")) : [])].join("");
     const canOpen = !!(s?.project && s.repoId);
-    const worker = c?.worker || b?.worker;
-    const source = [p ? prSourceText(p.source) : "", worker ? `Worker: ${worker}` : ""].filter(Boolean).join(" · ");
-    const unlink = !!p && p.source !== "workitem";
-    const part = (key: string, label: string, st: { label: string; tone: string }, body: string): string => `
+    // Where the PR came from, its worker, Review now and Unlink sit behind the card's ⋯.
+    const more = !!p || !!worker;
+    const planTip = (plan: { by: string; at: string } | null | undefined): string => (plan ? `${plan.by}'s plan · ${agoPhrase(plan.at, now)}` : "");
+    const part = (key: string, label: string, st: { label: string; tone: string }, body: string, tip: string): string => `
       <div class="tpc-part" data-key="${key}">
-        <div class="tpc-part-h"><p class="tv-sub">${label}</p><span class="tm-pr-state tone-${st.tone}">${st.label}</span></div>
+        <div class="tpc-part-h"${tip ? ` title="${esc(tip)}"` : ""}><p class="tv-sub">${label}</p><span class="tm-pr-state tone-${st.tone}">${st.label}</span></div>
         ${body}
       </div>`;
-    // Nothing to decide: one line instead of a header, a sentence and a button row.
-    const quiet = (key: string, label: string, text: string, action = ""): string => `
-      <div class="tpc-part tpc-quiet" data-key="${key}">
-        <p class="tv-sub">${label}</p><p class="tpc-line tm-muted">${text}</p>${action}
-      </div>`;
-    let parts = "";
-    if (b && (builds.shows(b) || !c)) {
-      parts += builds.shows(b) ? part("builds", "Builds", builds.state(b), builds.html(b)) : quiet("builds", "Builds", "No failed blocking builds.");
-    }
-    if (c) {
-      parts +=
-        c.state === "watching"
-          ? quiet("comments", "Comments", "No open comments waiting on you.", auditButton("Review now"))
-          : part("comments", "Comments", STATE[c.state], bodyHtml(c));
-    }
-    const foot =
-      source || unlink
-        ? `<div class="tm-pr-foot" data-key="foot">
-            <span class="tm-pr-src">${esc(source)}</span>
-            ${unlink ? `<button type="button" class="btn sm ghost tm-pr-unlink" data-act="pr-unlink" aria-label="Unlink PR ${prId}">Unlink</button>` : ""}
-          </div>`
-        : "";
-    const body = parts + foot;
+    // Nothing to look at (no failed builds, no comments waiting) shows nothing.
+    let body = "";
+    if (b && builds.shows(b)) body += part("builds", "Builds", builds.state(b), builds.html(b), planTip(b.proposal));
+    if (c && c.state !== "watching") body += part("comments", "Comments", STATE[c.state], bodyHtml(c), planTip(c.proposal));
     const bodyId = `tpc-b-${`${host.taskId}-${org}-${prId}`.replace(/[^\w-]/g, "_")}`;
     const key = esc(JSON.stringify([org, prId]));
     return `
@@ -547,8 +558,9 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
                   : `<span class="tm-pr-title" title="${esc(title)}">${esc(title)}</span>`
               }
               ${url ? `<a class="icon-btn tm-pr-ext" data-act="pr-ext" href="${esc(url)}" target="_blank" rel="noopener" title="Open in Azure DevOps" aria-label="Open PR ${prId} in Azure DevOps">${svg("external")}</a>` : ""}
+              ${more ? `<button type="button" class="icon-btn tm-pr-more" data-pr-more aria-haspopup="menu" aria-expanded="false" title="More" aria-label="More for PR ${prId}">${svg("more")}</button>` : ""}
             </div>
-            <p class="tm-pr-meta" title="${esc(meta.join(" · "))}">${esc(meta.join(" · "))}</p>
+            <p class="tm-pr-meta" title="${esc(metaTip)}">${esc(meta.join(" · "))}</p>
             ${signals ? `<div class="tm-pr-signals">${signals}</div>` : ""}
             ${p?.error ? `<p class="tm-muted err">${esc(p.error)}</p>` : ""}
           </div>
@@ -585,7 +597,8 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
         return `${alert}<div class="tv-actions">${auditButton("Review again")}<button type="button" class="btn sm ghost" data-cact="skip">Skip these comments</button></div>`;
       }
       default:
-        return `<p class="tpc-line tm-muted">No open comments waiting on you.</p><div class="tv-actions">${auditButton("Review now")}</div>`;
+        // Watching: nothing waits on the user, and the card leaves the part out.
+        return "";
     }
   }
 
@@ -604,12 +617,10 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
   function proposalHtml(pr: PrCommentsPr, p: PrCommentProposal): string {
     return `
       <div class="tpc-proposal" data-key="p:${esc(p.id)}">
-        <p class="tv-sub">${esc(p.by)}'s plan · ${esc(agoPhrase(p.at, Date.now()))}</p>
-        ${p.summary ? `<p class="tv-summary">${esc(p.summary)}</p>` : ""}
+        ${p.summary ? `<p class="tv-summary tpc-clamp" title="${esc(p.summary)}">${esc(p.summary)}</p>` : ""}
         <ul class="tpc-items">${p.items.map((item) => itemHtml(pr, p, item)).join("")}</ul>
-        <p class="tpc-line tm-muted">Nothing is posted and no code changes until you accept.</p>
         <div class="tv-actions">
-          <button type="button" class="btn sm accent" data-cact="accept"${open ? "" : " disabled"}>${svg("check")}<span>Accept</span></button>
+          <button type="button" class="btn sm accent" data-cact="accept" title="Nothing is posted and no code changes until you accept."${open ? "" : " disabled"}>${svg("check")}<span>Accept</span></button>
           ${auditButton("Review again")}
           <button type="button" class="btn sm ghost" data-cact="dismiss">Dismiss</button>
         </div>
@@ -638,38 +649,41 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
             )
             .join("")}</div>`
         : "";
-    const plan = item.verdict === "ready" && item.plan ? `<p class="tpc-plan"><strong>Change:</strong> ${esc(item.plan)}</p>` : "";
+    const plan = item.verdict === "ready" && item.plan ? `<p class="tpc-plan" title="${esc(item.plan)}">${esc(item.plan)}</p>` : "";
     const files = canApply(item) && item.files.length ? `<p class="tv-block-meta tpc-files">${svg("file")}<span>${item.files.map(esc).join(", ")}</span></p>` : "";
     const reply =
       d.action === "defer"
         ? ""
-        : `<textarea class="tpc-reply" rows="3" maxlength="2000" data-cfield="reply" aria-label="Reply on the thread" placeholder="${
+        : `<textarea class="tpc-reply" rows="2" maxlength="2000" data-cfield="reply" aria-label="Reply on the thread" placeholder="${
             d.action === "decline" ? "Why you're declining. The reviewer reads this." : "Leave empty to post the suggested reply."
           }">${esc(d.reply)}</textarea>`;
-    const note =
-      d.action === "apply"
-        ? `<input type="text" class="tpc-note" maxlength="1000" data-cfield="note" aria-label="Note for the worker" placeholder="Note for ${esc(p.by)} (optional)" value="${esc(d.note)}">`
-        : "";
+    const key = `i:${item.threadId}`;
+    const noting = d.action === "apply" && (!!d.note || isOpen("note", pr, key));
+    const note = noting
+      ? `<input type="text" class="tpc-note" maxlength="1000" data-cfield="note" aria-label="Note for the worker" placeholder="Note for ${esc(p.by)} (optional)" value="${esc(d.note)}">`
+      : "";
+    const why = whyHtml(isOpen("why", pr, key), item.ask ? `<p class="tpc-ask"><strong>Asks:</strong> ${esc(item.ask)}</p>` : "", item.reason);
     return `
-      <li class="tv-block tpc-item tone-${v.tone}" data-key="i:${item.threadId}" data-thread="${item.threadId}">
+      <li class="tv-block tpc-item tone-${v.tone}" data-key="${key}" data-thread="${item.threadId}">
         <div class="tv-block-top">
           <p class="tv-block-name" title="${esc(item.file || "")}">${esc(item.reviewer || "Reviewer")} · ${esc(loc(item.file, item.line))}</p>
           <span class="tm-pr-state tone-${v.tone}">${v.label}</span>
+          ${
+            threadUrl
+              ? `<a class="icon-btn tpc-open" href="${esc(threadUrl)}" target="_blank" rel="noopener" title="Open the thread in Azure DevOps" aria-label="Open the thread in Azure DevOps">${svg("external")}</a>`
+              : ""
+          }
         </div>
-        <p class="tv-block-meta"><span class="tpc-conf conf-${item.confidence}">${CONFIDENCE[item.confidence]}</span>${
-          threadUrl ? ` · <a href="${esc(threadUrl)}" target="_blank" rel="noopener">Open thread</a>` : ""
-        }</p>
-        ${item.comment ? `<blockquote class="tpc-quote">${esc(item.comment)}</blockquote>` : ""}
-        <p class="tpc-ask"><strong>Asks:</strong> ${esc(item.ask)}</p>
-        ${item.reason ? `<p class="tv-block-why">${esc(item.reason)}</p>` : ""}
+        ${item.confidence === "high" ? "" : `<p class="tv-block-meta"><span class="tpc-conf conf-${item.confidence}">${CONFIDENCE[item.confidence]}</span></p>`}
+        ${item.comment ? `<blockquote class="tpc-quote" title="${esc(item.comment)}">${esc(item.comment)}</blockquote>` : ""}
         ${plan}${options}${files}
         <div class="tpc-decide">
-          <select class="filter-select" data-cfield="action" aria-label="What to do with this comment">${actions
+          <select class="filter-select" data-cfield="action" aria-label="What to do with this comment" title="${esc(hint(item, d, p.by))}">${actions
             .map(([a, label]) => `<option value="${a}"${a === d.action ? " selected" : ""}>${label}</option>`)
             .join("")}</select>
-          <span class="tpc-hint">${esc(hint(item, d, p.by))}</span>
+          ${why.button}${d.action === "apply" && !noting ? NOTE_BUTTON : ""}
         </div>
-        ${reply}${note}
+        ${why.body}${reply}${note}
       </li>`;
   }
 
@@ -788,10 +802,65 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     repaintFolds();
   }
 
+  function audit(pr: PrCommentsPr, button: HTMLElement): void {
+    void withButton(button, async () => {
+      await post("audit", { org: pr.org, prId: pr.prId });
+      await after(`Reviewing the comments on PR ${pr.prId}`);
+    });
+  }
+
+  /** The card's ⋯: where the PR came from, its worker, Review now and Unlink. */
+  function openMore(btn: HTMLElement): void {
+    const sec = btn.closest<HTMLElement>("section[data-pr]");
+    if (!sec) return;
+    const org = sec.dataset.org || "";
+    const prId = Number(sec.dataset.pr);
+    const same = (x: { org: string; prId: number }): boolean => x.org.toLowerCase() === org.toLowerCase() && x.prId === prId;
+    const p = host.linked().prs?.find(same);
+    const c = view?.prs.find(same);
+    const worker = c?.worker || bview?.prs.find(same)?.worker;
+    const entries: ContextMenuEntry[] = [
+      { label: p ? prSourceText(p.source) : "Watched by a worker", hint: worker ? `Worker: ${worker}` : undefined, icon: "pullRequest", disabled: true, run: () => {} },
+    ];
+    if (c?.state === "watching") {
+      const off = !open ? "The task is done" : !workers ? "Start a worker first" : "";
+      entries.push({ label: "Review comments now", icon: "sparkle", sepBefore: true, disabled: !!off, hint: off || undefined, run: () => audit(c, btn) });
+    }
+    if (p && p.source !== "workitem") {
+      entries.push({ label: "Unlink from the task", icon: "dismiss", danger: true, sepBefore: true, run: () => host.unlink(org, prId, btn) });
+    }
+    const r = btn.getBoundingClientRect();
+    btn.setAttribute("aria-expanded", "true");
+    openContextMenu(r.left, r.bottom + 4, `More for PR ${prId}`, entries, () => btn.focus(), () => btn.setAttribute("aria-expanded", "false"));
+  }
+
+  /** Opens or closes a plan item's reasoning or its note box for the worker. */
+  function toggleUi(btn: HTMLElement): void {
+    const sec = btn.closest<HTMLElement>("section[data-pr]");
+    const li = btn.closest<HTMLElement>("li[data-key]");
+    const kind = btn.dataset.ui as OpenKind;
+    if (!sec || !li || (kind !== "why" && kind !== "note")) return;
+    const pr = { org: sec.dataset.org || "", prId: Number(sec.dataset.pr) };
+    const item = li.dataset.key || "";
+    const k = uiKey(kind, pr, item);
+    if (opened.has(k)) opened.delete(k);
+    else opened.add(k);
+    paintedSig = "";
+    paint();
+    if (kind === "note") {
+      const again = [...host.panel.querySelectorAll<HTMLElement>("section[data-pr]")].find((s) => s.dataset.org === pr.org && Number(s.dataset.pr) === pr.prId);
+      again?.querySelector<HTMLElement>(`li[data-key="${CSS.escape(item)}"] .tpc-note`)?.focus();
+    }
+  }
+
   function onClick(e: MouseEvent): void {
     const t = e.target as HTMLElement;
     const all = t.closest<HTMLElement>("[data-fold-all]");
     if (all) return foldAll(!!host.panel.querySelector('[data-fold][aria-expanded="false"]'));
+    const more = t.closest<HTMLElement>("[data-pr-more]");
+    if (more) return openMore(more);
+    const ui = t.closest<HTMLElement>("[data-ui]");
+    if (ui) return toggleUi(ui);
     const fold = t.closest<HTMLElement>("[data-fold]") || headFold(t);
     if (fold) return toggleFold(fold);
     const bnode = t.closest<HTMLElement>("[data-bact]");
@@ -811,10 +880,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
       case "accept":
         return confirmAccept(pr);
       case "audit":
-        return void withButton(node, async () => {
-          await post("audit", ref);
-          await after(`Reviewing the comments on PR ${pr.prId}`);
-        });
+        return audit(pr, node);
       case "skip":
         return void openActionDialog({
           title: "Skip these comments",

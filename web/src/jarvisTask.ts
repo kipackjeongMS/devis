@@ -89,8 +89,8 @@ import { createPrCommentsPanel, type PrCommentsPanel } from "./taskPrComments.js
 import { attachSplitter } from "./splitter.js";
 import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
 
-/** The narrowest the task panel and the chat get when the border between them is dragged. */
-const SPLIT_MIN_LEFT = 340;
+/** The narrowest the task panel (with its tab strip) and the chat get when the border between them is dragged. */
+const SPLIT_MIN_LEFT = 384;
 const SPLIT_MIN_CHAT = 380;
 
 export interface TaskModalHost {
@@ -355,6 +355,17 @@ const WORKER_SIDE = "worker:";
 
 export type LeftTab = "status" | "prs" | "validation" | "artifacts";
 const LEFT_TABS: readonly LeftTab[] = ["status", "prs", "validation", "artifacts"];
+const LEFT_TAB_NAMES: Record<LeftTab, string> = { status: "Status", prs: "Pull requests", validation: "Validation", artifacts: "Artifacts" };
+
+/** The left panel folded away to its tab strip (Ctrl+B, or clicking the open tab): one setting for every task, kept across restarts. */
+const FOLD_KEY = "adoPrOps.taskLeftFolded";
+let leftFolded = ((): boolean => {
+  try {
+    return localStorage.getItem(FOLD_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
 
 /** A tab asked for by name. The old Azure DevOps and PR feedback tabs are now Pull requests. */
 function leftTabOf(tab: string | undefined): LeftTab | undefined {
@@ -435,7 +446,6 @@ interface Modal {
   /** The task's facts atop Status: work item, service, folder, worktrees, description. */
   facts: HTMLElement;
   dvCount: HTMLElement;
-  dvHead: HTMLElement;
   dvLink: HTMLFormElement;
   dvLinkInput: HTMLInputElement;
   devops: Devops;
@@ -511,8 +521,9 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
   const returnFocus = embedded ? null : (document.activeElement as HTMLElement | null);
   const overlay = document.createElement("div");
   overlay.className = embedded ? "tm-mount" : "ask-overlay tm-overlay";
-  const tabButton = (id: LeftTab, label: string, extra = "") =>
-    `<button type="button" class="tm-ltab" role="tab" id="tm-lt-${id}" aria-controls="tm-lp-${id}" data-ltab="${id}" aria-selected="false" tabindex="-1">${label}${extra}</button>`;
+  // Wide, the tabs are an icon strip with each name as its tooltip; narrow, they're the named tabs above the panel.
+  const tabButton = (id: LeftTab, glyph: IconName, extra = "") =>
+    `<button type="button" class="tm-ltab" role="tab" id="tm-lt-${id}" aria-controls="tm-lp-${id}" data-ltab="${id}" aria-selected="false" tabindex="-1">${icon(glyph)}<span class="tm-ltab-label">${LEFT_TAB_NAMES[id]}</span>${extra}</button>`;
   overlay.innerHTML = `
     <div class="tm${embedded ? " is-embedded" : ""}" ${embedded ? 'role="region"' : 'role="dialog" aria-modal="true"'} aria-labelledby="tm-title" tabindex="-1">
       <header class="tm-head"></header>
@@ -522,28 +533,29 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
       </div>
       <div class="tm-body" data-side="left">
         <section class="tm-left" aria-label="Task">
-          <div class="tm-ltabs" role="tablist" aria-label="Task">
-            ${tabButton("status", "Status")}${tabButton("prs", "Pull requests", '<span class="tm-ltab-count tm-dv-count"></span><span class="tm-ltab-dot tm-prc-dot" hidden></span>')}${tabButton("validation", "Validation", '<span class="tm-ltab-dot tm-val-dot" hidden></span>')}${tabButton("artifacts", "Artifacts", '<span class="tm-ltab-count tm-arts-count"></span>')}
+          <div class="tm-ltabs" role="tablist" aria-label="Task" aria-orientation="vertical">
+            ${tabButton("status", "checklist")}${tabButton("prs", "pullRequest", '<span class="tm-ltab-count tm-dv-count"></span><span class="tm-ltab-dot tm-prc-dot" hidden></span>')}${tabButton("validation", "pipeline", '<span class="tm-ltab-dot tm-val-dot" hidden></span>')}${tabButton("artifacts", "files", '<span class="tm-ltab-count tm-arts-count"></span>')}
           </div>
-          <div class="tm-lpanel" role="tabpanel" id="tm-lp-status" aria-labelledby="tm-lt-status" hidden>
-            <div class="tm-facts"></div>
-            <form class="tl-post tm-status-form" data-form="status">
-              <input type="text" maxlength="160" placeholder="Post a status… (Enter to post)" aria-label="Post a status" autocomplete="off">
-              <button type="submit" class="btn sm">Post</button>
-            </form>
-            <div class="tm-status-list"></div>
+          <div class="tm-lmain">
+            <div class="tm-lpanel" role="tabpanel" id="tm-lp-status" aria-labelledby="tm-lt-status" hidden>
+              <div class="tm-facts"></div>
+              <form class="tl-post tm-status-form" data-form="status">
+                <input type="text" maxlength="160" placeholder="Post a status… (Enter to post)" aria-label="Post a status" autocomplete="off">
+                <button type="submit" class="btn sm">Post</button>
+              </form>
+              <div class="tm-status-list"></div>
+            </div>
+            <div class="tm-lpanel tm-dv" role="tabpanel" id="tm-lp-prs" aria-labelledby="tm-lt-prs" hidden>
+              <form class="tm-dv-link" data-form="pr-link" hidden>
+                <input type="text" spellcheck="false" autocomplete="off" placeholder="Paste a pull request link" aria-label="Pull request link">
+                <button type="submit" class="btn sm accent">Link</button>
+                <button type="button" class="btn sm ghost" data-act="pr-link-cancel">Cancel</button>
+              </form>
+              <div class="tm-prs-list"></div>
+            </div>
+            <div class="tm-lpanel tm-val" role="tabpanel" id="tm-lp-validation" aria-labelledby="tm-lt-validation" hidden></div>
+            <div class="tm-lpanel tm-arts" role="tabpanel" id="tm-lp-artifacts" aria-labelledby="tm-lt-artifacts" hidden></div>
           </div>
-          <div class="tm-lpanel tm-dv" role="tabpanel" id="tm-lp-prs" aria-labelledby="tm-lt-prs" hidden>
-            <div class="tm-dv-head"></div>
-            <form class="tm-dv-link" data-form="pr-link" hidden>
-              <input type="text" spellcheck="false" autocomplete="off" placeholder="Paste a pull request link" aria-label="Pull request link">
-              <button type="submit" class="btn sm accent">Link</button>
-              <button type="button" class="btn sm ghost" data-act="pr-link-cancel">Cancel</button>
-            </form>
-            <div class="tm-prs-list"></div>
-          </div>
-          <div class="tm-lpanel tm-val" role="tabpanel" id="tm-lp-validation" aria-labelledby="tm-lt-validation" hidden></div>
-          <div class="tm-lpanel tm-arts" role="tabpanel" id="tm-lp-artifacts" aria-labelledby="tm-lt-artifacts" hidden></div>
           <div class="tm-split" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the task and chat panels" title="Drag to resize · double-click to reset"></div>
         </section>
         <section class="tm-chat" aria-label="Worker chat">
@@ -573,7 +585,6 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     timeline: { items: null, hasMore: false, pagedBack: false, error: "", sig: "", token: 0 },
     facts: q(".tm-facts"),
     dvCount: q(".tm-dv-count"),
-    dvHead: q(".tm-dv-head"),
     dvLink: q(".tm-dv-link"),
     dvLinkInput: q(".tm-dv-link input"),
     devops: { prs: task.prs ? [...task.prs] : null, syncing: false, syncedAt: null, error: "", token: 0, loadedAt: 0, todaySig: "", showFinished: false },
@@ -649,17 +660,29 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     badge: q(".tm-val-dot"),
     refresh: () => m.host.refresh(),
     close: () => modal === m && dismiss(),
-    visible: () => modal === m && m.leftTab === "validation",
+    visible: () => modal === m && m.leftTab === "validation" && leftShown(),
   });
-  // The Pull requests tab: the head and Link PR are drawn here; the list, each PR with its
-  // comments and builds, is the panel's.
+  // The Pull requests tab: reading Azure DevOps, linking and unlinking happen here; the panel
+  // draws the tab, its head row included, and each PR with its comments and builds.
   m.prComments = createPrCommentsPanel({
     taskId,
     panel: q(".tm-prs-list"),
     badge: q(".tm-prc-dot"),
     refresh: () => m.host.refresh(),
-    visible: () => modal === m && m.leftTab === "prs",
-    linked: () => ({ prs: m.devops.prs, showFinished: m.devops.showFinished, workItem: !!m.host.task(taskId)?.workItem }),
+    visible: () => modal === m && m.leftTab === "prs" && leftShown(),
+    linked: () => ({
+      prs: m.devops.prs,
+      showFinished: m.devops.showFinished,
+      workItem: !!m.host.task(taskId)?.workItem,
+      syncing: m.devops.syncing,
+      syncedAt: m.devops.syncedAt,
+      error: m.devops.error,
+      linking: !m.dvLink.hidden,
+    }),
+    unlink: (org, prId, button) => {
+      const p = m.devops.prs?.find((x) => x.org.toLowerCase() === org.toLowerCase() && x.prId === prId);
+      if (p) void unlinkPr(p, button);
+    },
   });
   m.sessionId = pickWorker(task);
   m.input.value = (m.sessionId && draftsBySession.get(m.sessionId)) || "";
@@ -685,6 +708,8 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     document.addEventListener("keydown", onDocumentKey, true);
   }
   const asked = leftTabOf(tab);
+  // Opened on a tab (a card's PR or validation chip): show it, folded or not.
+  if (asked) saveFold(false);
   selectLeftTab(asked || leftTabByTask.get(taskId) || "status");
   // Asked for a worker's chat on a narrow surface: show the chat side.
   setSide(asked ? "left" : sideByTask.get(taskId) || "left");
@@ -1155,27 +1180,12 @@ function paintDevops(now: number): void {
   const prs = d.prs;
   m.dvCount.textContent = prs?.length ? ` ${prs.length}` : "";
   const minute = Math.floor(now / 60_000);
-  region("dv-head", JSON.stringify([prs?.length ?? -1, d.syncing, d.error, d.syncedAt, minute, m.dvLink.hidden]), () => {
-    const fresh = d.syncing
-      ? `<span class="tm-dv-fresh"><span class="spinner"></span> Checking…</span>`
-      : d.syncedAt
-        ? `<span class="tm-dv-fresh" title="Checked Azure DevOps at ${esc(new Date(d.syncedAt).toLocaleTimeString())}">${esc(agoPhrase(d.syncedAt, now))}</span>`
-        : `<span class="tm-dv-fresh"></span>`;
-    patchHtml(
-      m.dvHead,
-      `
-      <div class="tm-dv-bar">
-        <h4 class="tm-dv-h">Pull requests</h4>
-        ${fresh}
-        <button type="button" class="icon-btn" data-act="pr-refresh" title="Check Azure DevOps now" aria-label="Check Azure DevOps now"${d.syncing ? " disabled" : ""}>${svg("sync")}</button>
-        ${m.dvLink.hidden ? `<button type="button" class="btn sm ghost" data-act="pr-link">${svg("add")}<span>Link PR</span></button>` : ""}
-      </div>
-      ${d.error ? `<p class="tm-muted err">${esc(d.error)}</p>` : ""}`
-    );
-  });
-  // The list (each PR's state with its comments and builds) is the PR feedback panel's to draw.
-  region("dv-list", JSON.stringify([prs, d.showFinished, minute]), () => m.prComments?.repaint());
+  // The tab (its head row, then each PR with its comments and builds) is the PR feedback panel's to draw.
+  region("dv-list", JSON.stringify([prs, d.showFinished, d.syncing, d.error, d.syncedAt, m.dvLink.hidden, minute]), () => m.prComments?.repaint());
 }
+
+/** The PR tab's Link PR button, drawn by the PR feedback panel. */
+const linkButton = (m: Modal): HTMLElement | null => m.dialog.querySelector<HTMLElement>(".tm-dv [data-act='pr-link']");
 
 function prOfNode(node: HTMLElement): TaskPr | undefined {
   const raw = node.closest<HTMLElement>("[data-pr-key]")?.dataset.prKey;
@@ -1193,7 +1203,7 @@ function showLinkForm(show: boolean): void {
     m.dvLinkInput.focus();
   } else {
     paintDevops(Date.now());
-    m.dvHead.querySelector<HTMLElement>("[data-act='pr-link']")?.focus();
+    linkButton(m)?.focus();
   }
 }
 
@@ -1223,7 +1233,7 @@ async function unlinkPr(p: TaskPr, button: HTMLElement): Promise<void> {
     if (m.devops.prs) m.devops.prs = m.devops.prs.filter((x) => !(x.org === p.org && x.prId === p.prId));
     toast(`Unlinked PR ${p.prId}. Paste its link in Link PR to bring it back.`, "ok");
     paintDevops(Date.now());
-    (m.dvHead.querySelector<HTMLElement>("[data-act='pr-link']") || m.dialog).focus();
+    (linkButton(m) || m.dialog).focus();
     await m.host.refresh();
   });
 }
@@ -1248,6 +1258,7 @@ function selectLeftTab(tab: LeftTab, focus = false): void {
     button.tabIndex = selected ? 0 : -1;
   }
   for (const name of LEFT_TABS) m.panels[name].hidden = name !== tab;
+  paintFold();
   if (focus) m.ltabs.querySelector<HTMLElement>(`[data-ltab="${tab}"]`)?.focus();
   // Coming back to Artifacts reads the folder again; a worker may have added something.
   if (tab === "artifacts" && m.arts.mode === "view") void loadArtifacts();
@@ -1256,10 +1267,10 @@ function selectLeftTab(tab: LeftTab, focus = false): void {
   if (tab === "prs" && task) m.prComments?.shown(task);
 }
 
-/** Arrow keys, Home and End move between the left tabs. */
+/** Arrow keys, Home and End move between the left tabs: up and down along the strip, left and right along the narrow row. */
 function onLeftTabKey(e: KeyboardEvent): boolean {
   const m = modal!;
-  const keys: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1 };
+  const keys: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 1, ArrowUp: -1 };
   let index = LEFT_TABS.indexOf(m.leftTab);
   if (e.key in keys) index = (index + keys[e.key] + LEFT_TABS.length) % LEFT_TABS.length;
   else if (e.key === "Home") index = 0;
@@ -1268,6 +1279,56 @@ function onLeftTabKey(e: KeyboardEvent): boolean {
   e.preventDefault();
   selectLeftTab(LEFT_TABS[index], true);
   return true;
+}
+
+/** The left panel shows: unfolded, or narrow, where the panel and the chat take turns and nothing folds. */
+const leftShown = (): boolean => !leftFolded || narrowTask();
+
+function saveFold(folded: boolean): void {
+  leftFolded = folded;
+  try {
+    localStorage.setItem(FOLD_KEY, folded ? "1" : "0");
+  } catch {
+    /* private mode */
+  }
+}
+
+/** The strip's state: the sheet folded or not, which tab's panel is open, and each tab's tooltip. */
+function paintFold(): void {
+  const m = modal!;
+  m.dialog.querySelector<HTMLElement>(".tm-body")!.classList.toggle("is-folded", leftFolded);
+  const canFold = !narrowTask();
+  for (const b of m.ltabs.querySelectorAll<HTMLElement>("[data-ltab]")) {
+    const tab = b.dataset.ltab as LeftTab;
+    const open = tab === m.leftTab && leftShown();
+    b.setAttribute("aria-expanded", String(open));
+    b.title = LEFT_TAB_NAMES[tab] + (canFold && tab === m.leftTab ? (open ? " · click or Ctrl+B to fold" : " · click or Ctrl+B to open") : "");
+  }
+}
+
+/** Fold the left panel to its strip, giving the chat the width, or open it again on its tab. */
+function foldLeft(folded: boolean): void {
+  const m = modal;
+  if (!m || folded === leftFolded) return;
+  const lmain = m.dialog.querySelector<HTMLElement>(".tm-lmain")!;
+  const focusInPanel = folded && lmain.contains(document.activeElement);
+  saveFold(folded);
+  if (folded) {
+    paintFold();
+    if (focusInPanel) m.ltabs.querySelector<HTMLElement>(`[data-ltab="${m.leftTab}"]`)?.focus();
+  } else selectLeftTab(m.leftTab);
+}
+
+/** Like VS Code's activity bar: the open tab folds the panel, any tab opens it folded. */
+function clickLeftTab(tab: LeftTab): void {
+  const m = modal!;
+  if (narrowTask()) return selectLeftTab(tab);
+  if (leftFolded) {
+    m.leftTab = tab;
+    return foldLeft(false);
+  }
+  if (tab === m.leftTab) return foldLeft(true);
+  selectLeftTab(tab);
 }
 
 // ---- artifacts ----------------------------------------------------------------------
@@ -1985,7 +2046,7 @@ function onClick(e: MouseEvent): void {
   const tab = target.closest<HTMLElement>("[data-tab]");
   if (tab) return selectWorker(tab.dataset.tab || "");
   const ltab = target.closest<HTMLElement>("[data-ltab]");
-  if (ltab) return selectLeftTab(ltab.dataset.ltab as LeftTab);
+  if (ltab) return clickLeftTab(ltab.dataset.ltab as LeftTab);
   const run = target.closest<HTMLElement>("[data-run]");
   if (run) return void submit(run.dataset.run || "");
   const w = currentWorker();
@@ -2211,6 +2272,10 @@ function onKeydown(e: KeyboardEvent): void {
     if (m.prComments?.escape(target)) return;
     if (m.pane.root.contains(target) && m.side.escape()) return;
     return dismiss();
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b" && !target.isContentEditable && !narrowTask()) {
+    e.preventDefault();
+    return foldLeft(!leftFolded);
   }
   if (target.closest("[data-ltab]") && onLeftTabKey(e)) return;
   if (e.key === "Tab" && !m.embedded && !(target === m.input && m.popup)) return trapFocus(e);

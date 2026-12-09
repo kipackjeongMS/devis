@@ -1906,6 +1906,8 @@ export function prVotes(reviewers: PrReviewer[]): { approved: number; required: 
 export interface PrSignal {
   text: string;
   tone: Tone;
+  /** A shorter text for the task sheet's PR cards, where `text` shows on hover. */
+  short?: string;
 }
 
 /** What an open PR needs, most pressing first: rejections, failing checks, conflicts, votes, comments. */
@@ -1920,12 +1922,19 @@ export function prSignals(p: Pick<TaskPr, "snapshot" | "checks" | "unresolved">)
   if (c?.failed) out.push({ text: `${c.failing[0] || "A check"} failed${c.failed > 1 ? ` (+${c.failed - 1})` : ""}`, tone: "warn" });
   if (s.mergeStatus === "conflicts") out.push({ text: "Merge conflicts", tone: "warn" });
   if (!s.isDraft) {
-    if (v.required) out.push({ text: `${v.requiredApproved} of ${v.required} required approvals`, tone: v.requiredApproved >= v.required ? "ok" : "idle" });
-    else out.push({ text: v.approved ? `${v.approved} approval${v.approved === 1 ? "" : "s"}` : "No approvals yet", tone: v.approved ? "ok" : "idle" });
+    if (v.required)
+      out.push({
+        text: `${v.requiredApproved} of ${v.required} required approvals`,
+        short: `${v.requiredApproved}/${v.required} approvals`,
+        tone: v.requiredApproved >= v.required ? "ok" : "idle",
+      });
+    else if (v.approved) out.push({ text: `${v.approved} approval${v.approved === 1 ? "" : "s"}`, tone: "ok" });
+    else out.push({ text: "No approvals yet", short: "No approvals", tone: "idle" });
   }
   if (c && !c.failed && c.running) out.push({ text: "Checks running", tone: "run" });
   else if (c && !c.failed && c.total && c.passed === c.total) out.push({ text: "Checks passed", tone: "ok" });
-  if (p.unresolved) out.push({ text: `${p.unresolved} open comment${p.unresolved === 1 ? "" : "s"}`, tone: "idle" });
+  if (p.unresolved)
+    out.push({ text: `${p.unresolved} open comment${p.unresolved === 1 ? "" : "s"}`, short: `${p.unresolved} comment${p.unresolved === 1 ? "" : "s"}`, tone: "idle" });
   return out;
 }
 
