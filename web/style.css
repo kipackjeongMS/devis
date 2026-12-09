@@ -7684,6 +7684,11 @@ html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
 .tw-err[hidden] { display: none; }
 .tw-err > svg.ic { flex: none; color: var(--critical); }
 .tw-err > span { flex: 1 1 auto; min-width: 0; }
+.work-tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--divider); margin-bottom: 12px; }
+.work-tab[aria-selected="true"] { color: var(--text-1); box-shadow: inset 0 -2px var(--accent); }
+.work-day { font-size: var(--fs-label); margin: 16px 0 4px; }
+.work-log-detail { display: block; color: var(--text-3); font-size: var(--fs-caption); margin-inline-start: 32px; overflow-wrap: anywhere; }
+.tw-chips[hidden] { display: none; }
 .td-mount.is-window .todo { min-height: 32px; padding-block: 5px; }
 .td-mount.is-window .todo-tools { top: 4px; }
 .td-mount.is-window .todo-add:not(.todo-add-sub) { height: 36px; margin-bottom: 8px; }

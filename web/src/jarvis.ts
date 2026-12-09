@@ -627,7 +627,7 @@ function mount(): void {
     comms: iconBtn("comms-scan", "sync", "Read Teams and email now"),
     meetings: iconBtn("meetings-scan", "sync", "Read the calendar now"),
     s360: iconBtn("s360-scan", "sync", "Read S360 now"),
-    todos: `<button type="button" class="icon-btn" data-act="todos-select" aria-pressed="false" title="Select to-dos" aria-label="Select to-dos">${svg("check")}</button>${iconBtn("todos-window", "external", "Open the full to-dos view")}`,
+    todos: `<button type="button" class="icon-btn" data-act="todos-select" aria-pressed="false" title="Select to-dos" aria-label="Select to-dos">${svg("check")}</button>${iconBtn("todos-window", "external", "Open My work in its own window")}`,
   };
   root.innerHTML = `
     <section class="jv-center pn pn-devis" data-panel="devis" data-pane-el="lead" aria-label="Devis, the Lead">
@@ -744,6 +744,7 @@ function mount(): void {
   todosBody = body("todos");
   todosCount = count("todos");
   const todosSelect = q<HTMLElement>('[data-act="todos-select"]');
+  let doneTab = false;
   todoList = createTodoList(todosBody, {
     mode: "panel",
     todos: () => data?.todos ?? null,
@@ -760,7 +761,8 @@ function mount(): void {
     openTask: (id) => openTaskById(id),
     openS360: (key) => openS360Item(key),
     taskTitle: (id) => data?.tasks.find((t) => t.id === id)?.title ?? null,
-    view: () => ({ filter: "all", query: "" }),
+    view: () => ({ filter: doneTab ? "done" : "all", query: "" }),
+    setDone: (done) => { doneTab = done; todoList.render(); },
     onSelecting: (on) => todosSelect.setAttribute("aria-pressed", String(on)),
     selectButton: () => todosSelect,
   });

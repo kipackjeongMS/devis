@@ -208,8 +208,7 @@ export function visibleRows(todos: readonly Todo[], view: RowsView): { open: Tod
   const depth = depths(todos);
   const q = view.query.trim().toLowerCase();
   const narrowed = view.filter !== "all" || !!q;
-  // A search under "All" looks through the done ones too.
-  const inView = (t: Todo): boolean => (q && view.filter === "all") || inFilter(t, view.filter, view.today);
+  const inView = (t: Todo): boolean => inFilter(t, view.filter, view.today);
   const matches = (t: Todo): boolean => inView(t) && (!q || t.text.toLowerCase().includes(q));
   const shown = new Set<number>();
   const hits = new Set<number>();
@@ -224,8 +223,9 @@ export function visibleRows(todos: readonly Todo[], view: RowsView): { open: Tod
   const open: TodoRow[] = [];
   const done: TodoRow[] = [];
   const walk = (t: Todo, into: TodoRow[]): void => {
+    if (view.filter !== "done" && t.done) return;
     if (narrowed && !shown.has(t.id)) return;
-    const under = kids.get(t.id) ?? [];
+    const under = (kids.get(t.id) ?? []).filter(k => view.filter === "done" || !k.done);
     const folded = !narrowed && under.length > 0 && view.folded.has(t.id);
     into.push({ todo: t, depth: depth.get(t.id) ?? 0, context: narrowed && !hits.has(t.id), parent: under.length > 0, folded });
     if (!folded) for (const k of under) walk(k, into);

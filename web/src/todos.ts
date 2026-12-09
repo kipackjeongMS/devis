@@ -48,6 +48,7 @@ let todos: Todo[] | null = null;
 let tasks: TaskLine[] = [];
 const saved = readPref(FILTER_KEY);
 let filter: TodoFilter = isTodoFilter(saved) ? saved : "all";
+let openFilter: TodoFilter = filter === "done" ? "all" : filter;
 let query = readPref(QUERY_KEY) || "";
 let loadToken = 0;
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -58,7 +59,7 @@ toolsEl.innerHTML = `
   <label class="queue-search pp-search tw-search">${icon("search")}<input type="search" id="todosQuery" value="${esc(
     query
   )}" placeholder="Search to-dos" aria-label="Search to-dos" aria-keyshortcuts="/ Control+F" spellcheck="false" autocomplete="off"></label>
-  <div class="pp-chips tw-chips" role="group" aria-label="Show">${TODO_FILTERS.map(
+  <div class="pp-chips tw-chips" role="group" aria-label="Filter open to-dos">${TODO_FILTERS.filter(f => f.id !== "done").map(
     (f) =>
       `<button type="button" class="pp-chip" data-filter="${f.id}" aria-pressed="${f.id === filter}">${esc(f.label)}<span class="tw-chip-n"></span></button>`
   ).join("")}</div>
@@ -91,6 +92,7 @@ const list = createTodoList(listEl, {
   },
   taskTitle: (taskId) => tasks.find((t) => t.id === taskId)?.title ?? null,
   view: () => ({ filter, query }),
+  setDone: (done) => setFilter(done ? "done" : openFilter),
   onSelecting: (on) => selectBtn.setAttribute("aria-pressed", String(on)),
   selectButton: () => selectBtn,
 });
@@ -98,6 +100,7 @@ const list = createTodoList(listEl, {
 /** The chips' counts and the window's title, then the list. */
 function paint(): void {
   const counts = todos ? filterCounts(todos, todayKey()) : null;
+  toolsEl.querySelector<HTMLElement>(".tw-chips")!.hidden = filter === "done";
   for (const chip of chips) {
     const id = chip.dataset.filter as TodoFilter;
     chip.setAttribute("aria-pressed", String(id === filter));
@@ -108,13 +111,14 @@ function paint(): void {
     chip.classList.toggle("is-alert", id === "overdue" && !!counts?.overdue);
   }
   const open = counts?.all ?? 0;
-  document.title = open ? `To-dos (${open}) \u00b7 Devis` : "To-dos \u00b7 Devis";
+  document.title = open ? `My work (${open}) \u00b7 Devis` : "My work \u00b7 Devis";
   list.render();
 }
 
 function setFilter(next: TodoFilter): void {
   if (next === filter) return;
   filter = next;
+  if (next !== "done") openFilter = next;
   writePref(FILTER_KEY, filter);
   paint();
 }

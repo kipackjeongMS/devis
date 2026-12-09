@@ -40,7 +40,7 @@ export const PANEL_NAME: Record<PanelId, string> = {
   comms: "Communication",
   meetings: "Meetings",
   s360: "S360",
-  todos: "To-dos",
+  todos: "My work",
   note: "Note",
 };
 

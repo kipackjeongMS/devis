@@ -142,10 +142,10 @@ assert.deepEqual(filterCounts(list, today), { all: 5, today: 1, overdue: 1, upco
 const view = (more = {}) => ({ filter: "all", query: "", folded: new Set(), today, ...more });
 
 let rows = visibleRows(list, view());
-assert.deepEqual(rowIds(rows.open), [1, 2, 3, 4, 5, 6], "the open tree keeps a done subtask in place");
-assert.deepEqual(rowIds(rows.done), [7]);
-assert.deepEqual(rows.open.map((r) => r.depth), [0, 1, 2, 1, 0, 0]);
-assert.deepEqual(rows.open.map((r) => r.parent), [true, true, false, false, false, false]);
+assert.deepEqual(rowIds(rows.open), [1, 2, 4, 5, 6], "completed subtasks belong in Done");
+assert.deepEqual(rowIds(rows.done), []);
+assert.deepEqual(rows.open.map((r) => r.depth), [0, 1, 1, 0, 0]);
+assert.deepEqual(rows.open.map((r) => r.parent), [true, false, false, false, false]);
 assert.ok(rows.open.every((r) => !r.context && !r.folded));
 
 rows = visibleRows(list, view({ folded: new Set([1]) }));
@@ -168,12 +168,13 @@ assert.deepEqual(rows.open.map((r) => r.context), [true, true, false]);
 assert.deepEqual(rowIds(rows.done), [7]);
 
 rows = visibleRows(list, view({ query: "  THE  " }));
-assert.deepEqual(rowIds(rows.open), [1, 2, 3, 4, 5], "search ignores case and the spaces round it");
+assert.deepEqual(rowIds(rows.open), [1, 2, 4, 5], "search ignores case and the spaces round it");
 rows = visibleRows(list, view({ query: "draft" }));
-assert.deepEqual(rowIds(rows.open), [1, 2, 3], "a search under All finds done ones too, in place");
-assert.deepEqual(rows.open.map((r) => r.context), [true, true, false]);
+assert.deepEqual(rowIds(rows.open), [], "search stays in the active tab");
 rows = visibleRows(list, view({ query: "chore" }));
-assert.deepEqual([rowIds(rows.open), rowIds(rows.done)], [[], [7]]);
+assert.deepEqual([rowIds(rows.open), rowIds(rows.done)], [[], []]);
+rows = visibleRows(list, view({ filter: "done", query: "chore" }));
+assert.deepEqual(rowIds(rows.done), [7]);
 rows = visibleRows(list, view({ filter: "today", query: "notes" }));
 assert.deepEqual(rowIds(rows.open), [], "a filter and a search both have to match");
 rows = visibleRows(list, view({ filter: "today", query: "ship" }));

@@ -54,6 +54,7 @@ export interface TodoListHost {
   /** A task's title, while the task is still there. */
   taskTitle(taskId: string): string | null;
   view(): { filter: TodoFilter; query: string };
+  setDone(done: boolean): void;
   /** Select mode turned on or off, for the host's toggle. */
   onSelecting?(on: boolean): void;
   /** The host's select toggle, where the keyboard goes when Esc ends select mode. */
@@ -108,7 +109,6 @@ export function todoLinkHtml(src: NonNullable<Todo["source"]>): string {
 // ---- preferences --------------------------------------------------------------------
 
 const FOLDS_KEY = "adoPrOps.todos.folded";
-const DONE_KEY = "adoPrOps.workspace.showDoneTodos";
 
 function readPref(key: string): string | null {
   try {
@@ -188,7 +188,6 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
   let subFor: number | null = null;
   /** The row whose menu is open. */
   let ctxId: number | null = null;
-  let showDone = readPref(DONE_KEY) === "1";
   const folded = new Set<number>(readFolds());
   const drafts = new Map<string, string>();
   let lastHtml = "";
@@ -222,12 +221,10 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
     const { filter, query } = host.view();
     const q = query.trim();
     const narrowed = filter !== "all" || !!q;
-    // Searching or looking at what's done, the done ones show in the one list.
-    const together = filter === "done" || !!q;
+    const done = filter === "done";
     const rows = visibleRows(todos, { filter, query: q, folded, today });
-    const main = together ? [...rows.open, ...rows.done] : rows.open;
-    const doneRows = !together && showDone ? rows.done : [];
-    const shown = [...main, ...doneRows];
+    const shown = done ? [...rows.open, ...rows.done].filter(r => !r.context)
+      .sort((a, b) => (b.todo.doneAt || "").localeCompare(a.todo.doneAt || "")) : rows.open;
     order = shown.filter((r) => !r.context).map((r) => String(r.todo.id));
     sel = pruned(sel, order);
     if (anchor !== null && !order.includes(anchor)) anchor = null;
@@ -254,27 +251,34 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
             <input type="text" maxlength="500" data-td-draft="new" value="${esc(draft)}" placeholder="${dueToday ? "Add a to-do due today (Enter)" : "Add a to-do (Enter)"}" aria-label="${dueToday ? "Add a to-do due today" : "Add a to-do"}" autocomplete="off">
           </form>`
         : "";
-    const list = main.length
-      ? treeHtml(main, "todo-open", paint)
+    const list = shown.length
+      ? done ? logHtml(shown, paint) : treeHtml(shown, "todo-open", paint)
       : `<p class="rs-empty" data-key="todo-none">${q ? `No to-dos match “${esc(q)}”.` : EMPTY[filter]}</p>`;
     const doneCount = rows.done.filter((r) => r.depth === 0 && !r.context).length;
     const clear = `<button type="button" class="btn sm ghost todo-clear" data-key="clear" data-act="todo-clear-done">Clear done</button>`;
-    let doneHead = "";
-    if (filter === "done" && !q && doneCount) {
-      doneHead = `<div class="todo-done-head" data-key="todo-done-head"><span class="todo-done-n">${plural(doneCount, "done to-do")}</span>${clear}</div>`;
-    } else if (!together && doneCount) {
-      doneHead = `<div class="todo-done-head" data-key="todo-done-head">
-          <button type="button" class="tu-toggle" data-key="show" data-act="todo-show-done" aria-expanded="${showDone}">Done · ${doneCount}${svg("chevron")}</button>
-          ${showDone ? clear : ""}
-        </div>`;
-    }
-    const doneList = doneRows.length ? treeHtml(doneRows, "todo-done", paint, " is-done") : "";
+    const n = todos.filter(t => t.done).length;
+    const prefix = `work-${host.mode}`;
+    const tabs = [false, true].map(d => {
+      const key = d ? "done" : "open";
+      return `<button type="button" class="btn ghost work-tab" id="${prefix}-${key}" data-key="${key}" data-act="todo-tab-${key}" role="tab" aria-selected="${d === done}" aria-controls="${prefix}-panel" tabindex="${d === done ? 0 : -1}">${d ? "Done" : "To-do"} · ${d ? n : todos.length - n}</button>`;
+    }).join("");
     const bulk = selecting ? bulkHtml(todos) : "";
-    return filter === "done"
-      ? `${bulk}${doneHead}${list}`
-      : windowed
-        ? `${bulk}${add}${list}${doneHead}${doneList}`
-        : `${bulk}${list}${add}${doneHead}${doneList}`;
+    return `<div class="work-tabs" role="tablist" aria-label="My work" data-key="tabs">${tabs}</div>
+      <div role="tabpanel" tabindex="0" id="${prefix}-panel" aria-labelledby="${prefix}-${done ? "done" : "open"}" data-key="panel">${bulk}${add}${list}${done && !q && doneCount ? clear : ""}</div>`;
+  }
+
+  function logHtml(rows: TodoRow[], p: Paint): string {
+    const groups = new Map<string, string[]>();
+    for (const r of rows) {
+      const date = r.todo.doneAt ? new Date(r.todo.doneAt) : null;
+      const day = date && Number.isFinite(date.getTime()) ? todayKey(date) : "";
+      const group = groups.get(day) ?? [];
+      const parent = r.todo.parentId === null ? null : find(r.todo.parentId);
+      const detail = [day && date?.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), parent?.text].filter(Boolean).join(" · ");
+      group.push(`<li class="todo-item" data-key="todo:${r.todo.id}">${rowHtml(r, p)}<small class="work-log-detail">${esc(detail)}</small></li>`);
+      groups.set(day, group);
+    }
+    return [...groups].map(([day, items]) => `<section data-key="day:${day}"><h3 class="work-day">${day === p.today ? "Today" : day === addDays(p.today, -1) ? "Yesterday" : day ? shortDay(day, p.today) : "Earlier"}</h3><ul class="todo-list is-flat">${items.join("")}</ul></section>`).join("");
   }
 
   /** Rows, flat and depth first, as nested lists. */
@@ -474,7 +478,7 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
     const at = near === null ? -1 : before.indexOf(near);
     for (let i = at + 1; i > 0 && i < before.length; i++) if (rowEl(before[i]!)) return focusTodo(before[i]!);
     for (let i = at - 1; i >= 0; i--) if (rowEl(before[i]!)) return focusTodo(before[i]!);
-    body.querySelector<HTMLElement>('[data-td-draft="new"]')?.focus();
+    (body.querySelector<HTMLElement>('[data-td-draft="new"]') ?? body.querySelector<HTMLElement>('.work-tab[aria-selected="true"]'))?.focus();
   }
 
   // ---- changes ------------------------------------------------------------------------
@@ -1002,10 +1006,9 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
           return void (t?.source?.pr && openPrWindow(t.source.pr));
         case "todo-open-s360":
           return void (node.dataset.srcS360 && host.openS360?.(node.dataset.srcS360));
-        case "todo-show-done":
-          showDone = !showDone;
-          writePref(DONE_KEY, showDone ? "1" : "0");
-          return repaint();
+        case "todo-tab-open":
+        case "todo-tab-done":
+          return host.setDone(node.dataset.act === "todo-tab-done");
         case "todo-clear-done":
           return clearDone();
         case "todo-select-all":
@@ -1062,6 +1065,14 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
   }
 
   function onKeydown(e: KeyboardEvent): void {
+    const tab = (e.target as HTMLElement).closest<HTMLElement>(".work-tab");
+    if (tab && ["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) {
+      e.preventDefault();
+      const done = e.key === "End" || (e.key !== "Home" && tab.dataset.act === "todo-tab-open");
+      host.setDone(done);
+      body.querySelector<HTMLElement>('.work-tab[aria-selected="true"]')?.focus();
+      return;
+    }
     const target = e.target as HTMLElement;
     if (target.classList.contains("todo-edit")) {
       if (e.key === "Enter") {
