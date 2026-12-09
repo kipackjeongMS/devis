@@ -700,6 +700,13 @@ assert.notEqual(
     assert.equal(m.devisCanShipNow(going), false, "Ship now once is enough");
     assert.equal(m.devisCanShipNow({ ...b, state: "deploying", mode: "now" }), false, "a ship now doesn't wait");
     assert.equal(m.devisCanShipNow({ ...b, state: "failed" }), false);
+    assert.equal(m.devisBannerText({ ...waiting, next: ["Queue ships", "Fix the card"] }), "Ship 4 (Fix the banner) waits for: nova; dune (waiting for you). Next: Queue ships; Fix the card", "the changes queued behind it");
+    assert.equal(m.devisBannerText({ ...b, state: "live", next: ["Queue ships"] }), "Devis is on ship 4: Fix the banner", "only a deploying ship lists what's next");
+    assert.equal(m.shipToastText("idle", { ok: true }), "Shipping. Devis restarts on the new build when it's deployed.");
+    assert.equal(m.shipToastText("idle", undefined), "Shipping. Devis restarts on the new build when it's deployed.");
+    assert.equal(m.shipToastText("idle", { queued: true, after: 21 }), "Queued: this change ships once ship 21 is live.");
+    assert.equal(m.shipToastText("now", { queued: true, after: 21 }), "Queued: ship 21 goes now, and this change ships right after it.");
+    assert.equal(m.shipToastText("idle", { queued: true, after: null }), "Queued: this change ships once the ship under way is live.");
 }
 
 // ---- to-dos made from S360 items and PRs ----

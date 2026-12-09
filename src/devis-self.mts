@@ -8,6 +8,8 @@
 // redeploys, checks the new build answers within two minutes, and puts the
 // previous install back when it doesn't. Settings turns all of this on and
 // names the source folder. Nothing is pushed anywhere: ships only change the source folder.
+// Ship while another ship is under way queues the change (ship-queue.json); the
+// service merges the queued commit once nothing else is merging or deploying.
 //
 // This module holds the settings, git steps, checks, and the ships record. The
 // worker tool that asks for the card lives in jarvis-workers.mts, which calls
@@ -531,6 +533,24 @@ export function checksReport(c: DevisChecks): string {
 export type ShipState = "deploying" | "live" | "rolled-back" | "failed";
 export type ShipMode = "idle" | "now";
 
+/** The checks a ship passed, as the card and the ship history show them. */
+export interface ShipChecks {
+    passed: number;
+    total: number;
+    preexisting: string[];
+    ms: number;
+}
+
+export const shipChecks = (c: DevisChecks): ShipChecks => ({
+    passed: c.harnesses.passed,
+    total: c.harnesses.total,
+    preexisting: c.harnesses.preexisting,
+    ms: c.ms,
+});
+
+/** The commit a worktree is on. */
+export const headCommit = (worktree: string): Promise<string> => git(worktree, ["rev-parse", "HEAD"]);
+
 export interface DevisShip {
     n: number;
     taskId: string;
@@ -546,7 +566,7 @@ export interface DevisShip {
     mode: ShipMode;
     files: DevisFile[];
     sensitive: string[];
-    checks: { passed: number; total: number; preexisting: string[]; ms: number };
+    checks: ShipChecks;
     /** Why it didn't go live, in a sentence. */
     note: string | null;
     /** It didn't go live only because Devis stayed busy: nothing in the change needs fixing. */
@@ -579,13 +599,17 @@ export function listShips(): DevisShip[] {
     }
 }
 
+/** Write a state file whole, so a crash never leaves half of one. */
+function saveState(file: string, data: unknown): void {
+    writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 1));
+    renameSync(`${file}.tmp`, file);
+}
+
 /** Read, change and write the ships in one go: it's all synchronous, so nothing interleaves. */
 function editShips(change: (ships: DevisShip[]) => void): DevisShip[] {
     const ships = listShips();
     change(ships);
-    const file = shipsFile();
-    writeFileSync(`${file}.tmp`, JSON.stringify({ ships }, null, 1));
-    renameSync(`${file}.tmp`, file);
+    saveState(shipsFile(), { ships });
     return ships;
 }
 
@@ -609,14 +633,13 @@ let shipping = false;
 export const shipBusy = (): boolean => shipping || !!deployingShip();
 
 /**
- * Whether a ship can go now. Throws a JarvisError the card shows when it can't:
- * the feature is off, another ship is under way, the source folder isn't clean
- * on master, or a sensitive file changed and the user didn't tick the box.
+ * Whether the user's Ship can go ahead. Throws a JarvisError the card shows when it
+ * can't: the feature is off, the source folder isn't clean on master, or a sensitive
+ * file changed and the user didn't tick the box. Another ship under way doesn't
+ * stop it: the change is queued behind that one (queueShip).
  */
 export async function shipGate(input: { sensitive: string[]; ack: boolean }): Promise<string> {
     const source = await requireDevis();
-    const busy = deployingShip();
-    if (shipping || busy) throw new JarvisError(busy ? `Ship ${busy.n} is still deploying. Ship this once it's done.` : "Another ship is under way. Try again in a minute.", 409);
     const branch = await git(source, ["symbolic-ref", "--short", "-q", "HEAD"]).catch(() => "");
     if (branch !== MAIN) throw new JarvisError(`Devis' source folder is on ${branch || "a detached HEAD"}, not ${MAIN}. Switch it back to ship.`, 409);
     const dirty = await git(source, ["status", "--porcelain", "--untracked-files=no"]);
@@ -644,7 +667,6 @@ export async function catchUpWithMaster(worktree: string): Promise<{ rebased: bo
 
 export interface ShipInput {
     source: string;
-    worktree: string;
     branch: string;
     taskId: string;
     sessionId: string;
@@ -652,7 +674,9 @@ export interface ShipInput {
     title: string;
     summary: string;
     mode: ShipMode;
-    checks: DevisChecks;
+    checks: ShipChecks;
+    /** The exact commit to merge: a queued ship merges the one the user said yes to, not the branch's tip. */
+    commit?: string;
 }
 
 /** Hold the ship lock while `job` merges and starts the updater. */
@@ -701,7 +725,7 @@ export async function completeShip(input: ShipInput): Promise<DevisShip> {
             throw new JarvisError("Devis' source folder has uncommitted changes. Commit or stash them, then ship.", 409);
         }
         const before = await git(input.source, ["rev-parse", MAIN]);
-        await git(input.source, ["merge", "--ff-only", "--quiet", input.branch], BUILD_MS);
+        await git(input.source, ["merge", "--ff-only", "--quiet", input.commit || input.branch], BUILD_MS);
         const commit = await git(input.source, ["rev-parse", "HEAD"]);
         const n = Math.max(0, ...listShips().map((s) => s.n)) + 1;
         await git(input.source, ["tag", "-f", `devis/ship-${n}`, commit]);
@@ -724,12 +748,7 @@ export async function completeShip(input: ShipInput): Promise<DevisShip> {
         mode: input.mode,
         files: merged.files,
         sensitive: merged.files.filter((f) => f.sensitive).map((f) => f.path),
-        checks: {
-            passed: input.checks.harnesses.passed,
-            total: input.checks.harnesses.total,
-            preexisting: input.checks.harnesses.preexisting,
-            ms: input.checks.ms,
-        },
+        checks: input.checks,
         note: null,
         busy: false,
         nowAt: null,
@@ -817,6 +836,8 @@ function readResult(n: number): UpdaterResult | null {
 export interface ShipHooks {
     /** A ship that didn't go live: tell its worker. */
     notGoneLive?(ship: DevisShip, message: string): Promise<void> | void;
+    /** A queued ship that can't go: tell its worker. */
+    queueDropped?(queued: QueuedShip, message: string): Promise<void> | void;
     /** The service's work in flight, which a ship "when the workers are done" waits for. */
     work?(): Promise<Array<{ label: string }>> | Array<{ label: string }>;
 }
@@ -900,6 +921,144 @@ async function notLiveMessage(ship: DevisShip): Promise<string> {
         .join("\n\n");
 }
 
+// ---- the queue: ships you said yes to while another one was under way -------------------
+
+/** A change the user shipped while another ship was under way: it goes once that one is live. */
+export interface QueuedShip {
+    sessionId: string;
+    taskId: string;
+    worker: string;
+    branch: string;
+    /** The commit the user said yes to: the one that's merged. */
+    commit: string;
+    title: string;
+    summary: string;
+    mode: ShipMode;
+    checks: ShipChecks;
+    /** The ship that was deploying when it was queued, if one was. */
+    after: number | null;
+    queuedAt: string;
+}
+
+const queueFile = (): string => join(devisDir(), "ship-queue.json");
+
+export function listQueuedShips(): QueuedShip[] {
+    try {
+        const data = JSON.parse(readFileSync(queueFile(), "utf8")) as { queue?: unknown };
+        return Array.isArray(data.queue) ? (data.queue as QueuedShip[]) : [];
+    } catch {
+        return [];
+    }
+}
+
+function editQueue(change: (queue: QueuedShip[]) => QueuedShip[]): QueuedShip[] {
+    const queue = change(listQueuedShips());
+    saveState(queueFile(), { queue });
+    return queue;
+}
+
+/** Take a worker's change out of the queue. Returns whether it was there. */
+export function unqueueShip(sessionId: string): boolean {
+    let found = false;
+    editQueue((queue) => {
+        found = queue.some((q) => q.sessionId === sessionId);
+        return queue.filter((q) => q.sessionId !== sessionId);
+    });
+    return found;
+}
+
+/**
+ * Queue a change behind the ship under way, in the order you said yes. A worker
+ * has one place in the queue: a later yes replaces its earlier one.
+ */
+export async function queueShip(entry: Omit<QueuedShip, "after" | "queuedAt">): Promise<QueuedShip> {
+    const queued: QueuedShip = { ...entry, after: deployingShip()?.n ?? null, queuedAt: new Date().toISOString() };
+    editQueue((queue) => [...queue.filter((q) => q.sessionId !== entry.sessionId), queued]);
+    await recordEvent("devisShip", `${entry.title} is queued to ship after ${queued.after ? `ship ${queued.after}` : "the ship under way"}.`, {
+        taskId: entry.taskId,
+        sessionId: entry.sessionId,
+    }).catch(() => undefined);
+    return queued;
+}
+
+/** Point a worker's queued change at its branch's new commit, after it caught up with master and passed the checks again. */
+export function requeueShip(sessionId: string, commit: string, checks: ShipChecks): boolean {
+    let found = false;
+    editQueue((queue) =>
+        queue.map((q) => {
+            if (q.sessionId !== sessionId) return q;
+            found = true;
+            return { ...q, commit, checks };
+        }),
+    );
+    return found;
+}
+
+/** Why the queued change can't ship now, or null when it can. */
+async function queueProblem(next: QueuedShip, source: string): Promise<string | null> {
+    // A ship that settled while it waited without going live, and that the queued commit builds on.
+    const missed = listShips().filter((s) => s.state !== "live" && s.state !== "deploying" && !!s.commit && !!s.settledAt && s.settledAt >= next.queuedAt);
+    for (const s of missed) {
+        if ((await gitRun(source, ["merge-base", "--is-ancestor", s.commit, next.commit])).code === 0) {
+            return `it builds on ship ${s.n} (${s.title}), which ${s.state === "rolled-back" ? "was rolled back" : "didn't go live"}.`;
+        }
+    }
+    if ((await gitRun(source, ["merge-base", "--is-ancestor", MAIN, next.commit])).code !== 0) {
+        return `${MAIN} moved on while it waited, so the commit the user said yes to (${next.commit.slice(0, 8)}) no longer sits on top of it.`;
+    }
+    return null;
+}
+
+/**
+ * Ship the next queued change once nothing else is under way: it merges the
+ * commit the user said yes to. One that can't go is dropped and its worker told.
+ */
+export async function shipQueued(hooks: ShipHooks = {}): Promise<DevisShip | null> {
+    if (shipBusy()) return null;
+    const next = listQueuedShips()[0];
+    if (!next) return null;
+    // Out of the queue before anything else, so a crash never ships it twice.
+    unqueueShip(next.sessionId);
+    let problem: string | null = null;
+    let ship: DevisShip | null = null;
+    try {
+        const source = await requireDevis();
+        problem = await queueProblem(next, source);
+        if (!problem) {
+            ship = await withShipLock(() =>
+                completeShip({
+                    source,
+                    branch: next.branch,
+                    commit: next.commit,
+                    taskId: next.taskId,
+                    sessionId: next.sessionId,
+                    worker: next.worker,
+                    title: next.title,
+                    summary: next.summary,
+                    mode: next.mode,
+                    checks: next.checks,
+                }),
+            );
+            if (ship.state === "failed") problem = `ship ${ship.n} didn't start: ${ship.note}`;
+        }
+    } catch (error) {
+        problem = (error as Error).message;
+    }
+    if (!problem) return ship;
+    if (!ship) {
+        await recordEvent("devisShip", `${next.title} didn't ship from the queue: ${problem}`, { taskId: next.taskId, sessionId: next.sessionId }).catch(() => undefined);
+    }
+    const message = [
+        `Your change "${next.title}" was queued to ship${next.after ? ` after ship ${next.after}` : ""}, but it didn't ship: ${problem}`,
+        ship ? "" : "Nothing was merged.",
+        `Call devis_ready_to_ship again: it catches up with ${MAIN} and checks the change again, and the user gets the card back. Don't deploy it yourself.`,
+    ]
+        .filter(Boolean)
+        .join("\n\n");
+    if (hooks.queueDropped) await Promise.resolve(hooks.queueDropped(next, message)).catch(() => undefined);
+    return ship;
+}
+
 /** What the deploying ship waits for, as last read: the Today banner lists it. */
 let shipWait: { n: number; labels: string[] } | null = null;
 
@@ -915,7 +1074,7 @@ export async function readShipWait(hooks: ShipHooks): Promise<string[]> {
     return labels;
 }
 
-/** Check deploying ships now and every `everyMs`. Returns a stop function. */
+/** Check deploying ships now and every `everyMs`, and ship the next queued change when nothing is under way. Returns a stop function. */
 export function watchShips(hooks: ShipHooks, everyMs = 10_000): () => void {
     const since = Date.now();
     let busy = false;
@@ -924,6 +1083,7 @@ export function watchShips(hooks: ShipHooks, everyMs = 10_000): () => void {
         busy = true;
         try {
             await settleShips(hooks, since);
+            await shipQueued(hooks);
             await readShipWait(hooks);
         } catch {
             // A bad ships file or git hiccup: try again next tick.
@@ -990,6 +1150,8 @@ export interface DevisOverview extends DevisSettings {
     /** The commit the running build came from. */
     commit: string | null;
     ships: DevisShip[];
+    /** Changes the user shipped while another ship was under way, in the order they go. */
+    queued: QueuedShip[];
     checking: ChecksProgress | null;
     busy: boolean;
 }
@@ -998,7 +1160,7 @@ export async function devisOverview(): Promise<DevisOverview> {
     const ships = listShips()
         .sort((a, b) => b.n - a.n)
         .slice(0, 30);
-    return { ...(await devisSettings()), commit: runtime.commit(), ships, checking: progressNow, busy: shipBusy() };
+    return { ...(await devisSettings()), commit: runtime.commit(), ships, queued: listQueuedShips(), checking: progressNow, busy: shipBusy() };
 }
 
 export interface DevisBanner {
@@ -1014,6 +1176,8 @@ export interface DevisBanner {
     nowAt: string | null;
     /** It didn't go live only because Devis stayed busy. */
     busy: boolean;
+    /** The titles of changes queued to ship after it, in order. */
+    next: string[];
 }
 
 /** The ship worth a banner on Today: one deploying, one that just went live, or one that didn't go live. */
@@ -1038,5 +1202,6 @@ export function devisBanner(nowMs = Date.now()): DevisBanner | null {
         waitingOn: pick.state === "deploying" && !pick.nowAt && shipWait?.n === pick.n ? shipWait.labels : [],
         nowAt: pick.nowAt ?? null,
         busy: !!pick.busy,
+        next: pick.state === "deploying" ? listQueuedShips().map((q) => q.title) : [],
     };
 }

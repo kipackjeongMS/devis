@@ -91,6 +91,8 @@ export interface DevisOverview {
   /** The commit the running build came from. */
   commit: string | null;
   ships: DevisShip[];
+  /** Changes you shipped while another ship was under way, in the order they go. */
+  queued?: { title: string; worker: string; after: number | null }[];
   checking: { label: string; step: string; startedAt: string } | null;
   busy: boolean;
 }
@@ -109,6 +111,8 @@ export interface DevisBanner {
   nowAt?: string | null;
   /** It didn't go live only because Devis stayed busy. */
   busy?: boolean;
+  /** The titles of changes queued to ship after it, in order. */
+  next?: string[];
 }
 
 /** Whether the banner offers Ship now: a ship still waiting for the workers. */
@@ -117,13 +121,21 @@ export const devisCanShipNow = (b: DevisBanner): boolean => b.state === "deployi
 /** The banner's line for a ship. */
 export function devisBannerText(b: DevisBanner): string {
   if (b.state === "deploying") {
-    if (b.nowAt) return `Updating Devis to ship ${b.n} now: ${b.title}`;
-    if (b.mode === "idle" && b.waitingOn?.length) return `Ship ${b.n} (${b.title}) waits for: ${b.waitingOn.join("; ")}`;
-    return `Updating Devis to ship ${b.n}: ${b.title}`;
+    const next = b.next?.length ? `. Next: ${b.next.join("; ")}` : "";
+    if (b.nowAt) return `Updating Devis to ship ${b.n} now: ${b.title}${next}`;
+    if (b.mode === "idle" && b.waitingOn?.length) return `Ship ${b.n} (${b.title}) waits for: ${b.waitingOn.join("; ")}${next}`;
+    return `Updating Devis to ship ${b.n}: ${b.title}${next}`;
   }
   if (b.state === "live") return `Devis is on ship ${b.n}: ${b.title}`;
   const what = b.state === "rolled-back" ? "rolled back" : "didn't ship";
   return `Ship ${b.n} ${what}: ${b.note || b.title}`;
+}
+
+/** The toast after Ship on a worker's card: it's shipping, or it's queued behind the ship under way. */
+export function shipToastText(decision: "idle" | "now", res: { queued?: boolean; after?: number | null } | null | undefined): string {
+  if (!res?.queued) return "Shipping. Devis restarts on the new build when it's deployed.";
+  const ahead = res.after ? `ship ${res.after}` : "the ship under way";
+  return decision === "now" ? `Queued: ${ahead} goes now, and this change ships right after it.` : `Queued: this change ships once ${ahead} is live.`;
 }
 
 /** A release worth a banner on Today (updates.mts updateBanner). */

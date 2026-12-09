@@ -108,13 +108,21 @@ import {
     catchUpWithMaster,
     checksReport,
     completeShip,
+    deployingShip,
     devisChanges,
+    headCommit,
+    queueShip,
+    requeueShip,
     requireDevis,
     runDevisChecks,
+    shipBusy,
+    shipChecks,
     shipGate,
+    shipNow,
+    unqueueShip,
     withShipLock,
-    type DevisChecks,
     type DevisFile,
+    type ShipChecks,
 } from "./devis-self.mjs";
 
 /** Where worker sessions come from. The harness swaps in a fake. */
@@ -148,9 +156,11 @@ type UserInputResponse = Awaited<ReturnType<NonNullable<SessionConfig["onUserInp
 /** What a worker on a Devis task asks the user to ship. */
 export interface ShipRequest {
     branch: string;
+    /** The commit the checks ran on: a queued ship merges this one. */
+    commit: string;
     files: DevisFile[];
     sensitive: string[];
-    checks: { passed: number; total: number; preexisting: string[]; ms: number };
+    checks: ShipChecks;
     /** Master has moved since the branch left it: it's rebased when it ships. */
     behind: boolean;
 }
@@ -882,19 +892,20 @@ function taskWorkspaceTool(): Tool<unknown> {
 
 // ---- shipping a change to Devis itself (tasks of kind devis) --------------------------
 
-const checksLine = (c: DevisChecks): ShipRequest["checks"] => ({
-    passed: c.harnesses.passed,
-    total: c.harnesses.total,
-    preexisting: c.harnesses.preexisting,
-    ms: c.ms,
-});
+interface ShipAnswer {
+    decision: "idle" | "now" | "back";
+    note: string;
+    /** Another ship was under way, so the change went into the queue behind it. */
+    queued: { after: number | null } | null;
+}
 
 /** The user's answer to a ship request: ship when the workers are idle, ship now, or send it back. */
-function shipAnswer(answer: string): { decision: "idle" | "now" | "back"; note: string } | null {
+function shipAnswer(answer: string): ShipAnswer | null {
     try {
-        const a = JSON.parse(answer) as { decision?: unknown; note?: unknown };
+        const a = JSON.parse(answer) as { decision?: unknown; note?: unknown; queued?: { after?: unknown } | null };
         if (a.decision !== "idle" && a.decision !== "now" && a.decision !== "back") return null;
-        return { decision: a.decision, note: typeof a.note === "string" ? a.note : "" };
+        const queued = a.queued && typeof a.queued === "object" ? { after: typeof a.queued.after === "number" ? a.queued.after : null } : null;
+        return { decision: a.decision, note: typeof a.note === "string" ? a.note : "", queued };
     } catch {
         return null;
     }
@@ -903,7 +914,9 @@ function shipAnswer(answer: string): { decision: "idle" | "now" | "back"; note: 
 /**
  * devis_ready_to_ship: check the worker's branch, run the builds and harnesses,
  * and, when they pass, ask the user to ship it. On Ship, rebase onto master if
- * it moved (and check again), merge, and start the updater.
+ * it moved (and check again), merge, and start the updater. When another ship is
+ * under way, the change is queued behind it instead, and the turn ends so it
+ * doesn't hold that ship up.
  */
 async function readyToShip(worker: JarvisWorker, args: { title?: unknown; summary?: unknown }): Promise<string> {
     const task = await getTask(worker.taskId);
@@ -924,6 +937,7 @@ async function readyToShip(worker: JarvisWorker, args: { title?: unknown; summar
     }
     if (!changes.ahead) return `Your branch has no commits that ${MAIN} doesn't. Commit your change, then call devis_ready_to_ship again.`;
     if (entry) entry.activity = "Running Devis' checks";
+    const commit = await headCommit(tree.path);
     let checks = await runDevisChecks({ worktree: tree.path, source, label: worker.label });
     if (!checks.ok) return checksReport(checks);
     if (entry) entry.activity = "";
@@ -933,7 +947,7 @@ async function readyToShip(worker: JarvisWorker, args: { title?: unknown; summar
         detail: summary,
         choices: [],
         allowFreeform: false,
-        ship: { branch: tree.branch, files: changes.files, sensitive: changes.sensitive, checks: checksLine(checks), behind: changes.behind },
+        ship: { branch: tree.branch, commit, files: changes.files, sensitive: changes.sensitive, checks: shipChecks(checks), behind: changes.behind },
     });
     const decided = shipAnswer(answer);
     if (!decided) return "The ship request was closed without a decision. Ask the user how they want to go on.";
@@ -944,20 +958,47 @@ async function readyToShip(worker: JarvisWorker, args: { title?: unknown; summar
         ].join("\n\n");
     }
     const mode = decided.decision;
+    /** Rebase onto master when it moved, and check again. Returns whether it rebased. */
+    const catchUp = async (): Promise<boolean> => {
+        if (entry) entry.activity = `Catching up with ${MAIN}`;
+        const caught = await catchUpWithMaster(tree.path);
+        if (caught.problem) throw new JarvisError(caught.problem);
+        if (!caught.rebased) return false;
+        if (entry) entry.activity = "Running Devis' checks again";
+        checks = await runDevisChecks({ worktree: tree.path, source, label: worker.label });
+        if (!checks.ok) throw new JarvisError(`${MAIN} moved, so your branch was rebased onto it, and then the checks failed.\n\n${checksReport(checks)}`);
+        return true;
+    };
     try {
-        const ship = await withShipLock(async () => {
-            if (entry) entry.activity = `Catching up with ${MAIN}`;
-            const caught = await catchUpWithMaster(tree.path);
-            if (caught.problem) throw new JarvisError(caught.problem);
-            if (caught.rebased) {
-                if (entry) entry.activity = "Running Devis' checks again";
-                checks = await runDevisChecks({ worktree: tree.path, source, label: worker.label });
-                if (!checks.ok) throw new JarvisError(`${MAIN} moved, so your branch was rebased onto it, and then the checks failed.\n\n${checksReport(checks)}`);
+        let queued = decided.queued;
+        // A ship got under way between the click and now: queue behind it all the same.
+        if (!queued && shipBusy()) {
+            const q = await queueShip({ sessionId: worker.sessionId, taskId: task.id, worker: worker.label, branch: tree.branch, commit, title, summary, mode, checks: shipChecks(checks) });
+            queued = { after: q.after };
+        }
+        if (queued) {
+            const ahead = queued.after ? `ship ${queued.after}` : "the ship under way";
+            let rebased: boolean;
+            try {
+                rebased = await catchUp();
+            } catch (error) {
+                unqueueShip(worker.sessionId);
+                throw error;
             }
+            if (rebased && !requeueShip(worker.sessionId, await headCommit(tree.path), shipChecks(checks))) {
+                return `Your change left the queue while it caught up with ${MAIN}; ${APP_NAME} tells you why in its next message. End your turn now.`;
+            }
+            return [
+                `Queued to ship after ${ahead}, which is still under way.`,
+                `Once it's live, ${APP_NAME} merges your change and deploys it ${mode === "now" ? "right away" : "once no worker is busy"}; if it can't, it tells you why.`,
+                `End your turn now with a short summary, so you don't hold up ${ahead}. Don't call devis_ready_to_ship again unless ${APP_NAME} asks you to.`,
+            ].join(" ");
+        }
+        const ship = await withShipLock(async () => {
+            await catchUp();
             if (entry) entry.activity = "Shipping";
             return completeShip({
                 source,
-                worktree: tree.path,
                 branch: tree.branch,
                 taskId: task.id,
                 sessionId: worker.sessionId,
@@ -965,7 +1006,7 @@ async function readyToShip(worker: JarvisWorker, args: { title?: unknown; summar
                 title,
                 summary,
                 mode,
-                checks,
+                checks: shipChecks(checks),
             });
         });
         if (ship.state === "failed") return `Ship ${ship.n} didn't start: ${ship.note} Tell the user.`;
@@ -1986,18 +2027,45 @@ export async function decidePermission(sessionId: unknown, requestId: unknown, d
 
 /**
  * The user's call on a worker's ship request: ship when no worker is busy
- * ("idle"), ship now, or send it back with a note. A ship that can't go now
- * (another one deploying, the source folder off master, a sensitive file not
- * ticked) throws, and the card stays.
+ * ("idle"), ship now, or send it back with a note. A ship that can't go (the
+ * source folder off master, a sensitive file not ticked) throws, and the card
+ * stays. While another ship is under way, the change is queued behind it here,
+ * before the card settles, so a restart for that ship can't lose it; Ship now
+ * also sends a ship ahead that's still waiting for the workers.
  */
-export async function decideShip(sessionId: unknown, requestId: unknown, decision: unknown, note: unknown, ack: unknown): Promise<void> {
+export async function decideShip(
+    sessionId: unknown,
+    requestId: unknown,
+    decision: unknown,
+    note: unknown,
+    ack: unknown,
+): Promise<{ queued: boolean; after: number | null }> {
     const worker = await requireWorker(sessionId);
     const pending = requestById(worker.sessionId, requestId);
     if (!pending || pending.kind !== "ship") throw new JarvisError("That request is no longer waiting.", 409);
     if (decision !== "idle" && decision !== "now" && decision !== "back") throw new JarvisError("Unknown decision.");
     const text = typeof note === "string" ? note.trim().slice(0, PROMPT_MAX) : "";
-    if (decision !== "back") await shipGate({ sensitive: pending.ship?.sensitive || [], ack: ack === true });
-    pending.settle(JSON.stringify({ decision, note: text }));
+    let queued: { after: number | null } | null = null;
+    const ahead = deployingShip();
+    if (decision !== "back") {
+        await shipGate({ sensitive: pending.ship?.sensitive || [], ack: ack === true });
+        if (pending.ship?.commit && shipBusy()) {
+            const s = pending.ship;
+            const q = await queueShip({
+                sessionId: worker.sessionId,
+                taskId: worker.taskId,
+                worker: worker.label,
+                branch: s.branch,
+                commit: s.commit,
+                title: pending.title,
+                summary: pending.detail,
+                mode: decision,
+                checks: s.checks,
+            });
+            queued = { after: q.after };
+        }
+    }
+    pending.settle(JSON.stringify({ decision, note: text, queued }));
     await recordEvent(
         "worker.answered",
         decision === "back"
@@ -2005,6 +2073,8 @@ export async function decideShip(sessionId: unknown, requestId: unknown, decisio
             : `You shipped ${worker.label}'s change${decision === "now" ? " now" : " for when the workers are done"}: ${pending.title}`,
         { taskId: worker.taskId, sessionId: worker.sessionId },
     );
+    if (queued && decision === "now" && ahead && ahead.mode === "idle" && !ahead.nowAt) await shipNow(ahead.n);
+    return { queued: !!queued, after: queued?.after ?? null };
 }
 
 /** The user confirms which of the proposed repositories the worker gets; an empty list gives it none. */

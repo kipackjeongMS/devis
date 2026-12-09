@@ -137,6 +137,7 @@ import {
   todayFingerprint,
   devisBannerText,
   devisCanShipNow,
+  shipToastText,
   type DevisBanner,
   updateBannerText,
   type UpdateBanner,
@@ -3208,9 +3209,10 @@ function onClick(e: MouseEvent): void {
     const pick = shipFromCard(shipButton);
     if (!requestId || !pick) return;
     void act(shipButton, async () => {
-      await postJSON("/api/jarvis/workers/ship", { sessionId: w.sessionId, requestId, ...pick });
-      noteOutcome(shipButton, pick.decision === "back" ? { text: `You sent ${w.label}'s change back`, dropped: true } : { text: `You shipped ${w.label}'s change` });
-      if (pick.decision !== "back") toast("Shipping. Devis restarts on the new build when it's deployed.", "ok");
+      const res = await postJSON("/api/jarvis/workers/ship", { sessionId: w.sessionId, requestId, ...pick });
+      const shipped = res?.queued ? `You queued ${w.label}'s change${res.after ? ` behind ship ${res.after}` : ""}` : `You shipped ${w.label}'s change`;
+      noteOutcome(shipButton, pick.decision === "back" ? { text: `You sent ${w.label}'s change back`, dropped: true } : { text: shipped });
+      if (pick.decision !== "back") toast(shipToastText(pick.decision, res), "ok");
     });
     return;
   }

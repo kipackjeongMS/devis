@@ -48,6 +48,7 @@ import {
   newArtifactText,
   nextArtifactName,
   recapLine,
+  shipToastText,
   statusDays,
   taskMeta,
   withLive,
@@ -2134,8 +2135,8 @@ function onClick(e: MouseEvent): void {
     const pick = shipFromCard(shipButton);
     if (!requestId || !pick) return;
     void withButton(shipButton, async () => {
-      await postJSON("/api/jarvis/workers/ship", { sessionId: w.sessionId, requestId, ...pick });
-      if (pick.decision !== "back") toast("Shipping. Devis restarts on the new build when it's deployed.", "ok");
+      const res = await postJSON("/api/jarvis/workers/ship", { sessionId: w.sessionId, requestId, ...pick });
+      if (pick.decision !== "back") toast(shipToastText(pick.decision, res), "ok");
       await m.host.refresh();
     });
     return;

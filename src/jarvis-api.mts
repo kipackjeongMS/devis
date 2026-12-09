@@ -635,8 +635,8 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         }
         if (p === "/api/jarvis/workers/ship" && post) {
             const b = await readBody(req);
-            await decideShip(b?.sessionId, b?.requestId, b?.decision, b?.note, b?.ack === true);
-            return sendJson(res, 200, { ok: true });
+            const shipped = await decideShip(b?.sessionId, b?.requestId, b?.decision, b?.note, b?.ack === true);
+            return sendJson(res, 200, { ok: true, ...shipped });
         }
         if (p === "/api/jarvis/workers/repos" && post) {
             const b = await readBody(req);

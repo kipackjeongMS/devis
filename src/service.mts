@@ -314,10 +314,12 @@ async function main(): Promise<void> {
     startCommsRunner();
     startS360Runner();
     startMaintenance();
-    // A ship of Devis' own change that didn't go live goes back to the worker that made it.
+    // A ship of Devis' own change that didn't go live, or a queued one that couldn't go, goes back to the worker that made it.
     stopShipWatch = watchShips({
         notGoneLive: (ship, message) =>
             void messageWorker(ship.sessionId, message, undefined, "queue").catch((error: Error) => console.warn(`[devis] ship ${ship.n}: ${error.message}`)),
+        queueDropped: (queued, message) =>
+            void messageWorker(queued.sessionId, message, undefined, "queue").catch((error: Error) => console.warn(`[devis] queued ship ${queued.title}: ${error.message}`)),
         work: () => lifecycle.work(),
     });
     // Releases from GitHub: settle an install that just ran, then look for a newer one now and then.

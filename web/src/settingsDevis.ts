@@ -24,12 +24,13 @@ export function devisStatusLine(d: DevisOverview | null): string {
   const running = d.commit ? `Running ${d.commit.slice(0, 8)}.` : "Running a build with no commit stamp.";
   if (!d.enabled) return `Off. ${running}`;
   const deploying = d.ships.find((s) => s.state === "deploying");
+  const queued = d.queued?.length ? ` Queued next: ${d.queued.map((q) => q.title).join("; ")}.` : "";
   if (deploying) {
-    if (deploying.mode === "idle" && !deploying.nowAt) return `Ship ${deploying.n} (${deploying.title}) deploys once the workers are done; Ship now on Today's banner doesn't wait. Devis restarts when it's ready.`;
-    return `Updating to ship ${deploying.n}: ${deploying.title}. Devis restarts when it's ready.`;
+    if (deploying.mode === "idle" && !deploying.nowAt) return `Ship ${deploying.n} (${deploying.title}) deploys once the workers are done; Ship now on Today's banner doesn't wait. Devis restarts when it's ready.${queued}`;
+    return `Updating to ship ${deploying.n}: ${deploying.title}. Devis restarts when it's ready.${queued}`;
   }
-  if (d.checking) return `${running} Checking ${d.checking.label}: ${d.checking.step}…`;
-  return running;
+  if (d.checking) return `${running} Checking ${d.checking.label}: ${d.checking.step}…${queued}`;
+  return `${running}${queued}`;
 }
 
 /** One ship in the history. */
