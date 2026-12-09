@@ -99,6 +99,7 @@ import {
     YOU_TRIGGER,
     acceptProposal,
     acknowledgeRun,
+    removeRunRecord,
     askForProposal,
     attachChain,
     cancelQueued,
@@ -456,6 +457,9 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
                 case "ack":
                     // Without a run, every failed run the user hasn't looked at.
                     await acknowledgeRun(id, typeof b?.runId === "string" ? b.runId : undefined);
+                    return sendJson(res, 200, { ok: true });
+                case "remove-run":
+                    await removeRunRecord(id, b?.chainId, b?.runId);
                     return sendJson(res, 200, { ok: true });
                 case "reusable":
                     return sendJson(res, 200, { chain: await saveAsReusable(id, b?.chainId) });

@@ -6193,6 +6193,10 @@ select.jv-field { width: 100%; }
 /* The tabs, wide: a slim icon strip down the left edge, like an editor's activity bar. Each name is
    the tooltip (and still read out); counts and dots sit on the icon's corners. */
 .tm-ltabs { display: flex; flex: none; flex-direction: column; align-items: center; gap: 4px; width: 44px; padding: 8px 0; overflow-y: auto; border-right: 1px solid var(--divider); scrollbar-width: none; }
+.tm-lrail { display: flex; flex-direction: column; align-items: center; flex: none; min-height: 0; border-right: 1px solid var(--divider); }
+.tm-lrail .tm-ltabs { flex: 1 1 auto; border-right: 0; }
+.tm-fold { flex: none; margin-top: 6px; }
+.tm-fold[aria-expanded="false"] .fold-direction { transform: translateX(20px) scaleX(-1); }
 .tm-ltab {
   display: grid;
   position: relative;
@@ -6531,6 +6535,10 @@ button.tv-run-main:focus-visible { outline: 2px solid var(--focus); outline-offs
 .tv-run-at { grid-area: at; color: var(--text-3); font: var(--fs-readout)/18px var(--mono); white-space: nowrap; }
 .tv-run-acts { display: flex; flex: none; align-items: center; gap: 4px; }
 .tv-run-acts:empty { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .tv-run-acts { opacity: 0; pointer-events: none; }
+  .tv-run:hover .tv-run-acts, .tv-run:focus-within .tv-run-acts { opacity: 1; pointer-events: auto; }
+}
 .tv-run-acts > .icon-btn { width: 28px; height: 28px; }
 .tv-queued .tv-run-st { color: var(--text-3); font-weight: 500; }
 .tv-queued .tv-run-st svg.ic { color: var(--text-3); }
@@ -7416,7 +7424,9 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
   .tm:not(.is-embedded) .tm-split { display: none; }
   /* Nothing folds here: the tabs are named ones above the panel again. */
   .tm:not(.is-embedded) .tm-body.is-folded .tm-lmain { display: flex; }
-  .tm:not(.is-embedded) .tm-ltabs { flex-direction: row; align-items: stretch; gap: 2px; width: auto; padding: 6px 14px 0; overflow: auto hidden; border-right: 0; border-bottom: 1px solid var(--divider); }
+  .tm:not(.is-embedded) .tm-lrail { display: contents; }
+  .tm:not(.is-embedded) .tm-fold { display: none; }
+  .tm:not(.is-embedded) .tm-ltabs { flex: none; flex-direction: row; align-items: stretch; gap: 2px; width: auto; padding: 6px 14px 0; overflow: auto hidden; border-right: 0; border-bottom: 1px solid var(--divider); }
   .tm:not(.is-embedded) .tm-ltab { display: flex; align-items: center; gap: 4px; width: auto; padding: 0 10px; border-radius: var(--r-control) var(--r-control) 0 0; box-shadow: none; }
   .tm:not(.is-embedded) .tm-ltab[aria-selected="true"] { color: var(--text-1); box-shadow: inset 0 -2px 0 var(--accent); }
   .tm:not(.is-embedded) .tm-ltab svg.ic { display: none; }
@@ -7439,7 +7449,9 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
   .tm.is-embedded .tm-left { flex-direction: column; border-right: 0; }
   .tm.is-embedded .tm-split { display: none; }
   .tm.is-embedded .tm-body.is-folded .tm-lmain { display: flex; }
-  .tm.is-embedded .tm-ltabs { flex-direction: row; align-items: stretch; gap: 2px; width: auto; padding: 6px 14px 0; overflow: auto hidden; border-right: 0; border-bottom: 1px solid var(--divider); }
+  .tm.is-embedded .tm-lrail { display: contents; }
+  .tm.is-embedded .tm-fold { display: none; }
+  .tm.is-embedded .tm-ltabs { flex: none; flex-direction: row; align-items: stretch; gap: 2px; width: auto; padding: 6px 14px 0; overflow: auto hidden; border-right: 0; border-bottom: 1px solid var(--divider); }
   .tm.is-embedded .tm-ltab { display: flex; align-items: center; gap: 4px; width: auto; padding: 0 10px; border-radius: var(--r-control) var(--r-control) 0 0; box-shadow: none; }
   .tm.is-embedded .tm-ltab[aria-selected="true"] { color: var(--text-1); box-shadow: inset 0 -2px 0 var(--accent); }
   .tm.is-embedded .tm-ltab svg.ic { display: none; }

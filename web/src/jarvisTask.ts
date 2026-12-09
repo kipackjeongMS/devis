@@ -8,6 +8,7 @@
 
 import { getJSON, postJSON } from "./api.js";
 import { esc } from "./util.js";
+import { workerName } from "./workerName.js";
 import { icon, type IconName } from "./icons.js";
 import { closeIdePicker, idePickerHtml } from "./idePicker.js";
 import { renderMarkdown } from "./markdown.js";
@@ -113,8 +114,8 @@ const svg = (name: IconName): string => icon(name);
 
 /** A worker's open question or approval, for Needs you and the modal's chat. */
 export function requestCardHtml(label: string, r: WorkerRequest, draft: string): string {
-  if (r.kind === "repos") return reposCardHtml(label, r);
-  if (r.kind === "ship") return shipCardHtml(label, r, draft);
+  if (r.kind === "repos") return reposCardHtml(workerName(label), r);
+  if (r.kind === "ship") return shipCardHtml(workerName(label), r, draft);
   if (r.kind === "draft" && r.review?.kind === "teams") {
     const disabled = r.sending ? " disabled" : "";
     return `<div class="ask-card" data-key="r:${esc(r.id)}" data-request="${esc(r.id)}">
@@ -133,7 +134,7 @@ export function requestCardHtml(label: string, r: WorkerRequest, draft: string):
         ${r.detail ? `<pre class="ask-card-detail">${esc(r.detail)}</pre>` : ""}
         <div class="ask-card-actions">
           <button type="button" class="btn sm accent" data-decide="allow">Allow</button>
-          <button type="button" class="btn sm" data-decide="always" title="Allow this and every later request from ${esc(label)}">Allow all for ${esc(label)}</button>
+          <button type="button" class="btn sm" data-decide="always" title="Allow this and every later request from ${esc(label)}">Allow all for ${esc(workerName(label))}</button>
           <button type="button" class="btn sm ghost" data-decide="deny">Deny</button>
         </div>
       </div>`;
@@ -146,7 +147,7 @@ export function requestCardHtml(label: string, r: WorkerRequest, draft: string):
       ${
         r.allowFreeform
           ? `<form class="worker-msg" data-form="answer">
-               <textarea rows="1" data-draft="ans:${esc(r.id)}" placeholder="Answer ${esc(label)}… (Enter to send)" aria-label="Answer ${esc(label)}">
+               <textarea rows="1" data-draft="ans:${esc(r.id)}" placeholder="Answer ${esc(workerName(label))}… (Enter to send)" aria-label="Answer ${esc(workerName(label))}">
 ${esc(draft)}</textarea>
                <button type="submit" class="btn sm accent">${svg("reply")}<span>Send</span></button>
              </form>`
@@ -303,6 +304,7 @@ const notesBySession = new Map<string, ChatNote[]>();
 const draftsBySession = new Map<string, string>();
 /** Passages quoted from a worker's replies for its next message, per worker, like the text drafts. */
 const quotesBySession = new Map<string, string>();
+const runsBySession = new Map<string, string>();
 /** Images waiting to go with the next message, per worker, like the text drafts. */
 const imageDrafts = new Map<string, ImageDraft>();
 const uploadImage = uploadWith((path, body) => postJSON(path, body));
@@ -340,6 +342,7 @@ export function pruneTaskModalState(taskIds: Set<string>, sessionIds: Set<string
   for (const id of [...notesBySession.keys()]) if (!sessionIds.has(id)) notesBySession.delete(id);
   for (const id of [...draftsBySession.keys()]) if (!sessionIds.has(id)) draftsBySession.delete(id);
   for (const id of [...quotesBySession.keys()]) if (!sessionIds.has(id)) quotesBySession.delete(id);
+  for (const id of runsBySession.keys()) if (!sessionIds.has(id)) runsBySession.delete(id);
   for (const [id, draft] of [...imageDrafts]) {
     if (sessionIds.has(id)) continue;
     draft.release(draft.items);
@@ -490,6 +493,7 @@ interface Modal {
   side: SideChat;
   /** Part of a reply quoted for the next message: the shown worker's, from quotesBySession. */
   quote: QuoteDraft;
+  runContext: QuoteDraft;
 }
 
 let modal: Modal | null = null;
@@ -533,10 +537,13 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
       </div>
       <div class="tm-body" data-side="left">
         <section class="tm-left" aria-label="Task">
+          <div class="tm-lrail">
+          <button type="button" class="icon-btn tm-fold" data-act="tm-fold" aria-controls="tm-left-content" aria-keyshortcuts="Control+B Meta+B">${svg("panelClose")}</button>
           <div class="tm-ltabs" role="tablist" aria-label="Task" aria-orientation="vertical">
             ${tabButton("status", "checklist")}${tabButton("prs", "pullRequest", '<span class="tm-ltab-count tm-dv-count"></span><span class="tm-ltab-dot tm-prc-dot" hidden></span>')}${tabButton("validation", "pipeline", '<span class="tm-ltab-dot tm-val-dot" hidden></span>')}${tabButton("artifacts", "files")}
           </div>
-          <div class="tm-lmain">
+          </div>
+          <div class="tm-lmain" id="tm-left-content">
             <div class="tm-lpanel" role="tabpanel" id="tm-lp-status" aria-labelledby="tm-lt-status" hidden>
               <div class="tm-facts"></div>
               <form class="tl-post tm-status-form" data-form="status">
@@ -626,13 +633,17 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     hintError: "",
     side: new SideChat(pane.view, () => pane.input),
     quote: new QuoteDraft(pane.input, keepQuote),
+    runContext: new QuoteDraft(pane.input, text => {
+      const id = modal?.sessionId;
+      if (id) { if (text) runsBySession.set(id, text); else runsBySession.delete(id); }
+    }, { name: "Attached validation run", remove: "Detach validation run", glyph: "checklist" }),
   };
   const m = modal;
-  pane.tray.before(m.quote.el);
+  pane.tray.before(m.quote.el, m.runContext.el);
   quoteReplies({
     log: pane.log,
     replies: ".chat-msg.assistant.md:not(.streaming)",
-    name: () => currentWorker()?.label || "the worker",
+    name: () => workerName(currentWorker()?.label || "the worker"),
     enabled: () => modal === m && !!m.sessionId && !m.input.disabled,
     quote: (text) => {
       m.quote.set(text);
@@ -659,6 +670,17 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     badge: q(".tm-val-dot"),
     refresh: () => m.host.refresh(),
     close: () => modal === m && dismiss(),
+    askRun: (chain, run) => {
+      const task = currentTask();
+      if (!task || task.status !== "open") return;
+      const worker = [run.trigger?.sessionId, run.target?.sessionId, m.sessionId]
+        .map(id => task.workers.find(w => w.sessionId === id)).find(Boolean) ?? task.workers[0];
+      if (!worker) return toast("Start a worker to ask about this run.", "warn");
+      selectWorker(worker.sessionId);
+      if (narrowTask()) setSide("chat");
+      m.runContext.set(`${chain.chain.name} · ${run.status} · ${new Date(run.startedAt).toLocaleString()}\nChain: ${chain.chain.id}\nRun: ${run.runId}`);
+      m.input.focus();
+    },
     visible: () => modal === m && m.leftTab === "validation" && leftShown(),
   });
   // The Pull requests tab: reading Azure DevOps, linking and unlinking happen here; the panel
@@ -955,6 +977,8 @@ function render(): void {
   // The chip shows the shown worker's quoted passage, whichever way it came to be shown.
   const quote = (m.sessionId && quotesBySession.get(m.sessionId)) || "";
   if (m.quote.value !== quote) m.quote.set(quote);
+  const runContext = (m.sessionId && runsBySession.get(m.sessionId)) || "";
+  if (m.runContext.value !== runContext) m.runContext.set(runContext);
   const minute = Math.floor(now / 60_000);
   region("head", JSON.stringify([task.title, task.status, task.workItem, task.org, task.project, task.doneAt, minute]), () => renderHead(task, now));
   syncTimeline(task);
@@ -1085,7 +1109,7 @@ function paintTimeline(now: number): void {
           <ol class="tl">${day.items
             .map(
               (s) =>
-                `<li data-key="s:${esc(String(s.id))}"><time datetime="${esc(s.at)}">${esc(new Date(s.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }))}</time><span class="tl-who">${esc(s.author)}</span><span class="tl-text">${esc(s.text)}</span></li>`
+                `<li data-key="s:${esc(String(s.id))}"><time datetime="${esc(s.at)}">${esc(new Date(s.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }))}</time><span class="tl-who" title="${esc(s.author)}">${esc(workerName(s.author))}</span><span class="tl-text">${esc(s.text)}</span></li>`
             )
             .join("")}</ol>
         </section>`
@@ -1123,7 +1147,7 @@ function renderFacts(task: TodayTask): void {
       `<div class="tm-kv"><span>Worktrees</span><span class="tm-trees">${trees
         .map(
           (t) =>
-            `<span class="tm-tree" title="${esc(t.path)}"><strong>${esc(t.repo)}</strong> · ${esc(t.worker)} · <code>${esc(t.branch)}</code></span>`
+            `<span class="tm-tree" title="${esc(t.path)}"><strong>${esc(t.repo)}</strong> · <span title="${esc(t.worker)}">${esc(workerName(t.worker))}</span> · <code>${esc(t.branch)}</code></span>`
         )
         .join("")}</span></div>`
     );
@@ -1297,6 +1321,11 @@ function paintFold(): void {
   const m = modal!;
   m.dialog.querySelector<HTMLElement>(".tm-body")!.classList.toggle("is-folded", leftFolded);
   const canFold = !narrowTask();
+  const toggle = m.dialog.querySelector<HTMLButtonElement>(".tm-fold")!;
+  toggle.setAttribute("aria-expanded", String(!leftFolded));
+  const label = leftFolded ? "Expand task pane" : "Collapse task pane";
+  toggle.setAttribute("aria-label", label);
+  toggle.title = `${label} (Ctrl+B)`;
   for (const b of m.ltabs.querySelectorAll<HTMLElement>("[data-ltab]")) {
     const tab = b.dataset.ltab as LeftTab;
     const open = tab === m.leftTab && leftShown();
@@ -1475,8 +1504,8 @@ function renderTabs(task: TodayTask): void {
     .map((w) => {
       const s = workerState(shown(w));
       const selected = w.sessionId === m.sessionId;
-      return `<button type="button" class="tm-tab tone-${WORKER_TONE[s]}" role="tab" aria-selected="${selected}" data-key="t:${esc(w.sessionId)}" data-tab="${esc(w.sessionId)}" title="${esc(w.cwd)}">
-          <span class="wdot"></span><span class="wname">${esc(w.label)}</span><span class="wstate">${esc(WORKER_LABEL[s])}</span>
+      return `<button type="button" class="tm-tab tone-${WORKER_TONE[s]}" role="tab" aria-selected="${selected}" data-key="t:${esc(w.sessionId)}" data-tab="${esc(w.sessionId)}" title="${esc(w.label)}&#10;${esc(w.cwd)}">
+          <span class="wdot"></span><span class="wname">${esc(workerName(w.label))}</span><span class="wstate">${esc(WORKER_LABEL[s])}</span>
         </button>`;
     })
     .join("");
@@ -1501,7 +1530,7 @@ function workerPickerState(w: TodayWorker): PickerState {
     catalog: modelCatalog(),
     busy: w.busy,
     switching: !!modal?.switching,
-    who: w.label,
+    who: workerName(w.label),
     approvals: approvalLevel(w),
     // The session's mode follows the saved one when the next turn starts.
     approvalsNextTurn: w.busy && !!w.currentMode && w.currentMode !== mode,
@@ -1525,7 +1554,7 @@ function renderChatHead(task: TodayTask, w: TodayWorker | undefined, now: number
   patchHtml(
     m.chatHead,
     `
-    <span class="chat-folder" data-key="folder" title="${esc(w.cwd)}">${svg("folder")}<span>${esc(shortPath(w.cwd))}</span></span>
+    <span class="chat-folder" data-key="folder" title="${esc(w.label)}&#10;${esc(w.cwd)}">${svg("folder")}<span>${esc(workerName(w.label))}</span></span>
     <span class="chat-state tone-${WORKER_TONE[s]}" data-key="state">${esc(WORKER_LABEL[s] + doing)} · ${esc(agoPhrase(w.updatedAt, now))}</span>
     <span class="chat-actions" data-key="actions">
       ${w.busy ? `<button type="button" class="btn sm ghost" data-act="stop">${svg("stop")}<span>Stop</span></button>` : ""}
@@ -1752,8 +1781,8 @@ function renderComposer(task: TodayTask, w: TodayWorker | undefined): void {
       : !w
         ? "Start a worker to chat"
         : w.busy
-          ? `Queue a message for ${w.label}, or send it now…`
-          : `Message ${w.label}… Type / for commands and skills`,
+          ? `Queue a message for ${workerName(w.label)}, or send it now…`
+          : `Message ${workerName(w.label)}… Type / for commands and skills`,
     disabled: !w || done,
     busy: m.sending,
     working: !!w?.busy,
@@ -1890,7 +1919,7 @@ function workerSide(w: TodayWorker): SideChatTarget {
   return {
     key: WORKER_SIDE + sessionId,
     owner: sessionId,
-    name: w.label,
+    name: workerName(w.label),
     configuration: () => workerPickerState(w),
     ask: (question, history, thread, selection, images) =>
       postJSON("/api/jarvis/workers/btw", { sessionId, question, history, thread, selection, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
@@ -1946,7 +1975,8 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
   const images: ChatImage[] = taken.map((d) => ({ id: d.id!, name: d.name }));
   // A passage quoted from a reply goes with what's typed, not with a chip or a command.
   const quote = typed && intent.kind === "message" ? m.quote.take() : "";
-  const text = withQuote(quote, intent.text);
+  const run = typed && intent.kind === "message" ? m.runContext.take() : "";
+  const text = withQuote(quote, run ? `[Validation run]\n${run}\n\n${intent.text}` : intent.text);
   m.sending = true;
   m.hintError = "";
   hidePopup();
@@ -1984,6 +2014,8 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
     draft?.restore(taken);
     if (quote && modal === m && m.sessionId === sessionId) m.quote.restore(quote);
     else if (quote && !quotesBySession.has(sessionId)) quotesBySession.set(sessionId, quote);
+    if (run && modal === m && m.sessionId === sessionId) m.runContext.restore(run);
+    else if (run && !runsBySession.has(sessionId)) runsBySession.set(sessionId, run);
     addNote(sessionId, errorNote(intent.kind === "command" ? intent.text : "Message not sent", (e as Error).message));
     if (typed && modal === m && m.sessionId === sessionId && !m.input.value) {
       m.input.value = raw.trim();
@@ -2024,10 +2056,10 @@ function confirmRemoveWorker(w: TodayWorker): void {
   const ownFolder = !!task?.folder;
   const dialog = openActionDialog({
     title: "Remove worker",
-    loc: w.label,
+    loc: workerName(w.label),
     body: ownFolder
-      ? `<p class="pa-note">Stops <strong>${esc(w.label)}</strong>, deletes its Copilot session, and deletes its folder <code>${esc(w.cwd)}</code> with its worktrees and their local branches. Branches it already pushed stay in Azure DevOps.</p><p class="pa-note jt-changes" hidden></p>`
-      : `<p class="pa-note">Stops <strong>${esc(w.label)}</strong> and deletes its Copilot session. Files it changed in <code>${esc(w.cwd)}</code> stay as they are.</p>`,
+      ? `<p class="pa-note">Stops <strong title="${esc(w.label)}">${esc(workerName(w.label))}</strong>, deletes its Copilot session, and deletes its folder <code>${esc(w.cwd)}</code> with its worktrees and their local branches. Branches it already pushed stay in Azure DevOps.</p><p class="pa-note jt-changes" hidden></p>`
+      : `<p class="pa-note">Stops <strong title="${esc(w.label)}">${esc(workerName(w.label))}</strong> and deletes its Copilot session. Files it changed in <code>${esc(w.cwd)}</code> stay as they are.</p>`,
     confirmLabel: "Remove",
     danger: true,
     onConfirm: async () => {
@@ -2058,6 +2090,7 @@ function onClick(e: MouseEvent): void {
   if (!m || !task) return;
   const target = e.target as HTMLElement;
   if (target.closest("a[href]")) return;
+  if (target.closest('[data-act="tm-fold"]')) return foldLeft(!leftFolded);
   if (copyReview(target)) return;
   const pickNode = target.closest<HTMLElement>("[data-pick]");
   if (pickNode) {
@@ -2070,7 +2103,7 @@ function onClick(e: MouseEvent): void {
   if (tab) return selectWorker(tab.dataset.tab || "");
   const ltab = target.closest<HTMLElement>("[data-ltab]");
   if (ltab) return clickLeftTab(ltab.dataset.ltab as LeftTab);
-  const run = target.closest<HTMLElement>("[data-run]");
+  const run = m.log.contains(target) ? target.closest<HTMLElement>("[data-run]") : null;
   if (run) return void submit(run.dataset.run || "");
   const w = currentWorker();
   const draftButton = target.closest<HTMLElement>("[data-draft-action]");

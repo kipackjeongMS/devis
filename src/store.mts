@@ -498,6 +498,7 @@ async function initializeDb(): Promise<DatabaseSync> {
         const runCols = connection.prepare("PRAGMA table_info(pipeline_runs)").all() as Array<{ name: string }>;
         if (!runCols.some((c) => c.name === "trigger_json")) connection.exec("ALTER TABLE pipeline_runs ADD COLUMN trigger_json TEXT");
         if (!runCols.some((c) => c.name === "target_json")) connection.exec("ALTER TABLE pipeline_runs ADD COLUMN target_json TEXT");
+        if (!runCols.some((c) => c.name === "validation_hidden")) connection.exec("ALTER TABLE pipeline_runs ADD COLUMN validation_hidden INTEGER NOT NULL DEFAULT 0");
         connection.exec("COMMIT");
         db = connection;
         return connection;

@@ -620,14 +620,14 @@ interface Loaded {
 }
 
 /** The task's chains in the user's order, each with its newest runs. */
-async function loadChains(taskId: string, runs = RUNS_SHOWN): Promise<Loaded[]> {
+async function loadChains(taskId: string, runs = RUNS_SHOWN, history: "all" | "validation" = "all"): Promise<Loaded[]> {
     const d = await ready(taskId);
     const metas = (d.prepare("SELECT * FROM jarvis_validation_chains WHERE task_id = ? ORDER BY position, created_at").all(taskId) as Raw[]).map(toMeta);
     const out: Loaded[] = [];
     for (const meta of metas) {
         const chain = await getChain(meta.chainId);
         if (!chain || chain.ownerTaskId !== taskId) continue;
-        out.push({ chain, meta, runs: runs ? await chainRuns(chain.id, runs) : [] });
+        out.push({ chain, meta, runs: runs ? await chainRuns(chain.id, runs, history) : [] });
     }
     return out;
 }
@@ -803,7 +803,7 @@ function summarize(loaded: Loaded[], proposals: Proposal[]): ValidationSummary |
 }
 
 export async function validationSummary(taskId: string): Promise<ValidationSummary | null> {
-    const loaded = await loadChains(taskId);
+    const loaded = await loadChains(taskId, RUNS_SHOWN, "validation");
     return summarize(loaded, await listProposals(taskId));
 }
 
@@ -979,7 +979,7 @@ function runView(run: RunRow, meta: ChainMeta): RunView {
 export async function validationView(taskIdValue: unknown): Promise<ValidationView> {
     const task = await requireTask(taskIdValue);
     const [loaded, proposals, prs, all, workers, branches] = await Promise.all([
-        loadChains(task.id),
+        loadChains(task.id, RUNS_SHOWN, "validation"),
         listProposals(task.id),
         listTaskPrs(task.id),
         listChains(),
@@ -1518,6 +1518,17 @@ export async function acknowledgeRun(taskIdValue: unknown, runIdValue?: unknown)
     }
 }
 
+/** Remove the record from the task, not the build snapshots used to pin downstream builds. */
+export async function removeRunRecord(taskIdValue: unknown, chainIdValue: unknown, runId: unknown): Promise<void> {
+    const task = await requireTask(taskIdValue);
+    const { chain } = await loadChain(task.id, chainIdValue, 0);
+    if (typeof runId !== "string" || !runId) throw new JarvisError("Choose a run to remove.", 400);
+    const run = await getRun(runId);
+    if (!run || run.chainId !== chain.id) throw new JarvisError("That run isn't in this validation chain.", 404);
+    if (run.status === "running") throw new JarvisError("Stop the run and wait for it to finish before removing its record.", 409);
+    (await db()).prepare("UPDATE pipeline_runs SET validation_hidden = 1 WHERE run_id = ? AND chain_id = ? AND status != 'running'").run(runId, chain.id);
+}
+
 /**
  * Before a task is removed: stop its runs, delete its chains (one still stopping is left for
  * the sweep), forget the records, and say what they were for task.json.
@@ -1550,7 +1561,7 @@ export async function retireValidation(taskId: string): Promise<Record<string, u
 
 /** Lines for the task's recap: its chains' recent runs, newest first. */
 export async function validationHistory(taskId: string, limit = 12): Promise<string[]> {
-    const loaded = await loadChains(taskId, limit);
+    const loaded = await loadChains(taskId, limit, "validation");
     return loaded
         .flatMap(({ chain, runs }) => runs.map((run) => ({ at: run.createdAt, line: `${run.createdAt}: ${describeRun(chain.name, run)}${run.trigger ? ` (run by ${run.trigger.label})` : ""}` })))
         .sort((a, b) => b.at.localeCompare(a.at))

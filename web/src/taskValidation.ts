@@ -11,6 +11,7 @@
 
 import { getJSON, postJSON } from "./api.js";
 import { esc } from "./util.js";
+import { workerName } from "./workerName.js";
 import { icon, type IconName } from "./icons.js";
 import { patchHtml } from "./patch.js";
 import { toast } from "./toast.js";
@@ -45,6 +46,7 @@ export interface ValidationHost {
   refresh(): Promise<void>;
   /** Close the task sheet (before going to Pipelines). */
   close(): void;
+  askRun(chain: ValidationChainView, run: RunView): void;
   visible(): boolean;
 }
 
@@ -431,7 +433,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     return `<span class="tv-who is-${esc(kind)}${removed ? " is-removed" : ""}${asTarget ? " is-mark" : ""}" style="--who-h:${hue(label)}" title="${esc(
       removed ? `${name}, no longer on the task` : name
     )}"><span class="tv-who-mark" aria-hidden="true">${mark}</span>${
-      asTarget ? `<span class="visually-hidden">for ${esc(label)}</span>` : `<span class="tv-who-name">${esc(label)}</span>`
+      asTarget ? `<span class="visually-hidden">for ${esc(label)}</span>` : `<span class="tv-who-name">${esc(kind === "worker" ? workerName(label) : label)}</span>`
     }${removed ? `<span class="visually-hidden"> (no longer on the task)</span>` : ""}</span>`;
   }
 
@@ -625,7 +627,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       const took = duration(r.startedAt, r.finishedAt, now);
       return `
         <li class="tv-run tone-${s.tone}${shown ? " is-shown" : ""}" data-key="r:${esc(r.runId)}">
-          <button type="button" class="tv-run-main" data-vact="show-run" data-run="${esc(r.runId)}" aria-pressed="${shown}" title="${esc(
+          <button type="button" class="tv-run-main" data-vact="show-run" data-validation-run="${esc(r.runId)}" aria-pressed="${shown}" title="${esc(
             `${s.text}${progress ? `, ${progress}` : ""}. Show this run's stages`
           )}">
             <span class="tv-run-st tone-${s.tone}">${s.glyph}<span class="visually-hidden">${esc(s.text)}</span></span>
@@ -635,13 +637,15 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
               agoPhrase(r.startedAt, now)
             )}${took ? `<span class="tv-run-took"> · ${esc(took)}</span>` : ""}</time>
           </button>
-          <span class="tv-run-acts">${
+          <span class="tv-run-acts">
+            <button type="button" class="icon-btn" data-vact="ask-run" data-validation-run="${esc(r.runId)}" title="${open && workers ? "Ask agent about this run" : open ? "Start a worker to ask about this run" : "Reopen the task to ask about this run"}" aria-label="Ask agent about this run"${open && workers ? "" : " disabled"}>${svg("ask")}</button>
+            ${r.status !== "running" ? `<button type="button" class="icon-btn" data-vact="remove-run" data-validation-run="${esc(r.runId)}" title="Remove run record" aria-label="Remove run record">${svg("trash")}</button>` : ""}${
             r.status === "running"
-              ? `<button type="button" class="btn sm ghost" data-vact="stop" data-run="${esc(r.runId)}"${r.cancelRequested ? " disabled" : ""} aria-label="Stop ${esc(
+              ? `<button type="button" class="btn sm ghost" data-vact="stop" data-validation-run="${esc(r.runId)}"${r.cancelRequested ? " disabled" : ""} aria-label="Stop ${esc(
                   possessive(runnerLabel(r))
                 )} run">${svg("stop")}<span>${r.cancelRequested ? "Stopping…" : "Stop"}</span></button>`
               : r.status === "failed" && !r.acked
-                ? `<button type="button" class="icon-btn" data-vact="ack" data-run="${esc(r.runId)}" title="Got it" aria-label="Got it, hide this failure">${svg("dismiss")}</button>`
+                ? `<button type="button" class="icon-btn" data-vact="ack" data-validation-run="${esc(r.runId)}" title="Got it" aria-label="Got it, hide this failure">${svg("dismiss")}</button>`
                 : ""
           }</span>
         </li>`;
@@ -799,7 +803,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
           <h4 class="tv-d-name" tabindex="-1" data-vfocus>${esc(p.name || revises?.chain.name || "New chain")}</h4>
           <span class="tm-pr-state tone-warn">${revises ? "Changes a chain" : "New chain"}</span>
         </div>
-        <p class="tv-d-by">${svg("sparkle")}<span>Proposed by ${esc(p.by)} · ${esc(agoPhrase(p.at, now))}${
+        <p class="tv-d-by">${svg("sparkle")}<span title="${esc(p.by)}">Proposed by ${esc(workerName(p.by))} · ${esc(agoPhrase(p.at, now))}${
           revises ? ` · changes ` : ""
         }</span>${revises ? `<button type="button" class="tv-link" data-vact="goto" data-to="chain:${esc(revises.chain.id)}">${esc(revises.chain.name)}</button>` : ""}</p>
         ${p.purpose ? `<p class="tv-purpose">${esc(p.purpose)}</p>` : ""}
@@ -933,7 +937,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       const list = v.targets.filter((t) => t.kind === kind);
       return list.length
         ? `<optgroup label="${label}">${list
-            .map((t) => `<option value="${esc(t.id)}"${t.id === pick ? " selected" : ""}${t.ready ? "" : " disabled"}>${esc(`${t.label} · ${t.detail}`)}</option>`)
+            .map((t) => `<option title="${esc(t.label)}" value="${esc(t.id)}"${t.id === pick ? " selected" : ""}${t.ready ? "" : " disabled"}>${esc(`${t.kind === "worker" ? workerName(t.label) : t.label} · ${t.detail}`)}</option>`)
             .join("")}</optgroup>`
         : "";
     };
@@ -1016,7 +1020,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     const entries: ContextMenuEntry[] = [];
     if (c.followsRunner && v.targets.length) {
       for (const t of v.targets) {
-        entries.push({ label: `Run for ${t.label}`, icon: t.kind === "pr" ? "pullRequest" : "person", hint: t.detail, disabled: !t.ready, run: () => openRun([c], t.id) });
+        entries.push({ label: `Run for ${t.kind === "worker" ? workerName(t.label) : t.label}`, icon: t.kind === "pr" ? "pullRequest" : "person", hint: `${t.label} · ${t.detail}`, disabled: !t.ready, run: () => openRun([c], t.id) });
       }
     } else entries.push({ label: "Run", icon: "play", run: () => openRun([c]) });
     const runnable = v.chains.filter((x) => x.chain.graph.nodes.length);
@@ -1170,7 +1174,26 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
         return paint();
       }
       case "show-run":
-        return void (c && node.dataset.run && showRun(c.chain.id, node.dataset.run));
+        return void (c && node.dataset.validationRun && showRun(c.chain.id, node.dataset.validationRun));
+      case "ask-run":
+      case "remove-run": {
+        const run = c?.runs.find(r => r.runId === node.dataset.validationRun);
+        if (!c || !run) return;
+        if (node.dataset.vact === "ask-run") return host.askRun(c, run);
+        if (run.status === "running") return;
+        openActionDialog({
+          title: "Remove run record?", loc: c.chain.name,
+          body: `<p class="pa-note">Removes the ${esc(runState(run.status).text.toLowerCase())} run from ${esc(new Date(run.startedAt).toLocaleString())} from this task's validation history. Its builds in Azure DevOps are unchanged.</p>`,
+          confirmLabel: "Remove record", danger: true,
+          onConfirm: async () => {
+            await post("remove-run", { chainId: c.chain.id, runId: run.runId });
+            if (runPick.get(c.chain.id) === run.runId) runPick.delete(c.chain.id);
+            await after("Run record removed");
+            host.panel.querySelector<HTMLElement>('.tv-run-main[aria-pressed="true"], [data-vfocus]')?.focus();
+          },
+        });
+        return;
+      }
       case "filter": {
         if (!c) return;
         const who = node.dataset.who || "";
@@ -1181,7 +1204,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       }
       case "stop":
         return void withButton(node, async () => {
-          await post("stop", { runId: node.dataset.run });
+          await post("stop", { runId: node.dataset.validationRun });
           await after("Stopping the run");
         });
       case "cancel-queued":
@@ -1191,7 +1214,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
         }));
       case "ack":
         return void withButton(node, async () => {
-          await post("ack", { runId: node.dataset.run });
+          await post("ack", { runId: node.dataset.validationRun });
           await after();
         });
       case "edit-meta":

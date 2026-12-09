@@ -602,10 +602,10 @@ export async function activeRuns(): Promise<RunRow[]> {
 }
 
 /** A chain's runs, newest first. */
-export async function chainRuns(chainId: string, limit = MAX_RUNS_PER_CHAIN): Promise<RunRow[]> {
+export async function chainRuns(chainId: string, limit = MAX_RUNS_PER_CHAIN, history: "all" | "validation" = "all"): Promise<RunRow[]> {
     const db = await ensureDb();
     const rows = db
-        .prepare("SELECT * FROM pipeline_runs WHERE chain_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?")
+        .prepare(`SELECT * FROM pipeline_runs WHERE chain_id = ? ${history === "validation" ? "AND validation_hidden = 0" : ""} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
         .all(chainId, Math.max(1, Math.floor(limit))) as Row[];
     return rows.map(toRun);
 }

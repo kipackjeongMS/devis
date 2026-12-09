@@ -45,7 +45,18 @@ async function inPage() {
         createdAt: at, updatedAt: at, busy: false, partial: "", activity: "", requests: [], worktrees: [],
     });
     const atlas = makeWorker("atlas-id", "atlas");
-    const birch = makeWorker("birch-id", "birch");
+    const birch = makeWorker("birch-id", "rollout-notes-worker-2");
+    const run = (runId, status) => ({
+        runId, status, startedAt: at, finishedAt: status === "running" ? null : at,
+        trigger: { kind: "worker", label: birch.label, sessionId: birch.sessionId },
+        blocks: [], total: 0, done: 0, acked: true,
+    });
+    const chain = {
+        chain: { id: "c1", name: "Smoke check", graph: { nodes: [], edges: [] } }, purpose: "Check changes",
+        runs: [run("run-live", "running"), run("run-finished", "failed")], queue: [], latest: [],
+        summary: { failures: [], running: 1, lastUsed: null }, evidence: {},
+    };
+    const messages = [];
     const task = {
         id: "task", title: "Worker workspace", folder: "C:\\Tasks\\IDE actions",
         org: null, project: null, workItem: null, status: "open", createdAt: at, updatedAt: at,
@@ -66,6 +77,9 @@ async function inPage() {
             case "/api/jarvis/artifacts": data = { artifacts: [], dir: "C:\\Artifacts" }; break;
             case "/api/jarvis/workers/log": data = { messages: [] }; break;
             case "/api/jarvis/workers/commands": data = { commands: [] }; break;
+            case "/api/jarvis/validation":
+                data = { taskStatus: "open", chains: [chain], limits: { chains: 12 }, proposals: [], targets: [], templates: [], prs: [] }; break;
+            case "/api/jarvis/workers/message": messages.push(JSON.parse(opts.body)); data = { result: "sent" }; break;
             case "/api/jarvis/workers/live": data = { live: { ...atlas, turn: [] } }; break;
             case "/api/jarvis/workers/ide":
                 calls.push(JSON.parse(opts.body));
@@ -90,6 +104,42 @@ async function inPage() {
     openTaskModal(task.id, host);
     await until(() => button("vscode") && !document.querySelector(".chat-loading"));
     await new Promise(requestAnimationFrame);
+    check("worker tabs separate visible names from stable IDs", document.querySelector('[data-tab="birch-id"] .wname').textContent === "worker-2" &&
+        document.querySelector('[data-tab="birch-id"]').title.includes(birch.label));
+    document.querySelector('[data-ltab="validation"]').click();
+    const row = () => document.querySelector('[data-key="r:run-finished"]');
+    await until(row);
+    row().querySelector(".tv-run-main").click();
+    check("selecting a run shows stages without sending a worker message", !messages.length && row().querySelector(".tv-run-main").getAttribute("aria-pressed") === "true");
+    const ask = row().querySelector('[data-vact="ask-run"]');
+    check("finished runs have Ask and Remove; live runs cannot be removed", ask && row().querySelector('[data-vact="remove-run"]') &&
+        !document.querySelector('[data-key="r:run-live"] [data-vact="remove-run"]'));
+    if (ask) {
+        ask.focus();
+        check("the Ask control is keyboard accessible", document.activeElement === ask && ask.tabIndex === 0);
+        const actions = ask.closest(".tv-run-acts");
+        // A hidden BrowserWindow doesn't advance the compositor's opacity transition.
+        for (const animation of actions.getAnimations()) animation.finish();
+        check("keyboard focus reveals the actions", row().matches(":focus-within") && getComputedStyle(actions).opacity === "1" && getComputedStyle(actions).pointerEvents === "auto");
+        ask.click();
+        const input = document.activeElement;
+        check("Ask focuses the runner's draft without sending", !messages.length && input.tagName === "TEXTAREA" &&
+            document.querySelector('[data-tab="birch-id"]').getAttribute("aria-selected") === "true");
+        input.value = "Which stage should I check?";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await until(() => messages.length);
+        check("only explicit send delivers the question and its run", messages.length === 1 && messages[0].sessionId === birch.sessionId &&
+            ["Which stage should I check?", "Smoke check", "run-finished"].every(s => messages[0].text.includes(s)));
+        document.querySelector('[data-tab="atlas-id"]').click();
+    }
+    document.querySelector('[data-ltab="status"]').click();
+    const toggle = document.querySelector(".tm-fold");
+    toggle.click();
+    check("collapse keeps the four task icons and the expand control", toggle.getAttribute("aria-expanded") === "false" &&
+        document.querySelector(".tm-lmain").getClientRects().length === 0 && document.querySelectorAll(".tm-ltabs [data-ltab]").length === 4);
+    toggle.click();
+    check("expand restores the same tab", toggle.getAttribute("aria-expanded") === "true" && !document.querySelector("#tm-lp-status").hidden);
     check("View changes comes first", changes() && changes().parentElement.firstElementChild === changes());
     check("View changes is labeled and enabled", changes().textContent.trim() === "View changes" && !changes().disabled);
     changes().click();
@@ -219,6 +269,8 @@ try {
         app.whenReady().then(async () => {
             const win = new BrowserWindow({ show: false, width: 1440, height: 920, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } });
             await win.loadURL(${JSON.stringify(url)});
+            win.webContents.debugger.attach("1.3");
+            await win.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
             let result = { failures: [] };
             try {
                 result = await win.webContents.executeJavaScript(${JSON.stringify(`(${inPage.toString()})().catch((error) => ({ failures: [error.stack] }))`)});

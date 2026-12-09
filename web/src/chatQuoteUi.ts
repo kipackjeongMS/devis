@@ -5,7 +5,7 @@
 // marks the log, so the listeners, installed once, find the chat a selection is in. A log that
 // leaves the page has nothing to select, so it needs no unregistering.
 
-import { icon } from "./icons.js";
+import { icon, type IconName } from "./icons.js";
 import { esc } from "./util.js";
 import { toast } from "./toast.js";
 import { QUOTE_MAX } from "./chatQuote.js";
@@ -148,13 +148,14 @@ export class QuoteDraft {
   private readonly words: HTMLElement;
 
   /** `onChange` hears each change, so a host can keep a quote per conversation. */
-  constructor(private readonly input: HTMLTextAreaElement, private readonly onChange?: (quote: string) => void) {
+  constructor(private readonly input: HTMLTextAreaElement, private readonly onChange?: (quote: string) => void,
+    labels: { name: string; remove: string; glyph: IconName } = { name: "Quoted from the reply", remove: "Remove the quote", glyph: "reply" }) {
     this.el = document.createElement("div");
     this.el.className = "chat-quote-draft";
     this.el.hidden = true;
     this.el.setAttribute("role", "group");
-    this.el.setAttribute("aria-label", "Quoted from the reply");
-    this.el.innerHTML = `${icon("reply")}<span class="chat-quote-words"></span><button type="button" class="icon-btn sm" title="Remove the quote" aria-label="Remove the quote">${icon("dismiss")}</button>`;
+    this.el.setAttribute("aria-label", labels.name);
+    this.el.innerHTML = `${icon(labels.glyph)}<span class="chat-quote-words"></span><button type="button" class="icon-btn sm" title="${esc(labels.remove)}" aria-label="${esc(labels.remove)}">${icon("dismiss")}</button>`;
     this.words = this.el.querySelector(".chat-quote-words")!;
     this.el.querySelector("button")!.addEventListener("click", () => {
       this.set("");
