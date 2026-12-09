@@ -6,6 +6,15 @@ export interface ReviewReceipt { review: Review; content: string }
 const GUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const UPN = /^[\w.'!#$%&+-]+@[\w-]+(?:\.[\w-]+)+$/;
 
+/** Encode the approved text at delivery only. Teams can flatten raw newlines in text bodies. */
+export function teamsMessageBody(body: string): { content: string; contentType: "text" | "html" } {
+    if (!/[\r\n]/.test(body)) return { content: body, contentType: "text" };
+    const lines = body.split(/\r\n|\r|\n/).map(line => line
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/^ +| +$| {2,}/g, spaces => "\u00a0".repeat(spaces.length)));
+    return { contentType: "html", content: lines.join("<br>") };
+}
+
 /** Used for both the pending card and its replay. Never trim or clip the body. */
 export function readReview(value: unknown): { review: Review; title: string; choices: string[] } | string {
     const a = value as Record<string, unknown> | null;

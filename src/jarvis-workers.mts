@@ -94,7 +94,7 @@ import { postStatus, statusFromSummary } from "./jarvis-status.mjs";
 import { isPrCreateCall, linkFromWorker, notePrCreated, noteWorkerTurn, type ToolCall } from "./jarvis-prs.mjs";
 import type { WorkItem } from "./service-files.mjs";
 import { sideInvocation, endParentAsides } from "./side-sessions.mjs";
-import { REVIEW_RESULT, REVIEW_TOOL, readReview, type Review } from "./worker-review.mjs";
+import { REVIEW_RESULT, REVIEW_TOOL, readReview, teamsMessageBody, type Review } from "./worker-review.mjs";
 import { openMcp, type McpClient } from "./mcp-stdio.mjs";
 import { runNotesAction } from "./jarvis-notes.mjs";
 import { taskValidationTool } from "./jarvis-validation-agent.mjs";
@@ -1998,7 +1998,7 @@ export async function decideDraft(sessionId: unknown, requestId: unknown, decisi
         client = await runtime.openTeams();
         if (requestById(worker.sessionId, requestId) !== pending) throw new JarvisError("That draft is no longer waiting.", 409);
         dispatched = true;
-        const { json } = await client.call("SendMessageToUser", { userIdOrUpn: recipient, content: body, contentType: "text" });
+        const { json } = await client.call("SendMessageToUser", { userIdOrUpn: recipient, ...teamsMessageBody(body) });
         const id = json?.id ?? json?.messageId;
         if (typeof id !== "string" || !id.trim()) throw new Error("Missing Teams receipt.");
     } catch (error) {

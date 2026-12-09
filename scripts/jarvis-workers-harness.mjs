@@ -235,8 +235,7 @@ workers.setWorkerRuntime({
             async call(tool, args) {
                 assert.equal(tool, "SendMessageToUser");
                 assert.deepEqual(Object.keys(args).sort(), ["content", "contentType", "userIdOrUpn"]);
-                assert.equal(args.contentType, "text");
-                deliveries.push({ recipient: args.userIdOrUpn, body: args.content });
+                deliveries.push({ recipient: args.userIdOrUpn, body: args.content, type: args.contentType });
                 if (failDelivery) throw new Error("fixture timeout");
                 return { json: { id: "fixture" }, text: "" };
             },
@@ -319,7 +318,8 @@ try {
         const show = args => review.handler(args, { sessionId: plain.sessionId });
         const current = () => workers.workerLiveState(plain.sessionId).requests.find(r => r.review);
         const to = "river@example.test";
-        const body = "Here is the draft.\n\n" + "A long paragraph. ".repeat(160) + "\n<not HTML> & `literal`";
+        const long = "A long paragraph. ".repeat(160).trimEnd();
+        const body = `Here is the draft.\r\n\r\n- First & second\n  • Nested <not HTML>\r1. Keep **literal**\n3. Keep this number\n${long}\n`;
         assert.match(await show({ kind: "teams", recipient: "ambiguous display name", body }), /UPN|GUID/);
         assert.match(await show({ kind: "teams", recipient: to, body: "x".repeat(100_000) }), /too long/);
         assert.equal(current(), undefined);
@@ -347,7 +347,8 @@ try {
         assert.equal(race.filter(r => r.status === "fulfilled").length, 1);
         assert.match(await three, /sent/i);
         await assert.rejects(workers.decideDraft(plain.sessionId, ready.id, "send"), /no longer|already/);
-        assert.deepEqual(deliveries, [{ recipient: to, body }]);
+        assert.deepEqual(deliveries, [{ recipient: to, type: "html",
+            body: `Here is the draft.<br><br>- First &amp; second<br>\u00a0\u00a0• Nested &lt;not HTML&gt;<br>1. Keep **literal**<br>3. Keep this number<br>${long}<br>` }]);
         const failed = show({ kind: "teams", recipient: to, body });
         const failureCard = await until(current, "fresh approval after a send");
         failDelivery = true;
