@@ -31,7 +31,7 @@ import {
 } from "./chatPane.js";
 import { slashPopupHtml, slashPopupLabel, type SlashPopup } from "./chatSlash.js";
 import { loadModelCatalog, modelCatalog } from "./modelCatalog.js";
-import { effortLabel, nextChoice, type PickerState } from "./modelChoice.js";
+import { approvalLabel, approvalLevel, effortLabel, nextChoice, type ApprovalLevel, type PickerState } from "./modelChoice.js";
 import { toast } from "./toast.js";
 import { openActionDialog } from "./prActions.js";
 import { onArtifactsChanged, openArtifactsWindow } from "./artifactsWindow.js";
@@ -982,7 +982,7 @@ function render(): void {
   );
   region(
     "picker",
-    JSON.stringify([w?.sessionId, w?.label, w?.model, w?.effort, w?.currentModel, w?.currentEffort, w?.busy, m.switching, !!modelCatalog()]),
+    JSON.stringify([w?.sessionId, w?.label, w?.model, w?.effort, w?.currentModel, w?.currentEffort, w?.autoApprove, w?.mode, w?.currentMode, w?.busy, m.switching, !!modelCatalog()]),
     () => renderPicker(w)
   );
   renderLog(task, w);
@@ -1491,6 +1491,7 @@ function renderTabs(task: TodayTask): void {
 }
 
 function workerPickerState(w: TodayWorker): PickerState {
+  const mode = w.mode || "interactive";
   return {
     model: w.model || "",
     effort: w.effort || "",
@@ -1500,6 +1501,9 @@ function workerPickerState(w: TodayWorker): PickerState {
     busy: w.busy,
     switching: !!modal?.switching,
     who: w.label,
+    approvals: approvalLevel(w),
+    // The session's mode follows the saved one when the next turn starts.
+    approvalsNextTurn: w.busy && !!w.currentMode && w.currentMode !== mode,
   };
 }
 
@@ -1533,7 +1537,7 @@ function renderChatHead(task: TodayTask, w: TodayWorker | undefined, now: number
   );
 }
 
-/** The worker's model and effort, over the composer. */
+/** The worker's model, effort and approvals, over the composer. */
 function renderPicker(w: TodayWorker | undefined): void {
   const m = modal!;
   m.pane.tools.hidden = !w;
@@ -1544,12 +1548,13 @@ function renderPicker(w: TodayWorker | undefined): void {
   patchHtml(m.pane.tools, modelPickerHtml(workerPickerState(w)));
 }
 
-/** The model or effort picked in the chat head: the worker switches now, or when its turn ends. */
+/** The model, effort or approvals picked over the composer: the worker switches now, or when its turn ends. */
 function onWorkerPick(e: Event): void {
   const m = modal;
   const select = (e.target as HTMLElement).closest<HTMLSelectElement>("select[data-model-pick]");
   const w = currentWorker();
   if (!m || !select || !w || m.switching) return;
+  if (select.dataset.modelPick === "approvals") return pickApprovals(m, w, select.value as ApprovalLevel);
   const now = workerPickerState(w);
   const choice = select.dataset.modelPick === "model" ? nextChoice(now, select.value) : { model: now.model, effort: select.value };
   if (choice.model === now.model && choice.effort === now.effort) return;
@@ -1569,14 +1574,34 @@ function onWorkerPick(e: Event): void {
       );
     })
     .catch((err: Error) => toast(`Could not change ${w.label}'s model: ${err.message}`, "err"))
-    .finally(async () => {
-      if (modal !== m) return;
-      m.switching = false;
-      // Repaint even if nothing changed, so a refused choice goes back to what's set.
-      delete m.sigs.picker;
-      await m.host.refresh();
-      if (modal === m) render();
-    });
+    .finally(() => pickSettled(m));
+}
+
+const APPROVALS_TOAST: Record<ApprovalLevel, [now: string, later: string]> = {
+  ask: ["now asks before edits", "asks before edits once this turn ends"],
+  auto: ["now edits without asking", "edits without asking once this turn ends"],
+  plan: ["now plans first", "plans first once this turn ends"],
+  autopilot: ["is now on autopilot", "goes on autopilot once this turn ends"],
+};
+
+/** The approvals picked: asking before edits or not applies now; plan and autopilot from the next turn. */
+function pickApprovals(m: Modal, w: TodayWorker, level: ApprovalLevel): void {
+  if (level === approvalLevel(w)) return;
+  m.switching = true;
+  render();
+  void postJSON("/api/jarvis/workers/approvals", { sessionId: w.sessionId, approvals: level })
+    .then((res: { approvals: ApprovalLevel; deferred: boolean }) => toast(`${w.label} ${APPROVALS_TOAST[res.approvals][res.deferred ? 1 : 0]}`, "ok"))
+    .catch((err: Error) => toast(`Could not set ${w.label} to ${approvalLabel(level)}: ${err.message}`, "err"))
+    .finally(() => pickSettled(m));
+}
+
+async function pickSettled(m: Modal): Promise<void> {
+  if (modal !== m) return;
+  m.switching = false;
+  // Repaint even if nothing changed, so a refused choice goes back to what's set.
+  delete m.sigs.picker;
+  await m.host.refresh();
+  if (modal === m) render();
 }
 
 /** The last three folders of a path; the full path is in the tooltip. */

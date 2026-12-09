@@ -3875,7 +3875,7 @@ function openStartWorker(task: TodayTask): void {
         <textarea id="jw-prompt" class="ask-q" rows="5" placeholder="What should this worker do first?"></textarea>
         ${MODEL_FIELDS}
       </div>
-      <p class="pa-note">The worker is a Copilot session in that folder with your own Copilot setup. It can read freely. Shell commands, file edits and other tools ${toolsWait()}.</p>`,
+      <p class="pa-note">The worker is a Copilot session in that folder with your own Copilot setup. It can read freely. Asking before edits, shell commands, file edits and other tools ${toolsWait()}.</p>`,
     confirmLabel: "Start worker",
     onConfirm: async (node) => {
       const res = await postJSON("/api/jarvis/workers/start", {
@@ -3903,7 +3903,7 @@ function openStartTaskWorker(task: TodayTask, folder: string): void {
         <textarea id="jw-prompt" class="ask-q" rows="5" placeholder="What should this worker take on? Leave it empty to have it work from the task's description."></textarea>
         ${MODEL_FIELDS}
       </div>
-      <p class="pa-note">The worker gets its own folder in <code>${esc(folder)}</code>. Like the task's other workers, it proposes the repositories it needs for you to confirm, gets a worktree of each on its own branch, and settles the goal with you before it starts. Shell commands, file edits and other tools ${toolsWait()}.</p>`,
+      <p class="pa-note">The worker gets its own folder in <code>${esc(folder)}</code>. Like the task's other workers, it proposes the repositories it needs for you to confirm, gets a worktree of each on its own branch, and settles the goal with you before it starts. Asking before edits, shell commands, file edits and other tools ${toolsWait()}.</p>`,
     confirmLabel: "Start worker",
     onConfirm: async (node) => {
       const res = await postJSON("/api/jarvis/workers/start", {

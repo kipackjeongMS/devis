@@ -44,6 +44,7 @@ import {
     runWorkerCommand,
     sendQueuedNow,
     setWorkerModel,
+    setWorkerApprovals,
     startDevisTask,
     startWorker,
     stopWorker,
@@ -624,7 +625,9 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         // ---- workers ----
         if (p === "/api/jarvis/workers/start" && post) {
             const b = await readBody(req);
-            return sendJson(res, 200, { worker: await startWorker({ taskId: b?.taskId, cwd: b?.cwd, prompt: b?.prompt, model: b?.model, effort: b?.effort }) });
+            return sendJson(res, 200, {
+                worker: await startWorker({ taskId: b?.taskId, cwd: b?.cwd, prompt: b?.prompt, model: b?.model, effort: b?.effort, approvals: b?.approvals }),
+            });
         }
         if (p === "/api/jarvis/workers/draft" && post) {
             const b = await readBody(req);
@@ -655,6 +658,10 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/workers/model" && post) {
             const b = await readBody(req);
             return sendJson(res, 200, await setWorkerModel(b?.sessionId, b?.model, b?.effort));
+        }
+        if (p === "/api/jarvis/workers/approvals" && post) {
+            const b = await readBody(req);
+            return sendJson(res, 200, await setWorkerApprovals(b?.sessionId, b?.approvals));
         }
         if (p === "/api/jarvis/workers/decide" && post) {
             const b = await readBody(req);

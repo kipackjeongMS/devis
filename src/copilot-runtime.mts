@@ -454,11 +454,15 @@ export async function sendAndSettle(session: SettleSession, message: MessageOpti
     });
     let last: AssistantReply;
     let events = 0;
+    // Autopilot goes idle only once it's done: after the task completes or autopilot stops.
+    let autopilotDone = false;
     const off = session.on((event) => {
         events++;
         if (event.agentId) return;
+        const type: string = event.type;
         if (event.type === "assistant.message") last = event as AssistantReply;
-        else if (event.type === "session.idle" && event.data.mode !== "autopilot") settle({ kind: "idle" });
+        else if (type === "session.task_complete" || type === "session.autopilot_stopped") autopilotDone = true;
+        else if (event.type === "session.idle" && (event.data.mode !== "autopilot" || autopilotDone)) settle({ kind: "idle" });
         else if (event.type === "session.error") {
             const error = new Error(event.data.message);
             error.stack = event.data.stack;

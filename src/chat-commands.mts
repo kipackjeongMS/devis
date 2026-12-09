@@ -52,6 +52,10 @@ const UNSUPPORTED = new Map<string, string>([
 /** Why a command can't run in this chat (`chat` is how it's named, like "worker chat"), or null when it can. */
 export function unsupportedReason(name: string, chat: string): string | null {
     if (name === "cwd") return chat === "worker chat" ? "A worker stays in its folder. Start another worker for a different folder." : `The ${chat} stays in its own folder.`;
+    // A worker plans or runs on autopilot from the approvals picker, which also handles the plan's approval.
+    if (chat === "worker chat" && (name === "plan" || name === "autopilot")) {
+        return `Pick ${name === "plan" ? "Plan" : "Autopilot"} in the approvals picker above the message box.`;
+    }
     const feature = UNSUPPORTED.get(name);
     return feature ? `${feature} available in the ${chat}.` : null;
 }

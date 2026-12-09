@@ -12,6 +12,8 @@ import { basename, isAbsolute, join } from "node:path";
 import {
     defineTool,
     type CopilotSession,
+    type ExitPlanModeRequest,
+    type ExitPlanModeResult,
     type PermissionRequest,
     type PermissionRequestResult,
     type ResumeSessionConfig,
@@ -75,6 +77,7 @@ import {
     type JarvisWorker,
     type StatusUpdate,
     type TaskPr,
+    type WorkerMode,
     type Worktree,
 } from "./jarvis-store.mjs";
 import { codebaseKey, readConfig } from "./config.mjs";
@@ -201,6 +204,8 @@ interface Live {
     steered: QueuedMessage[];
     /** What the session runs, from its model-change events; null until known. */
     modelState: ModelState | null;
+    /** The session's mode (interactive, plan, autopilot), as last set or reported; null until known. */
+    runMode: WorkerMode | null;
     /** The worker posted its own status during the current turn. */
     postedStatus: boolean;
     /** The current turn writes the task's recap: it only reads, and asks nothing. */
@@ -260,6 +265,7 @@ function live(sessionId: string): Live {
             activity: "",
             steered: [],
             modelState: null,
+            runMode: null,
             postedStatus: false,
             recapping: false,
             auditing: false,
@@ -366,13 +372,15 @@ export interface WorkerLiveState {
     /** What the attached session runs; null when it isn't attached or not yet known. */
     currentModel: string | null;
     currentEffort: string | null;
+    /** The attached session's mode; null when it isn't attached or not yet known. */
+    currentMode: WorkerMode | null;
 }
 
 export function workerLiveState(sessionId: string): WorkerLiveState {
     const entry = lives.get(sessionId);
     const queued = queues.get(sessionId)?.view() ?? { queue: [], queueHeld: false };
     const requests = [...(entry?.requests.values() || []), ...(sideRequests.get(sessionId)?.values() || [])].map(({ settle: _settle, scope: _scope, ...r }) => r);
-    if (!entry) return { busy: false, partial: "", partialId: "", activity: "", requests, ...queued, steered: [], canSteer: false, currentModel: null, currentEffort: null };
+    if (!entry) return { busy: false, partial: "", partialId: "", activity: "", requests, ...queued, steered: [], canSteer: false, currentModel: null, currentEffort: null, currentMode: null };
     return {
         busy: entry.busy,
         partial: entry.partial,
@@ -384,6 +392,7 @@ export function workerLiveState(sessionId: string): WorkerLiveState {
         canSteer: entry.busy && entry.live && !entry.stopping && !entry.recapping && !entry.auditing && !entry.requests.size,
         currentModel: entry.modelState?.model ?? null,
         currentEffort: entry.modelState?.effort ?? null,
+        currentMode: entry.runMode,
     };
 }
 
@@ -394,6 +403,9 @@ export interface WorkerTurnView extends WorkerLiveState {
     state: JarvisWorker["state"];
     summary: string;
     updatedAt: string;
+    /** The saved approvals, so an open chat's picker follows Allow all and a started plan. */
+    autoApprove: boolean;
+    mode: WorkerMode;
     /** The turn's messages so far, its last TURN_SHOWN, exactly as the transcript will have them. */
     turn: ChatMessage[];
 }
@@ -410,6 +422,8 @@ export async function workerTurnView(sessionId: unknown): Promise<WorkerTurnView
         state: worker.state,
         summary: worker.summary,
         updatedAt: worker.updatedAt,
+        autoApprove: worker.autoApprove,
+        mode: worker.mode,
         turn: entry ? entry.turn.messages().slice(-TURN_SHOWN) : [],
     };
 }
@@ -1059,6 +1073,7 @@ function sessionConfig(
         systemMessage: { mode: "append", content: workerBrief(task, worker, worktrees) },
         onPermissionRequest: (request, invocation) => onPermission(invocation.sessionId, request),
         onUserInputRequest: (request, invocation) => onUserInput(invocation.sessionId, request),
+        onExitPlanModeRequest: (request, invocation) => onExitPlan(invocation.sessionId, request),
     };
 }
 
@@ -1117,6 +1132,9 @@ function wire(sessionId: string, entry: Live, session: CopilotSession): void {
         // What the session runs, kept current so the chat head never asks the runtime.
         session.on("session.model_change", (event) => {
             entry.modelState = { model: event.data.newModel || null, effort: event.data.reasoningEffort || null };
+        }),
+        session.on("session.mode_changed", (event) => {
+            entry.runMode = event.data.newMode;
         }),
         session.on("abort", (event) => {
             entry.turn.add(event as unknown as EventLike);
@@ -1318,7 +1336,7 @@ async function onPermission(sessionId: string, request: PermissionRequest): Prom
         return { kind: "reject", feedback: "While writing the recap, only read. Write it from what you already know." };
     }
     const worker = await getWorker(sessionId);
-    if (worker?.autoApprove) return { kind: "approve-once" };
+    if (worker?.autoApprove || worker?.mode === "autopilot") return { kind: "approve-once" };
     const { title, detail } = describePermission(request);
     const decision = await waitForUser(sessionId, { kind: "permission", title, detail, choices: [], allowFreeform: false });
     if (decision === "always") {
@@ -1348,6 +1366,80 @@ async function onUserInput(sessionId: string, request: UserInputRequest): Promis
         allowFreeform: request.allowFreeform !== false || !choices.length,
     });
     return { answer, wasFreeform: !choices.includes(answer) };
+}
+
+// ---- approvals ----------------------------------------------------------------------
+//
+// How freely a worker works, picked beside its model: ask before edits (the default), edit
+// automatically (Allow all), plan first, or autopilot. Saved as the worker's autoApprove and
+// mode; the session's mode follows at the start of each of the user's turns.
+
+export const APPROVAL_LEVELS = ["ask", "auto", "plan", "autopilot"] as const;
+export type ApprovalLevel = (typeof APPROVAL_LEVELS)[number];
+
+const LEVEL_SETTINGS: Record<ApprovalLevel, { autoApprove: boolean; mode: WorkerMode }> = {
+    ask: { autoApprove: false, mode: "interactive" },
+    auto: { autoApprove: true, mode: "interactive" },
+    plan: { autoApprove: false, mode: "plan" },
+    autopilot: { autoApprove: true, mode: "autopilot" },
+};
+
+export const PLAN_CHOICES = { start: "Start, ask before edits", autopilot: "Start on autopilot", keep: "Keep planning" } as const;
+const PLAN_MAX = 32_000;
+
+/**
+ * A worker in plan mode has its plan ready: the user reads it under Needs you and starts it
+ * (asking before edits, or on autopilot) or keeps planning with their feedback.
+ */
+async function onExitPlan(sessionId: string, request: ExitPlanModeRequest): Promise<ExitPlanModeResult> {
+    const entry = lives.get(sessionId);
+    // A /btw fork, a recap or a PR review has no plan to start: those turns run interactive.
+    if (!entry || entry.recapping || entry.auditing || !(await getWorker(sessionId))) {
+        return { approved: false, feedback: "This turn can't start a plan. Answer without one." };
+    }
+    const actions = new Set(request.actions || []);
+    const choices = [
+        ...(actions.has("interactive") ? [PLAN_CHOICES.start] : []),
+        ...(actions.has("autopilot") ? [PLAN_CHOICES.autopilot] : []),
+        PLAN_CHOICES.keep,
+    ];
+    const plan = (request.planContent || "").trim() || (request.summary || "").trim() || "The plan is ready.";
+    const body = plan.length > PLAN_MAX ? `${plan.slice(0, PLAN_MAX).trimEnd()}\n\n… (the rest is in plan.md)` : plan;
+    let answer: string;
+    try {
+        answer = await waitForUser(sessionId, {
+            kind: "question",
+            title: "Start on this plan?",
+            review: { kind: "proposal", body },
+            choices,
+            detail: "",
+            allowFreeform: true,
+        });
+    } catch {
+        return { approved: false, feedback: "The turn ended before the user answered. Wait for their next message." };
+    }
+    if (answer === PLAN_CHOICES.start || answer === PLAN_CHOICES.autopilot) {
+        const level: ApprovalLevel = answer === PLAN_CHOICES.start ? "ask" : "autopilot";
+        await updateWorker(sessionId, LEVEL_SETTINGS[level]);
+        return { approved: true, selectedAction: level === "ask" ? "interactive" : "autopilot" };
+    }
+    const feedback = answer && answer !== PLAN_CHOICES.keep ? answer : "The user wants to keep planning. Ask what to change.";
+    return { approved: false, feedback };
+}
+
+/** Puts the session in `mode` before a turn, so a plan or autopilot picked during the last turn starts with this one. */
+async function syncMode(entry: Live, session: CopilotSession, mode: WorkerMode, label: string): Promise<void> {
+    const rpc = (session.rpc as Partial<CopilotSession["rpc"]> | undefined)?.mode;
+    if (!rpc) return;
+    try {
+        const now = await rpc.get();
+        entry.runMode = now;
+        if (now === mode) return;
+        await rpc.set({ mode, expectedMode: now });
+        entry.runMode = mode;
+    } catch (error) {
+        console.warn(`[jarvis] ${label}'s session didn't switch to ${mode} mode: ${(error as Error).message}`);
+    }
 }
 
 // ---- turns --------------------------------------------------------------------------
@@ -1388,6 +1480,9 @@ function runTurn(sessionId: string, prompt: string, displayPrompt?: string, imag
             worker = await getWorker(sessionId);
             const session = await attach(sessionId);
             // Stop can land while the session is still resuming; nothing to abort yet.
+            if (entry.stopping) throw new Error("stopped");
+            // A PR review only reads, so it never plans or runs on autopilot.
+            await syncMode(entry, session, opts.audit ? "interactive" : worker?.mode || "interactive", worker?.label || sessionId);
             if (entry.stopping) throw new Error("stopped");
             entry.live = true;
             const reply = replyText(
@@ -1533,6 +1628,8 @@ export interface StartWorker {
     model?: string | null;
     /** Reasoning effort for `model`; "" or null for its default. */
     effort?: string | null;
+    /** How freely it works (see APPROVAL_LEVELS); asks before edits when not given. */
+    approvals?: string | null;
     /** The worker on the same task that started this one, at the user's request. */
     startedBy?: string | null;
 }
@@ -1583,6 +1680,7 @@ export async function startWorker(input: StartWorker): Promise<JarvisWorker> {
         const problem = effortProblem(model || "", effort, await runtime.catalog().catch(() => null));
         if (problem) throw new JarvisError(problem);
     }
+    const approvals = input.approvals ? readApprovals(input.approvals) : "ask";
     let cwd: string;
     let label: string;
     let prompt: string;
@@ -1616,7 +1714,7 @@ export async function startWorker(input: StartWorker): Promise<JarvisWorker> {
         label = await nextWorkerName(task.id, alias);
     }
     const sessionId = randomUUID();
-    const worker = await insertWorker({ sessionId, taskId: task.id, label, cwd, model, effort: effort || null, state: "working", summary: "" });
+    const worker = await insertWorker({ sessionId, taskId: task.id, label, cwd, model, effort: effort || null, ...LEVEL_SETTINGS[approvals], state: "working", summary: "" });
     const entry = live(sessionId);
     const worktrees: Worktree[] = [];
     try {
@@ -1813,6 +1911,31 @@ export async function setWorkerModel(sessionId: unknown, modelValue: unknown, ef
     await updateWorker(worker.sessionId, { model: model || null, effort: effort || null });
     const state = entry?.modelState ?? null;
     return { model, effort, currentModel: state?.model ?? null, currentEffort: state?.effort ?? null, deferred };
+}
+
+export function readApprovals(value: unknown): ApprovalLevel {
+    if (!(APPROVAL_LEVELS as readonly unknown[]).includes(value)) throw new JarvisError("Unknown approvals setting.");
+    return value as ApprovalLevel;
+}
+
+export interface WorkerApprovalsResult {
+    approvals: ApprovalLevel;
+    /** Plan or autopilot starts (or ends) once the turn in flight ends. */
+    deferred: boolean;
+}
+
+/**
+ * Choose how freely a worker works. Asking or not before edits applies to the next request;
+ * plan and autopilot are the session's mode, set when the next turn starts.
+ */
+export async function setWorkerApprovals(sessionId: unknown, value: unknown): Promise<WorkerApprovalsResult> {
+    const worker = await requireWorker(sessionId);
+    const approvals = readApprovals(value);
+    const settings = LEVEL_SETTINGS[approvals];
+    await updateWorker(worker.sessionId, settings);
+    const entry = lives.get(worker.sessionId);
+    const deferred = !!entry?.busy && (entry.runMode || "interactive") !== settings.mode;
+    return { approvals, deferred };
 }
 
 export async function decideDraft(sessionId: unknown, requestId: unknown, decision: unknown): Promise<string> {
@@ -2189,6 +2312,7 @@ async function recapTurn(worker: JarvisWorker, reason: RecapReason): Promise<voi
         if (!task) throw new Error("the task is gone.");
         const session = await attach(worker.sessionId);
         if (entry.stopping) throw new Error("stopped.");
+        await syncMode(entry, session, "interactive", worker.label);
         const statuses = await listStatuses({ taskId: task.id, limit: 2000 });
         const prs = await listTaskPrs(task.id);
         const validation = await import("./jarvis-validation.mjs")

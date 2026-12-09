@@ -30,6 +30,35 @@ export function carriedEffort(catalog: ModelChoice[] | null, model: string, effo
   return effort && effortsFor(catalog, model).includes(effort) ? effort : "";
 }
 
+/** How freely a worker works: ask before edits, edit automatically, plan first, or autopilot. */
+export type ApprovalLevel = "ask" | "auto" | "plan" | "autopilot";
+/** The session's mode a level runs in. */
+export type RunMode = "interactive" | "plan" | "autopilot";
+
+export const APPROVAL_LEVELS: readonly ApprovalLevel[] = ["ask", "auto", "plan", "autopilot"];
+
+const APPROVAL_LABEL: Record<ApprovalLevel, string> = {
+  ask: "Ask before edits",
+  auto: "Edit automatically",
+  plan: "Plan",
+  autopilot: "Autopilot",
+};
+
+const APPROVAL_TITLE: Record<ApprovalLevel, string> = {
+  ask: "asks before shell commands, file edits and other tools.",
+  auto: "runs shell commands, file edits and other tools without asking.",
+  plan: "plans first and changes nothing; you start the plan when it's ready.",
+  autopilot: "works on its own, without asking, until the task is done.",
+};
+
+export const approvalLabel = (level: ApprovalLevel): string => APPROVAL_LABEL[level];
+
+/** The level a worker's saved settings make. Allow all saves autoApprove, so it reads as "Edit automatically". */
+export function approvalLevel(w: { autoApprove?: boolean; mode?: RunMode | null }): ApprovalLevel {
+  if (w.mode === "plan" || w.mode === "autopilot") return w.mode;
+  return w.autoApprove ? "auto" : "ask";
+}
+
 /** What a chat's picker shows. */
 export interface PickerState {
   /** The chosen model, or "" for the Copilot default. */
@@ -50,6 +79,10 @@ export interface PickerState {
   disabled?: boolean;
   /** What the chat calls its agent, for labels: "Devis", "appconfig-2". */
   who: string;
+  /** How freely it works; only a worker's chat has it. */
+  approvals?: ApprovalLevel;
+  /** A plan or autopilot picked mid-turn starts (or ends) when the turn ends. */
+  approvalsNextTurn?: boolean;
 }
 
 export interface PickerOption {
@@ -64,6 +97,9 @@ export interface PickerView {
   efforts: PickerOption[] | null;
   modelTitle: string;
   effortTitle: string;
+  /** Null for a chat without approvals: the Lead, the PR reviewer. */
+  approvals: PickerOption[] | null;
+  approvalsTitle: string;
   /** A short note beside the picker ("Switching…", "after this turn"), or "". */
   note: string;
   disabled: boolean;
@@ -90,10 +126,14 @@ export function pickerView(s: PickerState): PickerView {
     : null;
   // A choice that doesn't match what runs waits for the turn to end (or for the session to resume).
   const differs = !!s.model && !!s.currentModel && (s.model !== s.currentModel || (s.effort || "") !== (s.currentEffort || ""));
-  const note = s.switching ? "Switching…" : (s.nextTurn ?? (differs && s.busy)) ? "after this turn" : "";
+  const later = (s.nextTurn ?? (differs && s.busy)) || !!s.approvalsNextTurn;
+  const note = s.switching ? "Switching…" : later ? "after this turn" : "";
+  const level = s.approvals;
   return {
     models,
     efforts,
+    approvals: level ? APPROVAL_LEVELS.map((l) => ({ value: l, label: APPROVAL_LABEL[l], selected: l === level })) : null,
+    approvalsTitle: level ? `${s.who} ${APPROVAL_TITLE[level]}` : "",
     modelTitle: now
       ? `${s.who} is running ${now}. Changing the model keeps the conversation${s.busy ? "; it applies when this turn ends" : ""}.`
       : s.model

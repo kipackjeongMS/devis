@@ -58,11 +58,16 @@ export interface JarvisWorker {
     /** The worker's latest reply, trimmed, or a short status note. */
     summary: string;
     autoApprove: boolean;
+    /** The session's mode for the user's turns: plan works out a plan first; autopilot keeps going until done. */
+    mode: WorkerMode;
     createdAt: string;
     updatedAt: string;
     /** When `state` last changed: a failed turn is known by it (a model switch moves updatedAt, not this). */
     stateAt: string;
 }
+
+export const WORKER_MODES = ["interactive", "plan", "autopilot"] as const;
+export type WorkerMode = (typeof WORKER_MODES)[number];
 
 export interface JarvisEvent {
     id: number;
@@ -249,6 +254,7 @@ export function jarvisDb(): Promise<DatabaseSync> {
             if (!taskCols.some((c) => c.name === "workers_started")) db.exec("ALTER TABLE jarvis_tasks ADD COLUMN workers_started INTEGER NOT NULL DEFAULT 0");
             const workerCols = db.prepare("PRAGMA table_info(jarvis_workers)").all() as Array<{ name: string }>;
             if (!workerCols.some((c) => c.name === "effort")) db.exec("ALTER TABLE jarvis_workers ADD COLUMN effort TEXT");
+            if (!workerCols.some((c) => c.name === "agent_mode")) db.exec("ALTER TABLE jarvis_workers ADD COLUMN agent_mode TEXT");
             if (!workerCols.some((c) => c.name === "state_at")) {
                 db.exec("ALTER TABLE jarvis_workers ADD COLUMN state_at TEXT");
                 db.exec("UPDATE jarvis_workers SET state_at = updated_at WHERE state_at IS NULL");
@@ -367,6 +373,7 @@ interface WorkerRow {
     state: string;
     summary: string;
     auto_approve: number;
+    agent_mode?: string | null;
     created_at: string;
     updated_at: string;
     state_at?: string | null;
@@ -383,6 +390,7 @@ function toWorker(r: WorkerRow): JarvisWorker {
         state: (STATES as readonly string[]).includes(r.state) ? (r.state as WorkerState) : "idle",
         summary: r.summary || "",
         autoApprove: !!r.auto_approve,
+        mode: (WORKER_MODES as readonly string[]).includes(r.agent_mode || "") ? (r.agent_mode as WorkerMode) : "interactive",
         createdAt: r.created_at,
         updatedAt: r.updated_at,
         stateAt: r.state_at || r.updated_at,
@@ -1187,14 +1195,29 @@ export async function getWorker(sessionId: string): Promise<JarvisWorker | null>
 }
 
 export async function insertWorker(
-    worker: Omit<JarvisWorker, "createdAt" | "updatedAt" | "stateAt" | "autoApprove" | "effort"> & { effort?: string | null },
+    worker: Omit<JarvisWorker, "createdAt" | "updatedAt" | "stateAt" | "autoApprove" | "effort" | "mode"> &
+        Partial<Pick<JarvisWorker, "effort" | "autoApprove" | "mode">>,
 ): Promise<JarvisWorker> {
     const db = await jarvisDb();
     const at = now();
     db.prepare(
-        `INSERT INTO jarvis_workers (session_id, task_id, label, cwd, model, effort, state, summary, auto_approve, created_at, updated_at, state_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-    ).run(worker.sessionId, worker.taskId, worker.label, worker.cwd, worker.model, worker.effort ?? null, worker.state, clip(worker.summary), at, at, at);
+        `INSERT INTO jarvis_workers (session_id, task_id, label, cwd, model, effort, state, summary, auto_approve, agent_mode, created_at, updated_at, state_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+        worker.sessionId,
+        worker.taskId,
+        worker.label,
+        worker.cwd,
+        worker.model,
+        worker.effort ?? null,
+        worker.state,
+        clip(worker.summary),
+        worker.autoApprove ? 1 : 0,
+        worker.mode ?? "interactive",
+        at,
+        at,
+        at,
+    );
     return (await getWorker(worker.sessionId))!;
 }
 
@@ -1202,6 +1225,7 @@ export interface WorkerPatch {
     state?: WorkerState;
     summary?: string;
     autoApprove?: boolean;
+    mode?: WorkerMode;
     model?: string | null;
     effort?: string | null;
 }
@@ -1223,6 +1247,10 @@ export async function updateWorker(sessionId: string, patch: WorkerPatch): Promi
     if (patch.autoApprove !== undefined) {
         sets.push("auto_approve = ?");
         args.push(patch.autoApprove ? 1 : 0);
+    }
+    if (patch.mode !== undefined) {
+        sets.push("agent_mode = ?");
+        args.push(patch.mode);
     }
     if (patch.model !== undefined) {
         sets.push("model = ?");

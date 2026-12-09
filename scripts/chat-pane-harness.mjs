@@ -247,6 +247,30 @@ assert.doesNotMatch(picker, /data-pick=/, "never the / list's data-pick, whose c
 assert.doesNotMatch(c.modelPickerHtml(st()), /data-model-pick="effort"/);
 assert.match(c.modelPickerHtml(st({ switching: true })), /data-model-pick="model" aria-label="[^"]+" disabled/);
 
+// ---- approvals: a worker's chat only ----
+assert.equal(m.approvalLevel({ autoApprove: false }), "ask", "an old worker without a mode asks before edits");
+assert.equal(m.approvalLevel({ autoApprove: true, mode: "interactive" }), "auto", "Allow all reads as Edit automatically");
+assert.equal(m.approvalLevel({ autoApprove: false, mode: "plan" }), "plan");
+assert.equal(m.approvalLevel({ autoApprove: true, mode: "autopilot" }), "autopilot");
+assert.equal(m.pickerView(st()).approvals, null, "the Lead and the reviewer have none");
+assert.doesNotMatch(c.modelPickerHtml(st()), /data-model-pick="approvals"/);
+view = m.pickerView(st({ approvals: "auto", who: "appconfig-2" }));
+assert.deepEqual(view.approvals.map((o) => [o.value, o.label, o.selected]), [
+    ["ask", "Ask before edits", false],
+    ["auto", "Edit automatically", true],
+    ["plan", "Plan", false],
+    ["autopilot", "Autopilot", false],
+]);
+assert.match(view.approvalsTitle, /^appconfig-2 runs shell commands, file edits and other tools without asking\.$/);
+assert.equal(view.note, "");
+assert.equal(m.pickerView(st({ approvals: "plan", approvalsNextTurn: true })).note, "after this turn", "plan picked mid-turn starts with the next one");
+assert.equal(m.pickerView(st({ approvals: "plan", approvalsNextTurn: true, switching: true })).note, "Switching…");
+const approvals = c.modelPickerHtml(st({ approvals: "autopilot", who: "appconfig-2" }));
+assert.match(approvals, /<label class="chat-approvals" data-key="pick-approvals" data-level="autopilot" title="appconfig-2 works on its own/);
+assert.match(approvals, /data-model-pick="approvals" aria-label="appconfig-2's approvals">/);
+assert.match(approvals, /<option value="autopilot" selected>Autopilot<\/option>/);
+assert.match(c.modelPickerHtml(st({ approvals: "ask", switching: true })), /data-model-pick="approvals" aria-label="[^"]+" disabled/);
+
 // ---- what's sent mid-turn, and the queue ----
 assert.match(c.steeredHtml({ id: "s1", text: "use <v2>" }), /class="chat-msg user steered" data-key="st:s1" data-v="1"><p>use &lt;v2&gt;<\/p><span class="chat-msg-tag">Sent mid-turn<\/span>/);
 assert.equal(c.queueHtml({ queued: [] }), "");

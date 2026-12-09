@@ -310,6 +310,10 @@ try {
     assert.equal(worker.state, "needsInput");
     assert.equal(worker.autoApprove, true);
     assert.ok(worker.summary.length <= 600 && worker.summary.endsWith("…"), "summaries are clipped");
+    assert.equal(worker.mode, "interactive", "a worker starts out asking, not planning");
+    await store.updateWorker("11111111-1111-4111-8111-111111111111", { mode: "plan" });
+    assert.equal((await store.getWorker("11111111-1111-4111-8111-111111111111")).mode, "plan", "the picked mode is kept");
+    await store.updateWorker("11111111-1111-4111-8111-111111111111", { mode: "interactive" });
     assert.deepEqual(await store.recentFolders(), [cwd]);
     // stateAt moves when the state changes, not on any other update (a model switch).
     {

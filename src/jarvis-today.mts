@@ -33,7 +33,7 @@ import {
     type TaskPr,
     type Worktree,
 } from "./jarvis-store.mjs";
-import { recapState, startWorker, workerLiveState, type RecapState, type WorkerLiveState } from "./jarvis-workers.mjs";
+import { readApprovals, recapState, startWorker, workerLiveState, type RecapState, type WorkerLiveState } from "./jarvis-workers.mjs";
 import { linkTodosToTask, listTodos, planTodoStart, type Todo } from "./jarvis-notes.mjs";
 import { validationSummaries, type ValidationSummary } from "./jarvis-validation.mjs";
 import { prCommentSummaries, type PrCommentSummary } from "./jarvis-pr-comments.mjs";
@@ -439,6 +439,8 @@ export interface TodoStartInput {
     folderRoot?: unknown;
     model?: unknown;
     effort?: unknown;
+    /** How freely the workers work (see APPROVAL_LEVELS); they ask before edits when not given. */
+    approvals?: unknown;
     /** What every worker is told, besides its own to-dos. */
     instructions?: unknown;
 }
@@ -480,6 +482,7 @@ export async function startTaskFromTodos(input: TodoStartInput, organizations: s
     const instructions = typeof input.instructions === "string" ? input.instructions.trim() : "";
     const model = typeof input.model === "string" ? input.model : null;
     const effort = typeof input.effort === "string" ? input.effort : null;
+    const approvals = input.approvals ? readApprovals(input.approvals) : null;
     const { task } = await createTaskFromInput({ title, description, folderRoot: input.folderRoot }, organizations, {
         taskRoot: options.taskRoot,
         requireFolder: true,
@@ -491,7 +494,7 @@ export async function startTaskFromTodos(input: TodoStartInput, organizations: s
     // One at a time: each worker's name comes from the folders already in the task's folder.
     for (const outline of plan.groupOutlines) {
         try {
-            workers.push(await startWorker({ taskId: task.id, prompt: todoWorkerPrompt(outline, plan.groups.length, instructions), model, effort }));
+            workers.push(await startWorker({ taskId: task.id, prompt: todoWorkerPrompt(outline, plan.groups.length, instructions), model, effort, approvals }));
         } catch (error) {
             workerErrors.push((error as Error).message);
         }

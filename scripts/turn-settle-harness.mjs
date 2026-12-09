@@ -92,6 +92,24 @@ const settleIn = async (promise, ms, label) => {
     clean(s, "idle");
 }
 
+// ---- autopilot ends on its idle once the task completes ----
+for (const done of ["session.task_complete", "session.autopilot_stopped"]) {
+    const s = new Fake(async (s) => {
+        s.emit("assistant.message", { content: "Step one" });
+        s.emit(done, {}, { agentId: "sub-1" }); // a sub-agent finishing isn't the end
+        s.emit("session.idle", { mode: "autopilot" });
+        await sleep(5);
+        s.emit("assistant.message", { content: "All done" });
+        s.emit(done, {});
+        s.emit("session.idle", { mode: "autopilot" });
+    });
+    let missed = 0;
+    const { value } = await settleIn(sendAndSettle(s, { prompt: "Go" }, 5000, { onMissedIdle: () => missed++ }), 1000, done);
+    assert.equal(rt.replyText(value), "All done");
+    assert.equal(missed, 0, `${done}: ended by the idle, not the missed-idle check`);
+    clean(s, done);
+}
+
 // ---- session.error fails the turn ----
 {
     const s = new Fake((s) => s.emit("session.error", { message: "model overloaded", stack: "at model" }));

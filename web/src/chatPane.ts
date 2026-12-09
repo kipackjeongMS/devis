@@ -148,10 +148,11 @@ const optionsHtml = (options: PickerOption[]): string =>
   options.map((o) => `<option value="${esc(o.value)}"${o.selected ? " selected" : ""}>${esc(o.label)}</option>`).join("");
 
 /**
- * The model and effort picker that sits over the composer, as full markup: the host patches it
- * into the pane's tools row (patchHtml keeps the selects, their focus and value, while nothing
- * changed). Changes come back as `change` events from `select[data-model-pick="model"]` and
- * `select[data-model-pick="effort"]`.
+ * The model, effort and (for a worker) approvals picker that sits over the composer, as full
+ * markup: the host patches it into the pane's tools row (patchHtml keeps the selects, their focus
+ * and value, while nothing changed). Changes come back as `change` events from
+ * `select[data-model-pick="model"]`, `select[data-model-pick="effort"]` and
+ * `select[data-model-pick="approvals"]`.
  */
 export function modelPickerHtml(state: PickerState): string {
   const v = pickerView(state);
@@ -160,6 +161,10 @@ export function modelPickerHtml(state: PickerState): string {
       <label class="chat-model" data-key="pick-model" title="${esc(v.modelTitle)}">${icon("sparkle")}<select class="filter-select chat-model-select" data-model-pick="model" aria-label="${esc(state.who)}'s model"${off}>${optionsHtml(v.models)}</select></label>${
         v.efforts
           ? `<label class="chat-effort" data-key="pick-effort" title="${esc(v.effortTitle)}"><select class="filter-select chat-model-select chat-effort-select" data-model-pick="effort" aria-label="${esc(state.who)}'s reasoning effort"${off}>${optionsHtml(v.efforts)}</select></label>`
+          : ""
+      }${
+        v.approvals
+          ? `<label class="chat-approvals" data-key="pick-approvals" data-level="${esc(state.approvals || "")}" title="${esc(v.approvalsTitle)}">${icon("shield")}<select class="filter-select chat-model-select chat-approvals-select" data-model-pick="approvals" aria-label="${esc(state.who)}'s approvals"${off}>${optionsHtml(v.approvals)}</select></label>`
           : ""
       }${v.note ? `<span class="chat-pick-note" data-key="pick-note">${esc(v.note)}</span>` : ""}
     </span>`;

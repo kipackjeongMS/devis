@@ -6764,6 +6764,13 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .chat-effort { display: inline-flex; align-items: center; min-width: 0; }
 .chat-effort::before { content: "·"; margin: 0 2px 0 0; color: var(--text-3); }
 .filter-select.chat-effort-select { max-width: 150px; }
+/* Approvals sit apart from the model: how freely the worker works, flagged when it doesn't ask. */
+.chat-approvals { display: inline-flex; align-items: center; gap: 3px; min-width: 0; margin-left: 8px; color: var(--text-3); }
+.chat-approvals svg.ic { flex: none; width: 13px; height: 13px; }
+.chat-approvals[data-level="auto"],
+.chat-approvals[data-level="autopilot"] { color: var(--caution); }
+.chat-approvals[data-level="plan"] { color: var(--accent-text); }
+.filter-select.chat-approvals-select { max-width: 170px; }
 .chat-pick-note { margin-left: 4px; color: var(--caution); font: var(--fs-readout)/16px var(--mono); white-space: nowrap; }
 .chat-state { color: var(--tone-text); font-weight: 600; }
 .chat-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }

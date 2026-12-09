@@ -4,6 +4,7 @@
 import { feedLane, type ReviewPhase } from "./queueModel.js";
 import type { PR } from "./types.js";
 import type { ChatImage } from "./chatImages.js";
+import type { RunMode } from "./modelChoice.js";
 import type { Review } from "./reviewPreview.js";
 import type { ChatsDigest, MeetingsDigest } from "./commsModel.js";
 import { s360NeedLine, s360TodoKey, s360Why, type S360Item, type S360Need, type S360Today } from "./s360Model.js";
@@ -201,6 +202,9 @@ export interface TodayWorker {
   /** What the attached session runs, when known. */
   currentModel?: string | null;
   currentEffort?: string | null;
+  /** The mode its approvals run it in, and the mode the attached session is in, when known. */
+  mode?: RunMode;
+  currentMode?: RunMode | null;
   /** Its repositories, on a task with a folder. */
   worktrees?: WorkerWorktree[];
 }
@@ -218,6 +222,9 @@ export const LIVE_FIELDS = [
   "canSteer",
   "currentModel",
   "currentEffort",
+  "currentMode",
+  "autoApprove",
+  "mode",
   "state",
   "summary",
   "updatedAt",

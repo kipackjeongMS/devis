@@ -84,7 +84,18 @@ class FakeSession {
         this.history = [];
         this.asides = [];
         this.asideFails = null;
+        this.mode = "interactive";
+        this.modeSets = [];
         this.rpc = {
+            mode: {
+                get: async () => this.mode,
+                set: async ({ mode, expectedMode }) => {
+                    this.modeSets.push([mode, expectedMode]);
+                    const previousMode = this.mode;
+                    this.mode = mode;
+                    this.emit("session.mode_changed", { newMode: mode, previousMode });
+                },
+            },
             commands: {
                 list: async (options) => {
                     this.lists++;
@@ -150,6 +161,9 @@ class FakeSession {
     }
     question(request) {
         return this.config.onUserInputRequest(request, { sessionId: this.sessionId });
+    }
+    exitPlan(request) {
+        return this.config.onExitPlanModeRequest(request, { sessionId: this.sessionId });
     }
 }
 
@@ -730,7 +744,8 @@ try {
     await assert.rejects(workers.runWorkerCommand(plain.sessionId, "hello"), /Type a command/);
     await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/nope"), /Unknown command \/nope\. Type \/ to see/);
     await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/cwd C:\\x"), /stays in its folder/);
-    await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/plan do it"), /Plan mode isn't available/);
+    await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/plan do it"), /Pick Plan in the approvals picker above the message box\./);
+    await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/autopilot"), /Pick Autopilot in the approvals picker above the message box\./);
     await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/every 1h check"), /Schedules aren't available in the worker chat\./);
     await assert.rejects(workers.runWorkerCommand(plain.sessionId, "/research"), /\/research needs topic/);
     const sentBefore = live.sent.length;
@@ -854,6 +869,95 @@ try {
     holding.resolve();
     await until(async () => (await stateOf(plain.sessionId)) === "turnDone", "held turn done");
     relive.script = null;
+
+    // ---- approvals: ask before edits, edit automatically, plan, autopilot ----
+    row = await store.getWorker(plain.sessionId);
+    assert.deepEqual([row.autoApprove, row.mode], [true, "interactive"], "Allow all is Edit automatically");
+    await assert.rejects(workers.setWorkerApprovals(plain.sessionId, "yolo"), /Unknown approvals setting/);
+    assert.deepEqual(await workers.setWorkerApprovals(plain.sessionId, "ask"), { approvals: "ask", deferred: false });
+    row = await store.getWorker(plain.sessionId);
+    assert.deepEqual([row.autoApprove, row.mode], [false, "interactive"]);
+    // Asking or not applies to the next request, even mid-turn; plan waits for the turn to end.
+    const asking = deferred();
+    relive.script = async () => {
+        await asking.promise;
+        return "Asked.";
+    };
+    await workers.messageWorker(plain.sessionId, "Edit something");
+    await until(() => workers.isWorkerBusy(plain.sessionId), "busy for approvals");
+    assert.equal(workers.workerLiveState(plain.sessionId).currentMode, "interactive", "the turn reads the session's mode");
+    assert.deepEqual(await workers.setWorkerApprovals(plain.sessionId, "auto"), { approvals: "auto", deferred: false });
+    assert.deepEqual(await relive.ask({ kind: "write", fileName: "a.md", intention: "Edit a.md" }), { kind: "approve-once" }, "Edit automatically applies at once");
+    assert.deepEqual(await workers.setWorkerApprovals(plain.sessionId, "plan"), { approvals: "plan", deferred: true });
+    asking.resolve();
+    await until(async () => (await stateOf(plain.sessionId)) === "turnDone", "approvals turn done");
+    assert.equal(relive.mode, "interactive", "the turn in flight kept its mode");
+    relive.script = null;
+    await workers.messageWorker(plain.sessionId, "Plan the fix");
+    await until(async () => (await stateOf(plain.sessionId)) === "turnDone" && relive.sent.at(-1) === "Plan the fix", "plan turn");
+    assert.equal(relive.mode, "plan", "the next turn starts in plan mode");
+    assert.deepEqual(relive.modeSets.at(-1), ["plan", "interactive"]);
+    assert.equal(workers.workerLiveState(plain.sessionId).currentMode, "plan");
+    assert.equal((await workers.workerTurnView(plain.sessionId)).mode, "plan", "an open chat's picker follows the saved mode");
+    // A PR feedback review runs interactive whatever is picked, and can't start a plan.
+    let auditPlan;
+    relive.script = async (s) => {
+        auditPlan = await s.exitPlan({ planContent: "x", actions: ["interactive"] });
+        return "Reviewed.";
+    };
+    assert.equal(await workers.auditTurn(plain.sessionId, "Review PR 8's comments", "Review PR 8"), "done");
+    assert.equal(auditPlan.approved, false);
+    assert.deepEqual(relive.modeSets.at(-1), ["interactive", "plan"]);
+    assert.equal((await store.getWorker(plain.sessionId)).mode, "plan", "the review leaves the pick alone");
+    // The plan waits under Needs you: Start runs it, asking before edits, in the same turn.
+    const planStarted = deferred();
+    relive.script = async (s) => {
+        planStarted.resolve(await s.exitPlan({ summary: "Fix it", planContent: "# Plan\n1. Fix", actions: ["autopilot", "interactive", "exit_only"], recommendedAction: "interactive" }));
+        return "Fixed.";
+    };
+    await workers.messageWorker(plain.sessionId, "Plan it");
+    let card = await until(() => workers.workerLiveState(plain.sessionId).requests.find((r) => r.title === "Start on this plan?"), "plan card");
+    assert.equal(relive.mode, "plan", "back in plan mode after the review");
+    assert.deepEqual(card.choices, [workers.PLAN_CHOICES.start, workers.PLAN_CHOICES.autopilot, workers.PLAN_CHOICES.keep]);
+    assert.deepEqual(card.review, { kind: "proposal", body: "# Plan\n1. Fix" });
+    assert.equal(card.allowFreeform, true);
+    assert.equal(await workers.messageWorker(plain.sessionId, workers.PLAN_CHOICES.start, card.id), "answered");
+    assert.deepEqual(await planStarted.promise, { approved: true, selectedAction: "interactive" });
+    row = await store.getWorker(plain.sessionId);
+    assert.deepEqual([row.autoApprove, row.mode], [false, "interactive"], "a started plan asks before edits");
+    await until(async () => (await stateOf(plain.sessionId)) === "turnDone", "started plan turn");
+    // Keep planning, or the user's own words, go back to the agent; Start on autopilot runs on without asking.
+    await workers.setWorkerApprovals(plain.sessionId, "plan");
+    const answers = deferred();
+    relive.script = async (s) => {
+        const kept = await s.exitPlan({ planContent: "v1", actions: ["interactive"] });
+        const told = await s.exitPlan({ planContent: "v2", actions: ["interactive"] });
+        const run = await s.exitPlan({ planContent: "v3", actions: ["autopilot", "interactive"] });
+        const write = await s.ask({ kind: "write", fileName: "b.md", intention: "Edit b.md" });
+        answers.resolve([kept, told, run, write]);
+        return "Done.";
+    };
+    await workers.messageWorker(plain.sessionId, "Plan again");
+    for (const [body, answer] of [["v1", workers.PLAN_CHOICES.keep], ["v2", "Split step 2"], ["v3", workers.PLAN_CHOICES.autopilot]]) {
+        card = await until(() => workers.workerLiveState(plain.sessionId).requests.find((r) => r.review?.body === body), `plan ${body}`);
+        if (body === "v1") assert.deepEqual(card.choices, [workers.PLAN_CHOICES.start, workers.PLAN_CHOICES.keep], "only what the runtime offers");
+        await workers.messageWorker(plain.sessionId, answer, card.id);
+    }
+    const [kept, told, run, write] = await answers.promise;
+    assert.deepEqual(kept, { approved: false, feedback: "The user wants to keep planning. Ask what to change." });
+    assert.deepEqual(told, { approved: false, feedback: "Split step 2" });
+    assert.deepEqual(run, { approved: true, selectedAction: "autopilot" });
+    assert.deepEqual(write, { kind: "approve-once" }, "autopilot doesn't ask");
+    row = await store.getWorker(plain.sessionId);
+    assert.deepEqual([row.autoApprove, row.mode], [true, "autopilot"]);
+    await until(async () => (await stateOf(plain.sessionId)) === "turnDone", "autopilot plan turn");
+    relive.script = null;
+    // A session that isn't a worker's (a /btw fork) never starts a plan.
+    assert.equal((await relive.config.onExitPlanModeRequest({ planContent: "x" }, { sessionId: "not-a-worker" })).approved, false);
+    await workers.setWorkerApprovals(plain.sessionId, "ask");
+    await workers.messageWorker(plain.sessionId, "Back to asking");
+    await until(async () => (await stateOf(plain.sessionId)) === "turnDone" && relive.sent.at(-1) === "Back to asking", "interactive again");
+    assert.equal(relive.mode, "interactive");
 
     // A failed lookup surfaces as an error the chat can show.
     const listFails = workers.listWorkerCommands("00000000-0000-4000-8000-00000000dead");
@@ -981,9 +1085,11 @@ try {
 
     // ---- removing a task: it leaves Today, a worker writes the recap, then all but its Artifacts goes ----
     const { task: fourth } = await store.createTask({ title: "Retire the old API" });
-    const retirer = await workers.startWorker({ taskId: fourth.id, cwd: repo, prompt: "Plan it" });
+    await assert.rejects(workers.startWorker({ taskId: fourth.id, cwd: repo, prompt: "Plan it", approvals: "yolo" }), /Unknown approvals setting/);
+    const retirer = await workers.startWorker({ taskId: fourth.id, cwd: repo, prompt: "Plan it", approvals: "plan" });
     await until(async () => (await stateOf(retirer.sessionId)) === "turnDone", "retirer turn");
     const retirerSession = created.find((s) => s.sessionId === retirer.sessionId);
+    assert.deepEqual([(await store.getWorker(retirer.sessionId)).mode, retirerSession.modeSets[0]], ["plan", ["plan", "interactive"]], "a worker can start out planning");
     retirerSession.script = async (s, prompt) => {
         if (prompt.startsWith("The user is removing")) return "# Recap: Retire the old API\n\n- Kept v1 for one more release.";
         const aborted = new Promise((_, reject) => (s.onAbort = () => reject(new Error("aborted"))));
@@ -1000,6 +1106,7 @@ try {
     await workers.removalsIdle();
     assert.equal(await store.getTask(fourth.id), null);
     assert.ok(retirerSession.aborted >= 1, "its running turn was stopped first");
+    assert.equal(retirerSession.modeSets.at(-1)[0], "interactive", "the recap runs out of plan mode");
     assert.ok(removed.includes(retirer.sessionId), "its worker's Copilot session is deleted");
     assert.match(readFileSync(join(store.artifactsDir(fourth.id), "recap.md"), "utf8"), /^# Recap: Retire the old API\n\n_Task removed .+ · recap by retire-the-old-api-worker-1/);
     assert.ok(existsSync(store.notePath(fourth.id)), "the Artifacts folder stays");
