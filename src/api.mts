@@ -78,6 +78,7 @@ import { pipelineRunOptions } from "./jarvis-validation.mjs";
 import { notePrActivity, rememberPrs } from "./jarvis-today.mjs";
 import { JarvisError, recordEvent } from "./jarvis-store.mjs";
 import { asideHistory, asideReply } from "./chat-commands.mjs";
+import { runReply, stopReply } from "./reply-turns.mjs";
 import { requestImages } from "./chat-images.mjs";
 import { endAsideThread } from "./side-sessions.mjs";
 import {
@@ -610,7 +611,11 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             const identity = asReviewIdentity(b);
             const sessionId = await reviewerSessionFor(identity);
             if (!sessionId) return sendJson(res, 404, { error: "The Copilot session that reviewed this PR is no longer available." });
-            sendReviewerChat(sessionId, identity, text);
+            sendReviewerChat(sessionId, identity, text, b.replyId);
+            return sendJson(res, 200, { ok: true });
+        }
+        if (p === "/api/chat/stop" && req.method === "POST") {
+            stopReply((await readBody(req)).replyId);
             return sendJson(res, 200, { ok: true });
         }
         if (p === "/api/btw/end" && req.method === "POST") {
@@ -629,8 +634,8 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             if (!sessionId) return sendJson(res, 404, { error: "The Copilot session that reviewed this PR is no longer available." });
             try {
                 if (b.owner && b.owner !== sessionId) return sendJson(res, 409, { error: "The reviewer session changed. Open a new side chat." });
-                return sendJson(res, 200, await asideReply(await chatSelection(b.selection), (settings) =>
-                    askReviewerAside(sessionId, identity, question, asideHistory(b.history), b.thread, settings, images)));
+                return sendJson(res, 200, await runReply(b.replyId, async signal => asideReply(await chatSelection(b.selection), settings =>
+                    askReviewerAside(sessionId, identity, question, asideHistory(b.history), b.thread, { ...settings, signal }, images))));
             } catch (e) {
                 return sendJson(res, e instanceof JarvisError ? e.status : 502, { error: (e as Error).message });
             }
@@ -665,20 +670,21 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             if (reviewerSessionId && b.thread !== undefined) {
                 if (!asReviewerSessionId(b.thread)) throw new JarvisError("Invalid finding thread.");
                 if (b.initialReviewerPrompt !== undefined && typeof b.initialReviewerPrompt !== "string") throw new JarvisError("Invalid finding prompt.");
-                answer = asideReply(selection, (settings) => elaborateInFork(reviewerSessionId, identity, b.thread, reviewerPrompt, b.initialReviewerPrompt || reviewerPrompt, settings));
+                answer = runReply(b.replyId, signal => asideReply(selection, settings => elaborateInFork(reviewerSessionId, identity, b.thread, reviewerPrompt, b.initialReviewerPrompt || reviewerPrompt, { ...settings, signal })));
             } else if (reviewerSessionId) {
                 // Older clients have no private thread; never apply a finding's settings to the reviewer.
                 if (selection) throw new JarvisError("Choose a finding thread before selecting its model.");
                 answer = runInReviewerSession({ ...identity, sessionId: reviewerSessionId, prompt: reviewerPrompt }).then((answer) => ({ answer }));
             } else {
-                answer = asideReply(selection, ({ onModel }) => runOneShot(String(b.prompt), {
+                answer = runReply(b.replyId, signal => asideReply(selection, ({ onModel }) => runOneShot(String(b.prompt), {
                     ...selection,
+                    signal,
                     onModel,
                     // Only inline selections; never accept an arbitrary local file as an attachment.
                     attachments: Array.isArray(b.attachments) ? b.attachments.filter(
                         (a: unknown) => !!a && typeof a === "object" && (a as { type?: unknown }).type === "selection",
                     ) : undefined,
-                }));
+                })));
             }
             asks.set(askId, { status: "pending", ts: Date.now() });
             void answer

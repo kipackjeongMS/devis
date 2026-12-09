@@ -540,7 +540,25 @@ export async function sendAndSettle(session: SettleSession, message: MessageOpti
     }
 }
 
+/** Only listen while this turn owns the session. Wait for its abort before releasing the queue. */
+export async function sendReply(session: SettleSession & Pick<CopilotSession, "abort">, message: MessageOptions, timeoutMs: number, options: SettleOptions = {}): Promise<AssistantReply> {
+    const { signal } = options;
+    signal?.throwIfAborted();
+    let abort: Promise<void> | undefined;
+    const stop = () => { abort = within(session.abort(), SETTLE.stopGraceMs).catch(error => console.warn("[copilot] could not confirm reply abort:", error)); };
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+        const reply = await sendAndSettle(session, message, timeoutMs, options);
+        signal?.throwIfAborted();
+        return reply;
+    } finally {
+        signal?.removeEventListener("abort", stop);
+        await abort;
+    }
+}
+
 export interface OneShotOptions {
+    signal?: AbortSignal;
     model?: string;
     effort?: string;
     onModel?: (state: ModelState) => void;
@@ -564,20 +582,21 @@ export function oneShotConfig(options: OneShotOptions): SessionConfig {
 /** Answer one prompt in a throwaway session that is deleted afterwards. */
 export function runOneShot(prompt: string, options: OneShotOptions = {}): Promise<string> {
     return withCopilotClient(async (client) => {
+        options.signal?.throwIfAborted();
         const session = await client.createSession(oneShotConfig(options));
         try {
             if (options.onModel) options.onModel(await sessionModelState(session));
-            const reply = await sendAndSettle(
+            const reply = await sendReply(
                 session,
                 { prompt, attachments: options.attachments },
                 options.timeoutMs ?? 180_000,
-                { onMissedIdle: () => console.warn("[copilot] a one-shot reply ended without session.idle; recovered") },
+                { signal: options.signal, onMissedIdle: () => console.warn("[copilot] a one-shot reply ended without session.idle; recovered") },
             );
             const text = replyText(reply);
             if (!text) throw new Error("Copilot returned an empty reply");
             return text;
         } catch (error) {
-            await session.abort().catch(() => undefined);
+            if (!options.signal?.aborted) await session.abort().catch(() => undefined);
             throw error;
         } finally {
             await session.disconnect().catch(() => undefined);

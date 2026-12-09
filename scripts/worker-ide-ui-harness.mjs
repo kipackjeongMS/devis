@@ -57,6 +57,7 @@ async function inPage() {
         summary: { failures: [], running: 1, lastUsed: null }, evidence: {},
     };
     const messages = [];
+    const stops = [];
     const task = {
         id: "task", title: "Worker workspace", folder: "C:\\Tasks\\IDE actions",
         org: null, project: null, workItem: null, status: "open", createdAt: at, updatedAt: at,
@@ -80,6 +81,7 @@ async function inPage() {
             case "/api/jarvis/validation":
                 data = { taskStatus: "open", chains: [chain], limits: { chains: 12 }, proposals: [], targets: [], templates: [], prs: [] }; break;
             case "/api/jarvis/workers/message": messages.push(JSON.parse(opts.body)); data = { result: "sent" }; break;
+            case "/api/jarvis/workers/stop": stops.push(JSON.parse(opts.body)); data = {}; break;
             case "/api/jarvis/workers/live": data = { live: { ...atlas, turn: [] } }; break;
             case "/api/jarvis/workers/ide":
                 calls.push(JSON.parse(opts.body));
@@ -207,6 +209,14 @@ async function inPage() {
     atlas.busy = true;
     atlas.state = "working";
     document.querySelector('[data-tab="atlas-id"]').click();
+    const composer = document.querySelector(".chat-compose");
+    const stop = composer.querySelector(".chat-stop");
+    check("Stop response moves to the composer alongside Queue and Send now", !stop.hidden && stop.getAttribute("aria-label") === "Stop response" &&
+        !document.querySelector('.chat-head [data-act="stop"]') && composer.querySelector(".chat-send").textContent === "Queue" && !composer.querySelector(".chat-steer").hidden);
+    composer.querySelector("textarea").value = "Keep this draft";
+    stop.click();
+    await until(() => stops.length);
+    check("Stop targets the selected worker without submitting its draft", stops[0].sessionId === atlas.sessionId && composer.querySelector("textarea").value === "Keep this draft" && messages.length === 1);
     open();
     check("working workers can open both IDEs", !button("vscode").disabled && !button("vscode-insiders").disabled);
     button("vscode-insiders").click();

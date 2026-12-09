@@ -14,6 +14,7 @@ import {
     replyText,
     resumeCommand,
     sendAndSettle,
+    sendReply,
     sessionWorkingDirectory,
     withCopilotClient,
 } from "./copilot-runtime.mjs";
@@ -21,6 +22,7 @@ import { ADD_REVIEW_FINDINGS_SCHEMA, addReviewFindings } from "./review-publish.
 import { sharedMcpServers } from "./shared-playwright.mjs";
 import { askAside, type AsideTurn } from "./chat-commands.mjs";
 import { askFork, type ForkOptions } from "./side-sessions.mjs";
+import { runReply } from "./reply-turns.mjs";
 import { getMeta, setMeta } from "./jarvis-store.mjs";
 import { sessionModelState, switchSessionModel, type ModelSelection } from "./models.mjs";
 import { chatMessagesFromEvents, type ChatImage, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
@@ -241,6 +243,7 @@ export function runInReviewerSession(run: ReviewerSessionRun): Promise<string> {
 export { ChatTranscript, chatMessagesFromEvents, REVIEW_TASK_LABEL, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
 
 interface ChatState {
+    replyId?: string;
     pending: boolean;
     partial: string;
     error: string | null;
@@ -249,6 +252,7 @@ interface ChatState {
 const chatStates = new Map<string, ChatState>();
 
 export interface ReviewerChat {
+    replyId?: string;
     messages: ChatMessage[];
     pending: boolean;
     partial: string;
@@ -281,16 +285,17 @@ export async function getReviewerChat(sessionId: string, scope: ReviewerScope): 
         messages,
         configuration: await getReviewerModel(id, scope),
         pending: !!state?.pending,
+        replyId: state?.pending ? state.replyId : undefined,
         partial: state?.partial || "",
         error: state?.error || null,
     };
 }
 
 /** Queue a chat message; the reply streams into the chat state. */
-export function sendReviewerChat(sessionId: string, scope: ReviewerScope, text: string): void {
+export function sendReviewerChat(sessionId: string, scope: ReviewerScope, text: string, replyId?: string): void {
     const id = asReviewerSessionId(sessionId);
     if (!id) throw new Error("invalid reviewer session id");
-    const state: ChatState = { pending: true, partial: "", error: null };
+    const state: ChatState = { pending: true, partial: "", error: null, replyId };
     chatStates.set(id, state);
     const settle = (error: string | null) => {
         state.pending = false;
@@ -299,24 +304,26 @@ export function sendReviewerChat(sessionId: string, scope: ReviewerScope, text: 
         // A clean finish leaves nothing to show; only an error is kept for the chat to read.
         if (!error && chatStates.get(id) === state) chatStates.delete(id);
     };
-    void enqueue(id, async () => {
+    void runReply(replyId, signal => enqueue(id, async () => {
+        signal?.throwIfAborted();
         const session = await acquire(id, scope);
         const off = session.on("assistant.message_delta", (event) => {
             if (!event.data.parentToolCallId) state.partial += event.data.deltaContent;
         });
         try {
-            await sendAndSettle(session, { prompt: text }, CHAT_TURN_TIMEOUT_MS, {
+            await sendReply(session, { prompt: text }, CHAT_TURN_TIMEOUT_MS, {
+                signal,
                 onMissedIdle: () => console.warn(`[reviewer] ${id}'s chat turn ended without session.idle; picked up from the runtime`),
             });
         } catch (error) {
-            await session.abort().catch(() => undefined);
+            if (!signal?.aborted) await session.abort().catch(() => undefined);
             throw error;
         } finally {
             off();
         }
-    }).then(
+    })).then(
         () => settle(null),
-        (error: Error) => settle(explainCopilotError(error.message || "") || "The reviewer did not reply."),
+        (error: Error) => settle(error.message === "Response stopped." ? null : explainCopilotError(error.message || "") || "The reviewer did not reply."),
     );
 }
 

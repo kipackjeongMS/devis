@@ -53,11 +53,16 @@ export interface ChatPaneOptions {
   commands?: boolean;
   /** The head's contents. A pane without any hides its head until the host fills it. */
   headHtml?: string;
+  stopAction?: "lead-stop" | "stop";
 }
 
 /** The jump button's name, and its name when something new arrived below. */
 const JUMP_LABEL = "Jump to the latest message";
 const JUMP_NEW_LABEL = "New messages below. Jump to the latest message";
+
+export function stopButton(action?: "lead-stop" | "stop"): string {
+  return `<button type="button" class="icon-btn sm chat-stop"${action ? ` data-act="${action}"` : ""} title="Stop response" aria-label="Stop response" hidden>${icon("stop")}</button>`;
+}
 
 export function chatPaneHtml(o: ChatPaneOptions): string {
   const popup = `${o.id}-popup`;
@@ -85,6 +90,7 @@ export function chatPaneHtml(o: ChatPaneOptions): string {
             <input type="file" class="chat-file" accept="${IMAGE_TYPES.join(",")}" multiple hidden tabindex="-1">
             <button type="button" class="btn sm ghost chat-steer" hidden title="Send it into the turn that's running (Ctrl+Enter)">Send now</button>
             <button type="submit" class="btn sm accent chat-send">Send</button>
+            ${o.stopAction ? stopButton(o.stopAction) : ""}
           </span>
         </div>
       </form>

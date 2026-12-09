@@ -2658,7 +2658,7 @@ function workerHooks(worker: JarvisWorker): CommandHooks {
  * The side chat's question (/btw) for a worker: answered from its conversation beside any turn
  * in flight, with the side chat's earlier exchanges. Nothing joins the worker's history.
  */
-export async function askWorkerAside(sessionId: unknown, question: unknown, history: unknown, thread?: unknown, selection?: unknown, imagesValue?: unknown) {
+export async function askWorkerAside(sessionId: unknown, question: unknown, history: unknown, thread?: unknown, selection?: unknown, imagesValue?: unknown, signal?: AbortSignal) {
     const worker = await requireWorker(sessionId);
     const asked = typeof question === "string" ? question.trim() : "";
     if (asked.length > PROMPT_MAX) throw new JarvisError("The question is too long.");
@@ -2669,7 +2669,7 @@ export async function askWorkerAside(sessionId: unknown, question: unknown, hist
             const task = await getTask(worker.taskId);
             if (!task) throw new JarvisError("The worker's task no longer exists.", 404);
             return sessionConfig(task, worker, task.folder ? await listWorktrees({ sessionId: worker.sessionId }) : []);
-        }, thread, asideHistory(history), settings, images));
+        }, thread, asideHistory(history), { ...settings, signal }, images));
     } catch (error) {
         throw failure(worker, "answer /btw", error);
     }

@@ -7,6 +7,7 @@
 
 import { getJSON, postJSON } from "./api.js";
 import { esc } from "./util.js";
+import { workerName } from "./workerName.js";
 import { icon, type IconName } from "./icons.js";
 import { patchHtml } from "./patch.js";
 import { toast } from "./toast.js";
@@ -580,7 +581,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
   }
 
   function bodyHtml(pr: PrCommentsPr): string {
-    const who = pr.proposal?.by || pr.worker || "The worker";
+    const who = workerName(pr.proposal?.by || pr.worker || "The worker");
     switch (pr.state) {
       case "auditing":
         return `<p class="tpc-line" title="Nothing changes until you accept."><span class="spinner"></span> ${esc(who)} is reviewing the comments…</p>`;
@@ -661,7 +662,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     const key = `i:${item.threadId}`;
     const noting = d.action === "apply" && (!!d.note || isOpen("note", pr, key));
     const note = noting
-      ? `<input type="text" class="tpc-note" maxlength="1000" data-cfield="note" aria-label="Note for the worker" placeholder="Note for ${esc(p.by)} (optional)" value="${esc(d.note)}">`
+      ? `<input type="text" class="tpc-note" maxlength="1000" data-cfield="note" aria-label="Note for the worker" placeholder="Note for ${esc(workerName(p.by))} (optional)" value="${esc(d.note)}">`
       : "";
     const why = whyHtml(isOpen("why", pr, key), item.ask ? `<p class="tpc-ask"><strong>Asks:</strong> ${esc(item.ask)}</p>` : "", item.reason);
     return `
@@ -737,7 +738,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
             .join("")}</ol>`
         : "",
       changes.length
-        ? `<p class="tv-sub">${esc(p.by)} changes, on ${esc(shortBranch(pr.branch) || "the PR's branch")}</p><ol class="tv-confirm-list">${changes
+        ? `<p class="tv-sub"><span title="${esc(p.by)}">${esc(workerName(p.by))}</span> changes, on ${esc(shortBranch(pr.branch) || "the PR's branch")}</p><ol class="tv-confirm-list">${changes
             .map((x) => `<li><strong>${esc(loc(x.item.file, x.item.line))}</strong> · ${esc(clip(planText(x.item, x.d), 200))}</li>`)
             .join("")}</ol><p class="pa-note">It builds, runs the tests, commits and pushes. The replies for these go out after the push.</p>`
         : "",
@@ -761,7 +762,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
           clearDrafts(pr, p.id);
           const parts = [
             res.posted ? `${plural(res.posted, "reply", "replies")} posted` : "",
-            res.applying ? `${plural(res.applying, "change", "changes")} sent to ${p.by}` : "",
+            res.applying ? `${plural(res.applying, "change", "changes")} sent to ${workerName(p.by)}` : "",
           ].filter(Boolean);
           await after(parts.join(", ") || "Comments skipped");
         } catch (err) {
@@ -874,7 +875,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     const pr = prOf(node);
     if (!pr) return;
     const ref = { org: pr.org, prId: pr.prId };
-    const who = pr.proposal?.by || pr.worker || "The worker";
+    const who = workerName(pr.proposal?.by || pr.worker || "The worker");
     const where = `PR ${pr.prId} · ${pr.title}`;
     switch (node.dataset.cact) {
       case "accept":

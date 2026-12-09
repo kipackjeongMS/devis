@@ -16,7 +16,7 @@ export interface SideTurn {
   answer: string;
   error: string;
   /** Waiting for the one before it, out to the session, answered, or failed. */
-  state: "queued" | "asking" | "done" | "error";
+  state: "queued" | "asking" | "done" | "error" | "stopped";
 }
 
 /** One earlier exchange, as the server takes it with a follow-up. */

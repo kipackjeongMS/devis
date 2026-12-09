@@ -2,6 +2,8 @@
 // PR's review. The server resumes that session only when the chat is opened,
 // because resuming replays its history.
 import { getJSON, postJSON } from "./api.js";
+import { stopButton } from "./chatPane.js";
+import { bindReplyStop } from "./replyStop.js";
 import { el } from "./dom.js";
 import { esc } from "./util.js";
 import { renderMarkdown } from "./markdown.js";
@@ -58,6 +60,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
          <textarea class="rev-chat-input" rows="2" aria-label="Message the reviewer"
            placeholder="Ask a follow-up, or /btw for a side chat the reviewer won't see… (Enter to send, Shift+Enter for a new line)"></textarea>
          <button class="btn sm rev-chat-send" type="submit">Send</button>
+         ${stopButton()}
        </form>
      </details>`
   ) as HTMLDetailsElement;
@@ -66,6 +69,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
   wireSteps(log);
   const status = section.querySelector(".rev-chat-status") as HTMLElement;
   const form = section.querySelector(".rev-chat-form") as HTMLFormElement;
+  const paintStop = bindReplyStop(form);
   const input = section.querySelector(".rev-chat-input") as HTMLTextAreaElement;
   const send = section.querySelector(".rev-chat-send") as HTMLButtonElement;
   const quote = new QuoteDraft(input);
@@ -93,12 +97,13 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     owner: sessionId,
     name: "The reviewer",
     configuration: () => settings,
-    ask: (question, history, thread, selection, images) =>
-      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history, thread, selection, owner: sessionId, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
+    ask: (question, history, thread, selection, images, replyId) =>
+      postJSON("/api/reviewer-chat/btw", { ...prIdentity(pr), question, history, thread, selection, replyId, owner: sessionId, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
   });
 
   let loaded = false;
   let pending = false;
+  let replyId: string | undefined;
   let sentText = "";
   let fingerprint = "";
   let findingCount: number | null = null;
@@ -112,7 +117,8 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
   function setBusy(busy: boolean): void {
     pending = busy;
     send.disabled = busy || switching || !loaded;
-    send.textContent = busy ? "Waiting…" : "Send";
+    send.hidden = busy && !!replyId;
+    paintStop(busy ? replyId : undefined);
     paintPicker();
   }
 
@@ -172,6 +178,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     if (!switching && revision === whenRead && chat.configuration) settings = snapshot(chat.configuration);
     render(chat);
     trackFindings(chat);
+    replyId = chat.replyId;
     if (chat.pending) {
       setBusy(true);
       setStatus("");
@@ -195,10 +202,12 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     if (pending) return;
     const quoted = quote.value;
     const message = withQuote(quoted, text);
+    const draft = input.value;
+    replyId = crypto.randomUUID();
     setBusy(true);
     setStatus("");
     try {
-      await postJSON("/api/reviewer-chat", { ...prIdentity(pr), text: message });
+      await postJSON("/api/reviewer-chat", { ...prIdentity(pr), text: message, replyId });
     } catch (e) {
       setBusy(false);
       setStatus("Could not send: " + (e as Error).message, true);
@@ -206,7 +215,7 @@ export function reviewerChatSection(pr: PR, sessionId: string, onReviewChanged?:
     }
     if (quote.value === quoted) quote.set("");
     sentText = message;
-    input.value = "";
+    if (input.value === draft) input.value = "";
     void load();
   }
 

@@ -114,6 +114,12 @@ async function inPage() {
             data = await new Promise((resolve) => releases.push(() => resolve({
                 answer: "Side answer", currentModel: body.selection.model, currentEffort: body.selection.effort,
             })));
+        } else if (url.pathname === "/api/chat/stop") {
+            const { replyId } = JSON.parse(opts.body);
+            const active = posts.find(p => p.replyId === replyId);
+            check("Stop names the current question rather than its thread or session", !!active && active === posts.at(-1));
+            if (active) results.set(active.askId, { status: "error", error: "Response stopped." });
+            data = { ok: true };
         } else if (url.pathname === "/api/btw/end") {
             ended.push(JSON.parse(opts.body));
             data = { ok: true };
@@ -289,8 +295,12 @@ async function inPage() {
     await until("the selection follow-up", () => posts.length === 17);
     check("a selection follow-up carries the exchange", posts[16].prompt.includes("Q: What does this do?") &&
         posts[16].prompt.includes("A: Loops.") && posts[16].prompt.includes("Follow-up question: Forever?"));
-    answer(16, "Yes.");
-    await until("the selection follow-up answer", () => !!turns()[1]?.querySelector(".chat-msg.assistant"));
+    type("Keep this draft");
+    const stop = $(".ask-form .chat-stop");
+    check("Stop is a named, non-submit control in the composer", !stop.hidden && stop.type === "button" && stop.getAttribute("aria-label") === "Stop response");
+    stop.click();
+    await until("the stopped reply settles", () => turns()[1]?.textContent.includes("Response stopped.") && stop.hidden);
+    check("stopping keeps the draft and previous answer", box().value === "Keep this draft" && turns()[0].textContent.includes("Loops.") && posts.length === 17);
     escape();
     openElaborateModal(pr, file, finding);
     check("the finding's thread is still there", turns().length === 9);

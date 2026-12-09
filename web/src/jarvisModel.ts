@@ -2,6 +2,7 @@
 // PR review queue, the service filter, and the wording of worker states. No
 // DOM, so harnesses can import the compiled module directly.
 import { feedLane, type ReviewPhase } from "./queueModel.js";
+import { workerName } from "./workerName.js";
 import type { PR } from "./types.js";
 import type { ChatImage } from "./chatImages.js";
 import type { RunMode } from "./modelChoice.js";
@@ -1377,11 +1378,11 @@ export function needLine(n: NeedItem): string {
   if (n.kind === "comms") return `${commsNeedWho(n.need)}: ${n.need.needsYou}`;
   if (n.kind === "s360") return s360NeedLine(n.need.item);
   if (n.kind === "validation" || n.kind === "prComments" || n.kind === "prBuilds") return n.text;
-  if (n.kind === "failed") return `${n.worker.label} failed`;
+  if (n.kind === "failed") return `${workerName(n.worker.label)} failed`;
   const r = n.worker.requests[0];
   const what = r.kind === "repos" ? "confirm its repositories" : r.kind === "ship" ? `ready to ship: ${r.title}` : r.title;
   const extra = n.worker.requests.length > 1 ? ` (+${n.worker.requests.length - 1} more)` : "";
-  return `${n.worker.label}: ${what}${extra}`;
+  return `${workerName(n.worker.label)}: ${what}${extra}`;
 }
 
 /**

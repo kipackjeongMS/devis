@@ -4,6 +4,7 @@
 
 import { postJSON } from "./api.js";
 import { esc } from "./util.js";
+import { workerName } from "./workerName.js";
 import { icon, type IconName } from "./icons.js";
 import { toast } from "./toast.js";
 import { openActionDialog } from "./prActions.js";
@@ -209,7 +210,7 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
   }
 
   function html(pr: PrBuildsPr): string {
-    const who = pr.proposal?.by || pr.worker || "The worker";
+    const who = workerName(pr.proposal?.by || pr.worker || "The worker");
     switch (pr.state) {
       case "watching": {
         if (pr.proposal) return proposalHtml(pr, pr.proposal);
@@ -306,7 +307,7 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
     const key = `b:${item.evaluationId}`;
     const noting = d.action === "fix" && (!!d.note || host.opened("note", pr, key));
     const note = noting
-      ? `<input type="text" class="tpc-note" maxlength="1000" data-bfield="note" aria-label="Note for the worker" placeholder="Note for ${esc(p.by)} (optional)" value="${esc(d.note)}">`
+      ? `<input type="text" class="tpc-note" maxlength="1000" data-bfield="note" aria-label="Note for the worker" placeholder="Note for ${esc(workerName(p.by))} (optional)" value="${esc(d.note)}">`
       : "";
     const why = whyHtml(host.opened("why", pr, key), "", item.reason);
     return `
@@ -349,7 +350,7 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
     const skipped = list.length - fixes.length - reruns.length;
     const body = [
       fixes.length
-        ? `<p class="tv-sub">${esc(p.by)} fixes, on ${esc(shortBranch(pr.branch) || "the PR's branch")}</p><ol class="tv-confirm-list">${fixes
+        ? `<p class="tv-sub"><span title="${esc(p.by)}">${esc(workerName(p.by))}</span> fixes, on ${esc(shortBranch(pr.branch) || "the PR's branch")}</p><ol class="tv-confirm-list">${fixes
             .map((x) => `<li><strong>${esc(x.item.name)}</strong> · ${esc(clip(planText(x.item, x.d), 200))}</li>`)
             .join("")}</ol><p class="pa-note">It builds, runs the tests, commits and pushes. The push reruns the builds.</p>`
         : "",
@@ -376,7 +377,7 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
           const res: { rerun: number; applying: number } = await post("accept", { org: pr.org, prId: pr.prId, proposalId: p.id, decisions });
           clearDrafts(pr, p.id);
           const parts = res.applying
-            ? [`${plural(res.applying, "fix", "fixes")} sent to ${p.by}`, res.rerun ? `${plural(res.rerun, "rerun", "reruns")} after the push` : ""]
+            ? [`${plural(res.applying, "fix", "fixes")} sent to ${workerName(p.by)}`, res.rerun ? `${plural(res.rerun, "rerun", "reruns")} after the push` : ""]
             : [`${plural(res.rerun, "build", "builds")} rerunning`];
           await host.after(parts.filter(Boolean).join(", "));
         } catch (err) {
@@ -390,7 +391,7 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
 
   function onClick(node: HTMLElement, pr: PrBuildsPr): void {
     const ref = { org: pr.org, prId: pr.prId };
-    const who = pr.proposal?.by || pr.worker || "The worker";
+    const who = workerName(pr.proposal?.by || pr.worker || "The worker");
     const where = `PR ${pr.prId} · ${pr.title}`;
     switch (node.dataset.bact) {
       case "accept":

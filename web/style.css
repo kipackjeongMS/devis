@@ -7229,6 +7229,9 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .chat-input:disabled { color: var(--text-off); cursor: default; }
 .chat-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .chat-buttons { display: inline-flex; flex: none; align-items: center; gap: 6px; }
+.chat-stop.icon-btn { flex: none; width: 30px; height: 30px; border: 1px solid var(--stroke-card); background: var(--card); color: var(--text-1); }
+.chat-stop .ic-stop rect { fill: currentColor; }
+.chat-stop.icon-btn:hover:not(:disabled) { background: var(--fill-hover); }
 /* What waits for the turn to end, under the conversation, in the order it runs. */
 .chat-queue {
   max-width: 720px;

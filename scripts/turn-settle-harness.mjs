@@ -74,6 +74,23 @@ const settleIn = async (promise, ms, label) => {
 
 // ---- the normal end: session.idle, with the last top-level reply ----
 {
+    const { runReply, stopReply } = await import("../reply-turns.mjs");
+    const first = crypto.randomUUID(), next = crypto.randomUUID(), early = crypto.randomUUID();
+    stopReply(early);
+    await assert.rejects(runReply(early, () => assert.fail("stopped before startup")), /Response stopped/);
+    const session = new Fake(() => {});
+    let aborts = 0;
+    session.abort = async () => { aborts++; session.processing = false; session.emit("session.idle"); };
+    const pending = runReply(first, signal => rt.sendReply(session, { prompt: "Wait" }, 5000, { signal }));
+    await sleep(1);
+    stopReply(first);
+    await assert.rejects(pending, /Response stopped/);
+    assert.equal(aborts, 1, "Stop reaches the SDK exactly once");
+    session.script = s => { stopReply(first); s.emit("assistant.message", { content: "Still here" }); s.emit("session.idle"); };
+    assert.equal(rt.replyText(await runReply(next, signal => rt.sendReply(session, { prompt: "Continue" }, 5000, { signal }))), "Still here");
+    assert.equal(aborts, 1, "a stale stop cannot abort the next reply on the same session");
+}
+{
     const s = new Fake(async (s) => {
         s.emit("assistant.message", { content: "Working on it" });
         s.emit("session.idle", { mode: "autopilot" }); // an autopilot idle isn't the end

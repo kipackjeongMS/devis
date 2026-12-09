@@ -13,6 +13,8 @@
 //   - Elaborate forks the reviewer's PR context once per finding, then resumes the finding's fork.
 import { el } from "./dom.js";
 import { icon } from "./icons.js";
+import { stopButton } from "./chatPane.js";
+import { bindReplyStop } from "./replyStop.js";
 import { esc } from "./util.js";
 import { postJSON, getJSON } from "./api.js";
 import { renderMarkdown } from "./markdown.js";
@@ -43,12 +45,6 @@ const MAX_POLLS = 100; // ~3.3 min
 const MAX_POLLS_REVIEWER = 950; // 30-minute side turn, plus resume and polling
 const FOLLOW_UP_PLACEHOLDER = "Ask a follow-up… (Enter to send, Shift+Enter for a new line)";
 const INPUT_MAX_PX = 200;
-
-function newAskId(): string {
-  const c = (globalThis as any).crypto;
-  if (c && typeof c.randomUUID === "function") return c.randomUUID();
-  return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
-}
 
 const ANSWER_INSTRUCTIONS =
   "Answer concisely and directly in Markdown (you may use a small ```mermaid fenced diagram " +
@@ -214,6 +210,7 @@ interface Thread extends AskThread {
   reviewer: string | null;
   settings: Configuration;
   sending?: Choice;
+  replyId?: string;
   loading: boolean;
   modelError: string;
   /** Part of an answer quoted for the next question. */
@@ -259,25 +256,27 @@ function pump(thread: Thread): void {
   turn.state = "asking";
   turn.via = "";
   thread.sending = { model: thread.settings.model, effort: thread.settings.effort };
+  const replyId = thread.replyId = crypto.randomUUID();
   changed(thread);
-  send(thread, turn)
+  send(thread, turn, replyId)
     .then(
       (answer) => Object.assign(turn, { state: "done", answer: answer.trim() || "_(empty answer)_" }),
-      (e) => Object.assign(turn, { state: "error", error: (e as Error).message || "Copilot couldn't answer." })
+      (e) => Object.assign(turn, { state: e.message === "Response stopped." ? "stopped" : "error", error: (e as Error).message || "Copilot couldn't answer." })
     )
     .finally(() => {
       thread.sending = undefined;
+      thread.replyId = undefined;
       changed(thread);
       pump(thread);
     });
 }
 
-async function send(thread: Thread, turn: AskTurn): Promise<string> {
+async function send(thread: Thread, turn: AskTurn, askId: string): Promise<string> {
   const { opts } = thread;
   const history = sideHistory(thread.turns, turn.id);
-  const askId = newAskId();
   const body: Record<string, unknown> = {
     askId,
+    replyId: askId,
     prompt: opts.buildPrompt(turn.question, history),
     attachments: opts.attachments ?? [],
     selection: turnChoice(thread.settings, !!thread.reviewer),
@@ -323,13 +322,14 @@ async function send(thread: Thread, turn: AskTurn): Promise<string> {
       thread.settings.currentEffort = result.currentEffort || null;
       return String(result.answer || "");
     }
-    if (result.status === "error") throw new Error("Copilot couldn't answer: " + (result.error || "unknown error"));
+    if (result.status === "error") throw new Error(result.error === "Response stopped." ? result.error : "Copilot couldn't answer: " + (result.error || "unknown error"));
   }
   throw new Error(reviewer ? "The reviewer session didn't respond in time." : "Copilot didn't respond in time.");
 }
 
 function turnHtml(t: AskTurn): string {
   const question = `<div class="chat-msg user">${quotedWordsHtml(t.question)}</div>`;
+  if (t.state === "stopped") return `${question}<p class="chat-thinking">Response stopped.</p>`;
   if (t.state === "done") return `${question}<div class="chat-msg assistant md"></div>`;
   if (t.state === "error") {
     return `${question}<div class="chat-out err" role="alert"><p>${esc(t.error)}</p><button type="button" class="btn sm" data-ask="retry">Ask again</button></div>`;
@@ -373,7 +373,7 @@ function openAsk(opts: AskOptions): void {
     `<div class="chat-tools"></div><div class="ask-model-status" role="status" hidden></div>` +
     `<form class="ask-form">` +
     `<textarea class="ask-q" rows="2" aria-label="Your question"></textarea>` +
-    `<button type="submit" class="btn sm ask-send">${esc(opts.sendLabel)}</button>` +
+    `<button type="submit" class="btn sm ask-send">${esc(opts.sendLabel)}</button>${stopButton()}` +
     `</form>`;
   overlay.appendChild(dialog);
   document.body.appendChild(overlay);
@@ -383,6 +383,7 @@ function openAsk(opts: AskOptions): void {
   const closeBtn = dialog.querySelector(".ask-close") as HTMLButtonElement;
   const log = dialog.querySelector(".ask-log") as HTMLElement;
   const sendBtn = dialog.querySelector<HTMLButtonElement>(".ask-send")!;
+  const paintStop = bindReplyStop(dialog.querySelector(".ask-form")!);
   const modelStatus = dialog.querySelector<HTMLElement>(".ask-model-status")!;
   const quote = new QuoteDraft(ta, (text) => {
     thread.quote = text;
@@ -411,6 +412,8 @@ function openAsk(opts: AskOptions): void {
     paintPicker();
     if (quote.value !== (thread.quote || "")) quote.set(thread.quote || "");
     sendBtn.disabled = thread.loading;
+    sendBtn.textContent = thread.replyId ? "Queue" : opts.sendLabel;
+    paintStop(thread.replyId);
     modelStatus.textContent = thread.loading ? "Reading the reviewer’s model…" : thread.modelError;
     modelStatus.hidden = !modelStatus.textContent;
     newBtn.disabled = !thread.turns.length;

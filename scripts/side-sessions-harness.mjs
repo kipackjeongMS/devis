@@ -12,6 +12,7 @@ const { closeDb } = await import("../store.mjs");
 const { savedAsideForks, setMeta } = await import("../jarvis-store.mjs");
 const { askFork, asideActivity, closeAllAsides, endAsideThread, endParentAsides, recoverAsideForks, setAsideRuntime, sideInvocation } = await import("../side-sessions.mjs");
 const { fakeAsides } = await import("./fake-aside.mjs");
+const { runReply, stopReply } = await import("../reply-turns.mjs");
 const initial = [{ type: "user.message", data: { content: "Remember the blue door." } }];
 const parent = { sessionId: randomUUID(), getEvents: async () => initial };
 const ticket = randomUUID();
@@ -71,11 +72,12 @@ try {
     await endAsideThread(other.sessionId, ticket);
     assert.equal(forks.size, 1, "another parent cannot retire this fork");
 
-    const pending = askFork(parent, async () => ({ ...await config(), onUserInputRequest: () => {
+    const replyId = randomUUID();
+    const pending = runReply(replyId, signal => askFork(parent, async () => ({ ...await config(), onUserInputRequest: () => {
         const { signal } = sideInvocation.getStore();
         return new Promise((_, reject) => signal.addEventListener("abort", () => { cancelled = true; reject(Error("cancelled")); }, { once: true }));
-    } }), "Wait", ticket);
-    const aborted = assert.rejects(pending, /side chat was closed/i);
+    } }), "Wait", ticket, "Wait", { signal }));
+    const aborted = assert.rejects(pending, /Response stopped/i);
     await waiting;
     assert.equal(asideActivity().length, 1, "active side work keeps the service alive");
     // Elaborate has the same verified PR identity as /btw, but a separate fork and model.
@@ -91,9 +93,11 @@ try {
     await assert.rejects(askFork(parent, config, "Cross lane", finding), /different or closed/);
     await endAsideThread(parent.sessionId, finding);
     await assert.rejects(askFork(parent, config, "Race", ticket), /still being answered/);
-    await Promise.all([endAsideThread(parent.sessionId, ticket), endAsideThread(parent.sessionId, ticket)]);
+    stopReply(replyId);
     await aborted;
     assert.ok(cancelled, "pending question was cancelled");
+    assert.match(await askFork(parent, config, "Continue", ticket), /First.*Continue/, "stopping keeps the original fork and its history");
+    await Promise.all([endAsideThread(parent.sessionId, ticket), endAsideThread(parent.sessionId, ticket)]);
     assert.deepEqual(removed, [findingChild, child], "duplicate end deletes only once");
     assert.deepEqual(await savedAsideForks(), []);
     await assert.rejects(askFork(parent, config, "Late old ask", ticket), /closed/);

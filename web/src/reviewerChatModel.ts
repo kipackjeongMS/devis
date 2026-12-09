@@ -13,6 +13,7 @@ export interface ChatMessage {
 }
 
 export interface ReviewerChat {
+  replyId?: string;
   configuration?: Configuration;
   messages: ChatMessage[];
   pending: boolean;

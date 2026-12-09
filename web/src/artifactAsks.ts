@@ -4,6 +4,7 @@ import { icon } from "./icons.js";
 import type { Artifact, ArtifactInfo } from "./jarvisModel.js";
 import { toast } from "./toast.js";
 import { esc } from "./util.js";
+import { workerName } from "./workerName.js";
 
 export interface ArtifactWorker { sessionId: string; label: string; busy: boolean }
 interface Host {
@@ -118,7 +119,7 @@ export function mountArtifactAsks(host: Host) {
       return;
     }
     const worker = askee();
-    const label = worker ? `Ask ${worker.label}` : "Ask a worker";
+    const label = worker ? `Ask ${workerName(worker.label)}` : "Ask a worker";
     if (pill.dataset.label !== label) {
       pill.innerHTML = `${icon("ask")}<span>${esc(label)}</span>`;
       pill.dataset.label = label;
@@ -142,7 +143,7 @@ export function mountArtifactAsks(host: Host) {
 
   function caption(): void {
     const worker = host.workers().find(w => w.sessionId === recipient);
-    action.querySelector("span")!.textContent = worker ? `Ask ${worker.label}` : "Ask worker";
+    action.querySelector("span")!.textContent = worker ? `Ask ${workerName(worker.label)}` : "Ask worker";
     action.disabled = !worker || !host.canAsk() || !shown || recipient !== picker.value;
     const what = passage ? "selected passage" : "whole file";
     hint.textContent = !shown || !host.canAsk() ? "" :
@@ -171,7 +172,7 @@ export function mountArtifactAsks(host: Host) {
   function workerEntries(p: Picked, label: (w: ArtifactWorker) => string): ContextMenuEntry[] {
     const workers = host.workers();
     if (!workers.length) return [{ label: "No worker on this task", disabled: true, run: () => {} }];
-    return workers.map(w => ({ label: label(w), icon: "ask" as const, run: () => askAbout(p, w.sessionId) }));
+    return workers.map(w => ({ label: label(w), hint: w.label, icon: "ask" as const, run: () => askAbout(p, w.sessionId) }));
   }
 
   async function copy(text: string): Promise<void> {
@@ -190,8 +191,8 @@ export function mountArtifactAsks(host: Host) {
     const back = document.activeElement as HTMLElement | null;
     const worker = askee();
     const entries = worker
-      ? [{ label: `Ask ${worker.label} about the selection\u2026`, icon: "ask" as const, run: () => askAbout(p, worker.sessionId) }]
-      : workerEntries(p, w => `Ask ${w.label}\u2026`);
+      ? [{ label: `Ask ${workerName(worker.label)} about the selection\u2026`, hint: worker.label, icon: "ask" as const, run: () => askAbout(p, worker.sessionId) }]
+      : workerEntries(p, w => `Ask ${workerName(w.label)}\u2026`);
     entries.push({ label: "Copy", icon: "copy", sepBefore: true, run: () => void copy(p.excerpt) });
     pill.hidden = true;
     const x = e.clientX || p.rect.left;
@@ -206,7 +207,7 @@ export function mountArtifactAsks(host: Host) {
     if (worker) return askAbout(p, worker.sessionId);
     const r = pill.getBoundingClientRect();
     pill.hidden = true;
-    openContextMenu(r.left, r.bottom + 4, "Ask a worker", workerEntries(p, w => `Ask ${w.label}\u2026`), () => p.from.focus({ preventScroll: true }), placePill);
+    openContextMenu(r.left, r.bottom + 4, "Ask a worker", workerEntries(p, w => `Ask ${workerName(w.label)}\u2026`), () => p.from.focus({ preventScroll: true }), placePill);
   }
 
   async function jump(k: string, p?: ArtifactPassage): Promise<void> {
@@ -235,7 +236,7 @@ export function mountArtifactAsks(host: Host) {
     const wanted = creator?.sessionId ?? (file && workers.find(w => w.sessionId === chosen.get(key(file.name)))?.sessionId) ?? "";
     const options = JSON.stringify(workers.map(w => [w.sessionId, w.label]));
     if (roster !== options) {
-      picker.replaceChildren(new Option("Choose a worker", ""), ...workers.map(w => new Option(w.label, w.sessionId)));
+      picker.replaceChildren(new Option("Choose a worker", ""), ...workers.map(w => Object.assign(new Option(workerName(w.label), w.sessionId), { title: w.label })));
       roster = options;
     }
     picker.value = wanted;

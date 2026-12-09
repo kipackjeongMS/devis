@@ -1001,7 +1001,7 @@ async function switchLeadModelCommand(value: string): Promise<CommandOutcome> {
  * The side chat's question (/btw) for the Lead: answered from its conversation beside any turn in
  * flight, with the side chat's earlier exchanges. Nothing joins the Lead's history.
  */
-export async function askLeadAside(question: unknown, history: unknown, thread?: unknown, owner?: unknown, selection?: unknown, imagesValue?: unknown) {
+export async function askLeadAside(question: unknown, history: unknown, thread?: unknown, owner?: unknown, selection?: unknown, imagesValue?: unknown, signal?: AbortSignal) {
     const asked = typeof question === "string" ? question.trim() : "";
     if (asked.length > LEAD_INPUT_MAX) throw new JarvisError("The question is too long.");
     const images = await requestImages(imagesValue);
@@ -1009,7 +1009,7 @@ export async function askLeadAside(question: unknown, history: unknown, thread?:
     const parent = await commandSession();
     if (owner && owner !== parent.sessionId) throw new JarvisError("The main session changed. Open a new side chat.", 409);
     return asideReply(await chatSelection(selection, runtime.catalog), (settings) =>
-        askAside(parent, asked, async () => leadConfig(await savedModel(), await savedEffort(), (await readConfig()).needsIn), thread, asideHistory(history), settings, images));
+        askAside(parent, asked, async () => leadConfig(await savedModel(), await savedEffort(), (await readConfig()).needsIn), thread, asideHistory(history), { ...settings, signal }, images));
 }
 
 /**

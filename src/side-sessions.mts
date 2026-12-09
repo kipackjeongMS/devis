@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { CopilotSession, MessageOptions, ResumeSessionConfig } from "@github/copilot-sdk";
-import { explainCopilotError, getCopilotClient, replyText, sendAndSettle } from "./copilot-runtime.mjs";
+import { explainCopilotError, getCopilotClient, replyText, sendReply } from "./copilot-runtime.mjs";
 import { chatMessagesFromEvents, type EventLike } from "./chat-transcript.mjs";
 import { JarvisError, setMeta, savedAsideForks } from "./jarvis-store.mjs";
 import type { WorkItem } from "./service-files.mjs";
@@ -107,6 +107,7 @@ export async function recoverAsideForks(): Promise<void> {
 }
 
 export interface ForkOptions {
+    signal?: AbortSignal;
     onReview?: SideScope["onReview"];
     selection?: ModelSelection;
     onModel?: (state: ModelState) => void;
@@ -156,7 +157,7 @@ async function run(t: Thread, parent: CopilotSession, config: () => Promise<Resu
         if (settings.onModel) settings.onModel(await sessionModelState(session));
         stop.signal.throwIfAborted();
         const attachments = settings.attachments?.length ? { attachments: settings.attachments } : {};
-        const answer = replyText(await sendAndSettle(session, { prompt: fresh ? initialPrompt : question, ...attachments }, TURN_MS, {
+        const answer = replyText(await sendReply(session, { prompt: fresh ? initialPrompt : question, ...attachments }, TURN_MS, {
             signal: stop.signal, waiting: () => scope.waiting > 0,
         }));
         stop.signal.throwIfAborted();
@@ -181,7 +182,6 @@ function close(t: Thread): Promise<void> {
     clearTimeout(t.expiry);
     t.stop?.abort();
     t.closing = (async () => {
-        if (t.session) await bounded(t.session.abort(), "stopping").catch(report);
         await t.run?.catch(() => undefined);
         if (t.id) await forget(t.id);
     })().finally(() => { if (threads.get(t.key) === t) threads.delete(t.key); });
@@ -189,6 +189,7 @@ function close(t: Thread): Promise<void> {
 }
 
 export async function askFork(parent: CopilotSession, config: () => Promise<ResumeSessionConfig>, question: string, thread: unknown, initialPrompt = question, settings: ForkOptions = {}): Promise<string> {
+    settings.signal?.throwIfAborted();
     if (shuttingDown) throw new JarvisError("Devis is shutting down.", 503);
     if (thread !== undefined && (typeof thread !== "string" || !UUID.test(thread))) throw new JarvisError("Invalid side thread.");
     const key = typeof thread === "string" ? thread : randomUUID();
@@ -204,10 +205,13 @@ export async function askFork(parent: CopilotSession, config: () => Promise<Resu
     threads.set(key, t);
     clearTimeout(t.expiry);
     t.stop = new AbortController();
+    const stop = () => t.stop?.abort(settings.signal?.reason);
+    settings.signal?.addEventListener("abort", stop, { once: true });
     t.run = run(t, parent, config, question, initialPrompt, settings);
     try {
         return await t.run;
     } finally {
+        settings.signal?.removeEventListener("abort", stop);
         activeParents.delete(lock);
         t.run = undefined;
         t.stop = undefined;

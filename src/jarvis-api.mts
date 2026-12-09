@@ -3,6 +3,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { BodyTooLargeError, readBody, sendJson } from "./http.mjs";
 import { serveArtifactMedia } from "./artifact-media.mjs";
+import { runReply } from "./reply-turns.mjs";
 import { saveImage, serveImage } from "./chat-images.mjs";
 import { readConfig } from "./config.mjs";
 import { chatMessagesFromEvents } from "./reviewer-session.mjs";
@@ -717,7 +718,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         // The side chat (/btw): answered beside any turn in flight, and not saved to the session.
         if (p === "/api/jarvis/workers/btw" && post) {
             const b = await readBody(req);
-            return sendJson(res, 200, await askWorkerAside(b?.sessionId, b?.question, b?.history, b?.thread, b?.selection, b?.images));
+            return sendJson(res, 200, await runReply(b?.replyId, signal => askWorkerAside(b?.sessionId, b?.question, b?.history, b?.thread, b?.selection, b?.images, signal)));
         }
 
         // ---- the codebase: repos workers get worktrees of, cloned under the Jarvis folder ----
@@ -796,7 +797,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         }
         if (p === "/api/jarvis/lead/btw" && post) {
             const b = await readBody(req);
-            return sendJson(res, 200, await askLeadAside(b?.question, b?.history, b?.thread, b?.owner, b?.selection, b?.images));
+            return sendJson(res, 200, await runReply(b?.replyId, signal => askLeadAside(b?.question, b?.history, b?.thread, b?.owner, b?.selection, b?.images, signal)));
         }
 
         return sendJson(res, 404, { error: "no such endpoint" });

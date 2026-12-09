@@ -16,6 +16,7 @@
 import { getJSON, postJSON, type ApiError } from "./api.js";
 import { el } from "./dom.js";
 import { esc } from "./util.js";
+import { workerName } from "./workerName.js";
 import { icon, type IconName } from "./icons.js";
 import {
   autoSize,
@@ -645,13 +646,13 @@ function mount(): void {
       <div class="jv-devis jv-update" role="status" hidden></div>
       ${chatPaneHtml({
         id: "lead",
+        stopAction: "lead-stop",
         inputLabel: "Message Devis. Type slash for commands and skills.",
         commands: true,
         headHtml: `<button type="button" class="pn-grip" data-act="pn-move" aria-haspopup="menu" aria-label="Move Devis" title="Drag to move · Alt+arrows">${svg("grip")}</button>
           <span class="jv-who">${svg("sparkle")}<b>Devis</b><span class="jv-watch"></span></span>
           <button type="button" class="nt-count" data-act="notice-next" title="Go to the next thing that needs you" hidden></button>
-          <span class="chat-state tone-idle" hidden></span>
-          <span class="chat-actions"><button type="button" class="btn sm ghost" data-act="lead-stop" hidden>${svg("stop")}<span>Stop</span></button></span>`,
+          <span class="chat-state tone-idle" hidden></span>`,
       })}
     </section>
     <div class="jv-layer" hidden>
@@ -1244,8 +1245,8 @@ function showLeadSide(): void {
     owner,
     name: "Devis",
     configuration: leadPickerState,
-    ask: (question, history, thread, selection, images) =>
-      postJSON("/api/jarvis/lead/btw", { question, history, thread, owner, selection, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
+    ask: (question, history, thread, selection, images, replyId) =>
+      postJSON("/api/jarvis/lead/btw", { question, history, thread, owner, selection, replyId, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
   });
 }
 
@@ -2952,7 +2953,7 @@ function taskCard(task: TodayTask, now: number, section: BoardSection): string {
       ? `<button type="button" class="rr-chip tone-${bChip.tone}" data-act="task-comments" title="Failed builds on this task's PRs">${svg("pipeline")}<span>${esc(bChip.text)}</span></button>`
       : "",
   ].join("");
-  const sub = doing ? `<span class="rr-doing ell">${esc(doing.label)} · ${esc(doing.activity)}</span>` : "";
+  const sub = doing ? `<span class="rr-doing ell">${esc(workerName(doing.label))} · ${esc(doing.activity)}</span>` : "";
   return `
     <div class="rr${asks.length ? " needs" : ""}${done ? " is-done" : ""}" data-key="task:${esc(task.id)}" data-task="${esc(task.id)}">
       <button type="button" class="rr-main" data-act="open-task" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" title="${esc(tip)}">
@@ -3208,7 +3209,7 @@ function onClick(e: MouseEvent): void {
         await postJSON("/api/jarvis/workers/decide", { sessionId: w.sessionId, requestId, decision: how });
         noteOutcome(
           decision,
-          how === "deny" ? { text: `You denied ${w.label}'s request`, dropped: true } : { text: how === "always" ? `You allowed everything from ${w.label}` : `You allowed ${w.label}'s request` }
+          how === "deny" ? { text: `You denied ${workerName(w.label)}'s request`, dropped: true } : { text: how === "always" ? `You allowed everything from ${workerName(w.label)}` : `You allowed ${workerName(w.label)}'s request` }
         );
       });
     }
@@ -3221,7 +3222,7 @@ function onClick(e: MouseEvent): void {
     if (w && requestId) {
       void act(choice, async () => {
         await postJSON("/api/jarvis/workers/message", { sessionId: w.sessionId, requestId, text: choice.dataset.choice });
-        noteOutcome(choice, { text: `You answered ${w.label}: “${choice.dataset.choice}”` });
+        noteOutcome(choice, { text: `You answered ${workerName(w.label)}: “${choice.dataset.choice}”` });
       });
     }
     return;
@@ -3235,7 +3236,7 @@ function onClick(e: MouseEvent): void {
     if (reposButton.dataset.repos === "confirm" && !repos.length) return void toast("Check at least one repository, or choose None.", "err");
     void act(reposButton, async () => {
       await postJSON("/api/jarvis/workers/repos", { sessionId: w.sessionId, requestId, repos });
-      noteOutcome(reposButton, { text: repos.length ? `You confirmed ${w.label}'s repositories` : `You gave ${w.label} no repositories` });
+      noteOutcome(reposButton, { text: repos.length ? `You confirmed ${workerName(w.label)}'s repositories` : `You gave ${workerName(w.label)} no repositories` });
     });
     return;
   }
@@ -3249,8 +3250,8 @@ function onClick(e: MouseEvent): void {
     if (!requestId || !pick) return;
     void act(shipButton, async () => {
       const res = await postJSON("/api/jarvis/workers/ship", { sessionId: w.sessionId, requestId, ...pick });
-      const shipped = res?.queued ? `You queued ${w.label}'s change${res.after ? ` behind ship ${res.after}` : ""}` : `You shipped ${w.label}'s change`;
-      noteOutcome(shipButton, pick.decision === "back" ? { text: `You sent ${w.label}'s change back`, dropped: true } : { text: shipped });
+      const shipped = res?.queued ? `You queued ${workerName(w.label)}'s change${res.after ? ` behind ship ${res.after}` : ""}` : `You shipped ${workerName(w.label)}'s change`;
+      noteOutcome(shipButton, pick.decision === "back" ? { text: `You sent ${workerName(w.label)}'s change back`, dropped: true } : { text: shipped });
       if (pick.decision !== "back") toast(shipToastText(pick.decision, res), "ok");
     });
     return;
@@ -3558,7 +3559,7 @@ function onSubmit(e: SubmitEvent): void {
   const button = form.querySelector<HTMLButtonElement>("button[type=submit]");
   void act(button, async () => {
     await postJSON("/api/jarvis/workers/message", { sessionId: w.sessionId, text, requestId });
-    if (requestId) noteOutcome(form, { text: `You answered ${w.label}: “${oneLine(text, 80)}”` });
+    if (requestId) noteOutcome(form, { text: `You answered ${workerName(w.label)}: “${oneLine(text, 80)}”` });
     drafts.delete(key);
     area.value = "";
   });
@@ -3814,7 +3815,7 @@ function openNewTask(): void {
       const res = await postJSON("/api/jarvis/tasks", body);
       if (!res.created) toast(`${res.task.title} is already in Tasks`, "ok");
       else if (res.workerError) toast(`Added ${res.task.title}, but its worker didn't start: ${res.workerError}`, "err");
-      else toast(res.worker ? `Added ${res.task.title}. ${res.worker.label} is setting it up.` : `Added ${res.task.title}`, "ok");
+      else toast(res.worker ? `Added ${res.task.title}. ${workerName(res.worker.label)} is setting it up.` : `Added ${res.task.title}`, "ok");
       await loadToday();
       // Show the new task's chat, where its worker asks about the repositories.
       if (res.created && res.worker && data?.tasks.some((t) => t.id === res.task.id)) openDrawer({ kind: "task", taskId: res.task.id });
@@ -3925,7 +3926,7 @@ function openStartWorker(task: TodayTask): void {
         prompt: node.querySelector<HTMLTextAreaElement>("#jw-prompt")!.value,
         ...chosenModel(node),
       });
-      toast(`Started ${res.worker.label}`, "ok");
+      toast(`Started ${workerName(res.worker.label)}`, "ok");
       await loadToday();
     },
   });
@@ -3952,7 +3953,7 @@ function openStartTaskWorker(task: TodayTask, folder: string): void {
         prompt: node.querySelector<HTMLTextAreaElement>("#jw-prompt")!.value,
         ...chosenModel(node),
       });
-      toast(`Started ${res.worker.label}`, "ok");
+      toast(`Started ${workerName(res.worker.label)}`, "ok");
       await loadToday();
     },
   });

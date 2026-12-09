@@ -567,7 +567,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
         </section>
         <section class="tm-chat" aria-label="Worker chat">
           <div class="tm-tabs" role="tablist" aria-label="Workers"></div>
-          ${chatPaneHtml({ id: "tm", commands: true, inputLabel: "Message the worker. Type slash for commands and skills." })}
+          ${chatPaneHtml({ id: "tm", commands: true, stopAction: "stop", inputLabel: "Message the worker. Type slash for commands and skills." })}
         </section>
       </div>
     </div>`;
@@ -1557,7 +1557,6 @@ function renderChatHead(task: TodayTask, w: TodayWorker | undefined, now: number
     <span class="chat-folder" data-key="folder" title="${esc(w.label)}&#10;${esc(w.cwd)}">${svg("folder")}<span>${esc(workerName(w.label))}</span></span>
     <span class="chat-state tone-${WORKER_TONE[s]}" data-key="state">${esc(WORKER_LABEL[s] + doing)} · ${esc(agoPhrase(w.updatedAt, now))}</span>
     <span class="chat-actions" data-key="actions">
-      ${w.busy ? `<button type="button" class="btn sm ghost" data-act="stop">${svg("stop")}<span>Stop</span></button>` : ""}
       <button type="button" class="icon-btn" data-act="remove-worker" title="Remove ${esc(w.label)}" aria-label="Remove ${esc(w.label)}">${svg("trash")}</button>
     </span>
     <div class="tm-ide-actions" data-key="ide-actions:${esc(w.sessionId)}" role="group" aria-label="Open ${esc(w.label)}'s workspace">
@@ -1596,14 +1595,14 @@ function onWorkerPick(e: Event): void {
       const label = res.model ? `${res.model}${res.effort ? ` (${effortLabel(res.effort).toLowerCase()} effort)` : ""}` : "the Copilot default";
       toast(
         res.deferred
-          ? `${w.label} switches to ${label} when this turn ends`
+          ? `${workerName(w.label)} switches to ${label} when this turn ends`
           : res.model
-            ? `${w.label} now uses ${label}`
-            : `${w.label} uses the Copilot default from its next session`,
+            ? `${workerName(w.label)} now uses ${label}`
+            : `${workerName(w.label)} uses the Copilot default from its next session`,
         "ok"
       );
     })
-    .catch((err: Error) => toast(`Could not change ${w.label}'s model: ${err.message}`, "err"))
+    .catch((err: Error) => toast(`Could not change ${workerName(w.label)}'s model: ${err.message}`, "err"))
     .finally(() => pickSettled(m));
 }
 
@@ -1620,8 +1619,8 @@ function pickApprovals(m: Modal, w: TodayWorker, level: ApprovalLevel): void {
   m.switching = true;
   render();
   void postJSON("/api/jarvis/workers/approvals", { sessionId: w.sessionId, approvals: level })
-    .then((res: { approvals: ApprovalLevel; deferred: boolean }) => toast(`${w.label} ${APPROVALS_TOAST[res.approvals][res.deferred ? 1 : 0]}`, "ok"))
-    .catch((err: Error) => toast(`Could not set ${w.label} to ${approvalLabel(level)}: ${err.message}`, "err"))
+    .then((res: { approvals: ApprovalLevel; deferred: boolean }) => toast(`${workerName(w.label)} ${APPROVALS_TOAST[res.approvals][res.deferred ? 1 : 0]}`, "ok"))
+    .catch((err: Error) => toast(`Could not set ${workerName(w.label)} to ${approvalLabel(level)}: ${err.message}`, "err"))
     .finally(() => pickSettled(m));
 }
 
@@ -1749,7 +1748,7 @@ function renderLog(task: TodayTask, w: TodayWorker | undefined): void {
     thinking: activityLine(w.activity),
     trailer:
       s === "error" && w.summary
-        ? errorOutHtml(`<p>${esc(w.label)} failed: ${esc(w.summary)}</p>${mutedHtml("Send a message to try again.")}`)
+        ? errorOutHtml(`<p>${esc(workerName(w.label))} failed: ${esc(w.summary)}</p>${mutedHtml("Send a message to try again.")}`)
         : s === "stopped"
           ? mutedHtml("Stopped. Send a message to continue.")
           : "",
@@ -1775,6 +1774,7 @@ function renderRequests(w: TodayWorker | undefined): void {
 function renderComposer(task: TodayTask, w: TodayWorker | undefined): void {
   const m = modal!;
   const done = task.status === "done";
+  m.pane.form.querySelector<HTMLButtonElement>(".chat-stop")!.hidden = !w?.busy;
   setComposer(m.pane, {
     placeholder: done
       ? "Reopen the task to message its workers"
@@ -1805,7 +1805,7 @@ function renderHint(w: TodayWorker | undefined): void {
   setHint(
     m.pane,
     w?.requests.some((r) => !r.side)
-      ? `${w.label} is waiting on you. Answer above, or Enter to queue a message.`
+      ? `${workerName(w.label)} is waiting on you. Answer above, or Enter to queue a message.`
       : w?.busy
         ? "Enter queues it for after this turn · Ctrl+Enter sends it now · /usage and other commands still run"
         : "Enter to send · Shift+Enter for a new line · / for commands and skills"
@@ -1921,8 +1921,8 @@ function workerSide(w: TodayWorker): SideChatTarget {
     owner: sessionId,
     name: workerName(w.label),
     configuration: () => workerPickerState(w),
-    ask: (question, history, thread, selection, images) =>
-      postJSON("/api/jarvis/workers/btw", { sessionId, question, history, thread, selection, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
+    ask: (question, history, thread, selection, images, replyId) =>
+      postJSON("/api/jarvis/workers/btw", { sessionId, question, history, thread, selection, replyId, ...(images.length ? { images } : {}) }, { timeoutMs: 0 }),
   };
 }
 
@@ -1966,7 +1966,7 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
   if (intent.kind === "empty") intent = { kind: "message", text: "" };
   const mode = intent.kind === "message" && w.busy ? (how === "now" ? "now" : "queue") : undefined;
   if (mode === "now" && w.requests.some((r) => !r.side)) {
-    m.hintError = `${w.label} is waiting on you. Answer above first, or Enter to queue it.`;
+    m.hintError = `${workerName(w.label)} is waiting on you. Answer above first, or Enter to queue it.`;
     renderHint(w);
     return;
   }
@@ -1999,7 +1999,7 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
         const had = m.pending.get(sessionId);
         m.pending.set(sessionId, { text, at: had?.at ?? Date.now(), accepted: true, ...withImages });
       }
-      if (mode === "now" && res.result === "queued") toast(`${w.label} was starting its turn, so this is queued to run after it.`, "ok");
+      if (mode === "now" && res.result === "queued") toast(`${workerName(w.label)} was starting its turn, so this is queued to run after it.`, "ok");
       if (res.result === "queued" || res.result === "steered") announce(res.result === "queued" ? "Queued for after this turn" : "Sent into this turn");
     } else {
       render();
@@ -2208,7 +2208,7 @@ function onClick(e: MouseEvent): void {
         render();
         try {
           await postJSON("/api/jarvis/workers/ide", { sessionId: w.sessionId, ide });
-          toast(`Opened ${w.label}'s workspace in ${ide === "vscode-insiders" ? "VSCode Insiders" : "VSCode"}.`, "ok");
+          toast(`Opened ${workerName(w.label)}'s workspace in ${ide === "vscode-insiders" ? "VSCode Insiders" : "VSCode"}.`, "ok");
         } finally {
           m.openingIde.delete(key);
           if (modal === m) render();

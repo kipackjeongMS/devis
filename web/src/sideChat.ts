@@ -16,7 +16,8 @@ import { icon } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { patchHtml } from "./patch.js";
 import { toast } from "./toast.js";
-import { autoSize } from "./chatPane.js";
+import { autoSize, stopButton } from "./chatPane.js";
+import { bindReplyStop } from "./replyStop.js";
 import { IMAGE_TYPES, ImageDraft, messageImagesHtml, paintTray, uploadWith, wireImages, type ChatImage, type DraftImage } from "./chatImages.js";
 import { quotedWordsHtml, withQuote } from "./chatQuote.js";
 import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
@@ -49,7 +50,8 @@ export interface SideChatTarget {
     history: AsideTurn[],
     thread: string,
     selection: Choice,
-    images: ChatImage[]
+    images: ChatImage[],
+    replyId: string
   ): Promise<{ answer: string; reviews?: ReviewReceipt[] } & Partial<Running>>;
 }
 
@@ -58,6 +60,7 @@ interface Thread extends SideThread {
   ask: SideChatTarget["ask"];
   settings?: Configuration;
   sending?: Choice;
+  replyId?: string;
   /** Part of an answer quoted for the next question. */
   quote?: string;
   /** Images waiting to go with the next question; made on first use. */
@@ -105,20 +108,22 @@ function pump(key: string): void {
   if (!turn || !thread.settings) return;
   const settings = thread.settings;
   thread.sending = { model: settings.model, effort: settings.effort };
+  const replyId = thread.replyId = crypto.randomUUID();
   turn.state = "asking";
   asking.add(key);
   repaint(key);
   thread
-    .ask(turn.question, sideHistory(thread.turns, turn.id), thread.id, turnChoice(settings, true), turn.images || [])
+    .ask(turn.question, sideHistory(thread.turns, turn.id), thread.id, turnChoice(settings, true), turn.images || [], replyId)
     .then(
       (reply) => {
         if ("currentModel" in reply) Object.assign(settings, { currentModel: reply.currentModel, currentEffort: reply.currentEffort });
         Object.assign(turn, { state: "done", answer: reply.answer.trim() || "No answer.", reviews: reply.reviews });
       },
-      (e) => Object.assign(turn, { state: "error", error: (e as Error).message || "Could not answer." })
+      (e) => Object.assign(turn, { state: e.message === "Response stopped." ? "stopped" : "error", error: (e as Error).message || "Could not answer." })
     )
     .finally(() => {
       asking.delete(key);
+      thread.replyId = undefined;
       thread.sending = undefined;
       repaint(key);
       pump(key);
@@ -128,6 +133,7 @@ function pump(key: string): void {
 function turnHtml(t: SideTurn, name: string): string {
   const question = `<div class="chat-msg user side-chat-q${t.images?.length ? " has-imgs" : ""}">${messageImagesHtml(t.images)}${quotedWordsHtml(t.question)}</div>`;
   if (t.state === "done") return `${question}${(t.reviews || []).map(r => `<div class="chat-msg assistant">${reviewReceiptHtml(r)}</div>`).join("")}<div class="chat-msg assistant md" data-turn="${t.id}"></div>`;
+  if (t.state === "stopped") return `${question}<p class="chat-thinking">Response stopped.</p>`;
   if (t.state === "error") {
     return `${question}<div class="chat-out err"><p>${esc(t.error)}</p><button type="button" class="btn sm" data-aside="retry" data-turn="${t.id}">Ask again</button></div>`;
   }
@@ -147,6 +153,7 @@ export class SideChat {
   private readonly tray: HTMLElement;
   private readonly note: HTMLElement;
   private readonly fresh: HTMLButtonElement;
+  private readonly paintStop: (id?: string) => void;
   private readonly quote: QuoteDraft;
   private readonly paintPicker: () => void;
   private target: SideChatTarget | null = null;
@@ -175,7 +182,9 @@ export class SideChat {
         <button type="button" class="icon-btn sm chat-attach" title="Attach images (or paste or drop them in)" aria-label="Attach images">${icon("image")}</button>
         <input type="file" class="chat-file" accept="${IMAGE_TYPES.join(",")}" multiple hidden tabindex="-1">
         <button type="submit" class="btn sm accent">Ask</button>
+        ${stopButton()}
       </form>`;
+    this.paintStop = bindReplyStop(this.el.querySelector("form")!);
     this.pill = document.createElement("button");
     this.pill.type = "button";
     this.pill.className = "side-chat-pill";
@@ -334,6 +343,8 @@ export class SideChat {
     if (this.note.textContent !== note) this.note.textContent = note;
     this.fresh.disabled = !thread.turns.length;
     const busy = sideBusy(thread);
+    this.paintStop(thread.replyId);
+    this.el.querySelector<HTMLButtonElement>('[type="submit"]')!.textContent = busy ? "Queue" : "Ask";
     this.pill.hidden = thread.open || !thread.turns.length;
     const pill = `${busy ? '<span class="spinner"></span>' : icon("ask")}<span>Side chat</span>`;
     if (this.pill.innerHTML !== pill) this.pill.innerHTML = pill;
