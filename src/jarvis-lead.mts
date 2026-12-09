@@ -4,7 +4,7 @@
 // permission request; that stays with the user.
 
 import { mkdirSync } from "node:fs";
-import { defineTool, type CopilotSession, type PermissionRequest, type ResumeSessionConfig, type Tool } from "@github/copilot-sdk";
+import { defineTool, type CopilotSession, type ExitPlanModeResult, type PermissionRequest, type ResumeSessionConfig, type Tool } from "@github/copilot-sdk";
 import { CLIENT_NAME, explainCopilotError, sendAndSettle, TurnStoppedError, WEB_BRIEF, withCopilotClient } from "./copilot-runtime.mjs";
 import { sharedMcpServers } from "./shared-playwright.mjs";
 import type { WorkItem } from "./service-files.mjs";
@@ -33,13 +33,14 @@ import {
 import { postStatus } from "./jarvis-status.mjs";
 import { overviewState } from "./jarvis-overview.mjs";
 import { createTaskFromInput, reviewQueue, reviewQueueAge, startOfToday, todaySnapshot, type TodayTask } from "./jarvis-today.mjs";
-import { messageWorker, runArtifactAction, spawnResumeTerminal, startDevisTask, startWorker, stopWorker } from "./jarvis-workers.mjs";
+import { messageWorker, readApprovals, runArtifactAction, spawnResumeTerminal, startDevisTask, startWorker, stopWorker, type ApprovalLevel } from "./jarvis-workers.mjs";
 import { leadValidationTool } from "./jarvis-validation-agent.mjs";
 import { APP_NAME, FORMER_LEAD_NAME, LEAD_NAME } from "./brand.mjs";
 
 const LEAD_KEY = "leadSessionId";
 const MODEL_KEY = "leadModel";
 const EFFORT_KEY = "leadEffort";
+const APPROVALS_KEY = "leadApprovals";
 const TURN_TIMEOUT_MS = 30 * 60_000;
 const MODEL_ID = /^[\w.:/-]{1,100}$/;
 
@@ -364,11 +365,31 @@ export function leadBrief(needsIn: NeedsIn = "panel"): string {
     ].join("\n");
 }
 
-// Reads, the app's tools, MCP tools and web pages (web_fetch) run without asking; shell commands and edits are a worker's job.
+// How freely the Lead works, as the user picked it over its message box (see workers' approvals).
+let approvals: ApprovalLevel = "ask";
+const RUN_MODE = { ask: "interactive", auto: "interactive", plan: "plan", autopilot: "autopilot" } as const;
+type RunMode = (typeof RUN_MODE)[ApprovalLevel];
+
+async function savedApprovals(): Promise<ApprovalLevel> {
+    try {
+        return readApprovals(await getMeta(APPROVALS_KEY));
+    } catch {
+        return "ask";
+    }
+}
+
+// Reads, the app's tools, MCP tools and web pages (web_fetch) run without asking. Shell commands and edits are a
+// worker's job, unless the user picked Edit automatically or Autopilot.
 const leadPermission = (request: PermissionRequest) =>
-    request.kind === "read" || request.kind === "custom-tool" || request.kind === "mcp" || request.kind === "url"
+    request.kind === "read" || request.kind === "custom-tool" || request.kind === "mcp" || request.kind === "url" || approvals === "auto" || approvals === "autopilot"
         ? { kind: "approve-once" as const }
         : { kind: "reject" as const, feedback: `${LEAD_NAME} uses its devis_* tools, MCP tools and the web only. Ask the user, or direct a worker.` };
+
+// The Lead has no card for a plan: it shows the plan in its reply, and the user starts it by picking another level.
+const leadExitPlan = async (): Promise<ExitPlanModeResult> => ({
+    approved: false,
+    feedback: "Show the user the plan in your reply and stop. They start it by changing the approvals picker and writing to you; don't leave plan mode yourself.",
+});
 
 function leadConfig(model: string, effort: string, needsIn: NeedsIn = "panel"): ResumeSessionConfig {
     const cwd = jarvisDir();
@@ -385,6 +406,7 @@ function leadConfig(model: string, effort: string, needsIn: NeedsIn = "panel"): 
         tools: leadTools(needsIn),
         systemMessage: { mode: "append", content: leadBrief(needsIn) },
         onPermissionRequest: leadPermission,
+        onExitPlanModeRequest: leadExitPlan,
     };
 }
 
@@ -429,6 +451,8 @@ interface LeadState {
     generation: number;
     /** The turn in flight as its events arrive, for the tools it's using before its next words. */
     turn: ChatTranscript;
+    /** The session's mode (interactive, plan, autopilot), as last set or reported; null until known. */
+    runMode: RunMode | null;
 }
 
 const lead: LeadState = {
@@ -448,6 +472,7 @@ const lead: LeadState = {
     cache: null,
     generation: 0,
     turn: new ChatTranscript(),
+    runMode: null,
 };
 
 /** The Lead's reply in flight, for the background service's idle check. */
@@ -493,6 +518,9 @@ function wire(session: CopilotSession): void {
         session.on("abort", (event) => {
             lead.turn.add(event as unknown as EventLike);
             lead.version++;
+        }),
+        session.on("session.mode_changed", (event) => {
+            lead.runMode = event.data.newMode as RunMode;
         }),
     ];
 }
@@ -540,6 +568,7 @@ async function acquireOnce(create: boolean): Promise<CopilotSession | null> {
         const effort = await savedEffort();
         const needsIn = (await readConfig()).needsIn;
         currentNeedsIn = needsIn;
+        approvals = await savedApprovals();
         let session: CopilotSession | null = null;
         if (saved) {
             try {
@@ -610,6 +639,9 @@ export interface LeadChat {
     canSteer: boolean;
     /** The session is still resuming; these are the messages as last read. */
     resuming?: boolean;
+    /** How freely the Lead works, and the mode its session is in, when known. */
+    approvals: ApprovalLevel;
+    currentMode: RunMode | null;
 }
 
 /** What the chat shows of the turn in flight and the queue, whichever way the chat was read. */
@@ -679,6 +711,8 @@ export async function getLeadChat(): Promise<LeadChat> {
                 ...liveFields(),
                 model: await savedModel(),
                 effort: await savedEffort(),
+                approvals: await savedApprovals(),
+                currentMode: lead.runMode,
                 currentModel: snapshot.model,
                 currentEffort: snapshot.effort ?? null,
                 resuming: true,
@@ -720,6 +754,8 @@ export async function getLeadChat(): Promise<LeadChat> {
         ...liveFields(),
         model: await savedModel(),
         effort: await savedEffort(),
+        approvals: await savedApprovals(),
+        currentMode: lead.runMode,
         currentModel: model.model,
         currentEffort: model.effort,
     };
@@ -767,6 +803,37 @@ export async function setLeadModel(value: unknown, effortValue?: unknown): Promi
     lead.version++;
     const now = session ? await currentModel(session) : { model: null, effort: null };
     return { model, effort, currentModel: now.model, currentEffort: now.effort, deferred };
+}
+
+/** Puts the session in the picked level's mode before a turn, so a plan or autopilot picked during the last turn starts with this one. */
+async function syncMode(session: CopilotSession): Promise<void> {
+    const rpc = (session.rpc as Partial<CopilotSession["rpc"]> | undefined)?.mode;
+    if (!rpc) return;
+    const mode = RUN_MODE[await savedApprovals()];
+    try {
+        const now = (await rpc.get()) as RunMode;
+        lead.runMode = now;
+        if (now === mode) return;
+        await rpc.set({ mode, expectedMode: now });
+        lead.runMode = mode;
+    } catch (error) {
+        console.warn(`[jarvis] ${LEAD_NAME}'s session didn't switch to ${mode} mode: ${(error as Error).message}`);
+    }
+}
+
+export interface LeadApprovalsResult {
+    approvals: ApprovalLevel;
+    /** Plan or autopilot starts (or ends) once the turn in flight ends. */
+    deferred: boolean;
+}
+
+/** Choose how freely the Lead works. Asking or not before edits applies at once; plan and autopilot when the next turn starts. */
+export async function setLeadApprovals(value: unknown): Promise<LeadApprovalsResult> {
+    const level = readApprovals(value);
+    await setMeta(APPROVALS_KEY, level);
+    approvals = level;
+    lead.version++;
+    return { approvals: level, deferred: lead.busy && (lead.runMode || "interactive") !== RUN_MODE[level] };
 }
 
 /** The longest message the Lead takes. */
@@ -844,6 +911,7 @@ function startLeadTurn(text: string, images: readonly ChatImage[] = [], displayP
             const session = (await acquire(true))!;
             // Stop can land while the session is still resuming; nothing to abort yet.
             if (lead.stopping) throw new TurnStoppedError();
+            await syncMode(session);
             lead.live = true;
             await sendAndSettle(session, { prompt, ...(displayPrompt ? { displayPrompt } : {}), ...(attachments.length ? { attachments } : {}) }, TURN_TIMEOUT_MS, {
                 signal: stopTurn.signal,
@@ -1018,6 +1086,7 @@ async function release(): Promise<void> {
     const pending = lead.session;
     lead.session = null;
     lead.cache = null;
+    lead.runMode = null;
     for (const off of lead.off) off();
     lead.off = [];
     // A resume or disconnect that hangs must not hold up starting over; a resume that lands late lets go itself.
@@ -1028,8 +1097,16 @@ async function release(): Promise<void> {
 
 /** Start the Lead over in a new session. Its history of events stays. */
 export async function resetLead(): Promise<void> {
-    if (lead.busy) throw new JarvisError(`${LEAD_NAME} is still answering.`, 409);
-    if (lead.sessionId) await endParentAsides(lead.sessionId);
+    // Starting over ends a running turn instead of refusing: the user asked to drop this conversation.
+    if (lead.busy) {
+        await stopLead();
+        const deadline = Date.now() + 10_000;
+        while (lead.busy && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+        if (lead.busy) throw new JarvisError(`${LEAD_NAME} didn't stop. Try again in a moment.`, 409);
+    }
+    // Side chats are best effort: one that won't close must not keep the conversation (the next start reclaims its fork).
+    const old = lead.sessionId ?? asJarvisId(await getMeta(LEAD_KEY));
+    if (old) await endParentAsides(old).catch((error: Error) => console.warn(`[jarvis] side chats didn't close on start over: ${error.message}`));
     // Forget the old session first, so a read that lands meanwhile can't resume it again.
     await setMeta(LEAD_KEY, null);
     await setMeta(SNAPSHOT_KEY, null);

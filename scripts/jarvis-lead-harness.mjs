@@ -64,7 +64,18 @@ class FakeLead {
         /** /btw questions, and an error to fail the next one with. */
         this.asides = [];
         this.asideFails = null;
+        this.mode = "interactive";
+        this.modeSets = [];
         this.rpc = {
+            mode: {
+                get: async () => this.mode,
+                set: async ({ mode, expectedMode }) => {
+                    assert.equal(expectedMode, this.mode);
+                    this.modeSets.push(mode);
+                    this.mode = mode;
+                    this.emit("session.mode_changed", { previousMode: expectedMode, newMode: mode });
+                },
+            },
             commands: {
                 list: async () => {
                     this.lists++;
@@ -354,7 +365,7 @@ try {
     let chat = await lead.getLeadChat();
     assert.deepEqual(chat, {
         sessionId: null, messages: [], pending: false, partial: "", activity: "", error: null, stopped: false,
-        model: "", effort: "", currentModel: null, currentEffort: null, queue: [], queueHeld: false, canSteer: false,
+        model: "", effort: "", approvals: "ask", currentMode: null, currentModel: null, currentEffort: null, queue: [], queueHeld: false, canSteer: false,
     });
     assert.equal(created.length, 0);
 
@@ -577,7 +588,7 @@ try {
     assert.deepEqual(resumed.at(-1).steered, []);
 
     // ---- Stop: ends the turn, and holds the queue until the user sends again ----
-    const stopper = resumed.at(-1);
+    let stopper = resumed.at(-1);
     stopper.reply = (prompt) => (prompt === "endless" ? new Promise(() => {}) : `You said: ${prompt}`);
     await lead.sendLead("endless");
     await until(async () => (await lead.getLeadChat()).canSteer, "endless turn live");
@@ -610,6 +621,74 @@ try {
     await until(async () => !(await lead.getLeadChat()).pending, "long stopped");
     assert.deepEqual(await lead.sendLeadQueuedNow(parked.id), { result: "sent" });
     await until(async () => stopper.prompts.at(-1) === "parked" && !(await lead.getLeadChat()).pending, "parked ran");
+
+    // ---- Start over while the Lead is answering: the turn stops and a new, empty session takes over ----
+    const oldId = (await lead.getLeadChat()).sessionId;
+    const madeBeforeReset = created.length;
+    stopper.reply = (prompt) => (prompt === "stuck" ? new Promise(() => {}) : `You said: ${prompt}`);
+    await lead.sendLead("stuck");
+    await lead.sendLead("queued behind it", "queue");
+    await until(async () => (await lead.getLeadChat()).canSteer, "stuck turn live");
+    await lead.resetLead();
+    chat = await lead.getLeadChat();
+    assert.deepEqual([chat.pending, chat.sessionId, chat.messages.length, chat.queue.length, chat.stopped], [false, null, 0, 0, false], "an empty chat, nothing running or queued");
+    assert.equal(await store.getMeta("leadSessionId"), null);
+    await lead.sendLead("hello again");
+    await until(async () => !(await lead.getLeadChat()).pending, "reply in the new session");
+    chat = await lead.getLeadChat();
+    assert.equal(created.length, madeBeforeReset + 1, "the next message creates a session");
+    assert.notEqual(chat.sessionId, oldId, "a new session id");
+    assert.equal(chat.sessionId, created.at(-1).sessionId);
+    assert.deepEqual(chat.messages.map((m) => m.content), ["hello again", "You said: hello again"], "only the new conversation");
+    assert.deepEqual(created.at(-1).prompts.length, 1);
+    assert.ok(!created.at(-1).prompts.includes("queued behind it"));
+
+    // ---- Approvals: how freely the Lead works ----
+    {
+    chat = await lead.getLeadChat();
+    assert.equal(chat.approvals, "ask", "asks before edits by default");
+    const live = created.at(-1);
+    await assert.rejects(lead.setLeadApprovals("everything"), /Unknown approvals/);
+    assert.deepEqual(await lead.setLeadApprovals("auto"), { approvals: "auto", deferred: false });
+    assert.deepEqual(await live.config.onPermissionRequest({ kind: "shell", fullCommandText: "dir" }), { kind: "approve-once" }, "Edit automatically runs shell commands");
+    assert.deepEqual(await live.config.onPermissionRequest({ kind: "write", fileName: "x" }), { kind: "approve-once" });
+    assert.equal(await store.getMeta("leadApprovals"), "auto");
+    assert.deepEqual(await lead.setLeadApprovals("ask"), { approvals: "ask", deferred: false });
+    assert.equal((await live.config.onPermissionRequest({ kind: "shell", fullCommandText: "dir" })).kind, "reject", "asking again applies at once");
+    // Plan and autopilot are the session's mode, set when the next turn starts.
+    await lead.setLeadApprovals("plan");
+    assert.deepEqual(live.modeSets, []);
+    await lead.sendLead("plan it");
+    await until(async () => !(await lead.getLeadChat()).pending, "planning turn");
+    assert.deepEqual(live.modeSets, ["plan"]);
+    assert.equal((await lead.getLeadChat()).currentMode, "plan");
+    assert.equal((await live.config.onPermissionRequest({ kind: "shell", fullCommandText: "dir" })).kind, "reject", "a plan changes nothing");
+    const exit = await live.config.onExitPlanModeRequest({ summary: "plan", actions: ["interactive"] });
+    assert.equal(exit.approved, false, "the plan goes to the chat; the user starts it from the picker");
+    live.reply = (prompt) => (prompt === "hold on" ? new Promise((r) => (release = r)) : `You said: ${prompt}`);
+    await lead.sendLead("hold on");
+    await until(async () => (await lead.getLeadChat()).canSteer, "turn live");
+    assert.deepEqual(await lead.setLeadApprovals("autopilot"), { approvals: "autopilot", deferred: true }, "autopilot waits for the turn");
+    assert.equal((await lead.getLeadChat()).currentMode, "plan");
+    release("done");
+    await until(async () => !(await lead.getLeadChat()).pending, "held turn ends");
+    await lead.sendLead("go");
+    await until(async () => !(await lead.getLeadChat()).pending, "autopilot turn");
+    assert.deepEqual(live.modeSets, ["plan", "autopilot"]);
+    assert.equal((await live.config.onPermissionRequest({ kind: "shell", fullCommandText: "dir" })).kind, "approve-once");
+    // The choice outlives a new session.
+    await lead.resetLead();
+    assert.equal((await lead.getLeadChat()).approvals, "autopilot");
+    await lead.setLeadApprovals("ask");
+    await lead.sendLead("fresh again");
+    await until(async () => !(await lead.getLeadChat()).pending, "reply after approvals");
+    assert.deepEqual(created.at(-1).modeSets, [], "interactive needs no mode switch");
+    await lead.resetLead();
+    }
+    // What follows runs on a live session again.
+    await lead.sendLead("back to it");
+    await until(async () => !(await lead.getLeadChat()).pending, "reply before the next sections");
+    stopper = created.at(-1);
 
     // ---- the tools and skills a turn uses show as it goes, and stay once it's over ----
     stopper.reply = (prompt) => (prompt === "tools" ? new Promise((r) => (release = r)) : `You said: ${prompt}`);
@@ -694,7 +773,7 @@ try {
     // ---- slash commands, as in a worker's chat ----
     const sessionsBefore = created.length + resumed.length;
     await assert.rejects(lead.runLeadCommand("hello"), /Type a command/);
-    await assert.rejects(lead.runLeadCommand("/plan do it"), /Plan mode isn't available in the chat\./);
+    await assert.rejects(lead.runLeadCommand("/plan do it"), /Pick Plan in the approvals picker above the message box\./);
     await assert.rejects(lead.runLeadCommand("/every 1h check"), /Schedules aren't available in the chat\./);
     await assert.rejects(lead.runLeadCommand("/cwd C:\\x"), /stays in its own folder/);
     await assert.rejects(lead.runLeadCommand(`/usage ${"a".repeat(20_001)}`), /too long/);

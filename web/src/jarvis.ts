@@ -55,7 +55,7 @@ import { withQuote } from "./chatQuote.js";
 import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
 import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
 import { stepsSig, type ChatStep } from "./chatSteps.js";
-import { effortLabel, nextChoice, type PickerState } from "./modelChoice.js";
+import { approvalLabel, effortLabel, nextChoice, type ApprovalLevel, type PickerState, type RunMode } from "./modelChoice.js";
 import { MODEL_FIELDS, chosenModel, wireModelFields } from "./modelFields.js";
 import { createTodoList, onTodosChanged, type TodoList } from "./todoList.js";
 import { patchHtml } from "./patch.js";
@@ -201,6 +201,9 @@ interface LeadChat {
   canSteer?: boolean;
   /** The session is still resuming after a launch; these are the messages as last read. */
   resuming?: boolean;
+  /** How freely Devis works, and the mode its session is in now, when known. */
+  approvals?: ApprovalLevel;
+  currentMode?: RunMode | null;
 }
 
 export interface JarvisHooks {
@@ -1101,7 +1104,40 @@ function leadPickerState(): PickerState {
     switching: modelSwitching,
     disabled: !lead,
     who: "Devis",
+    approvals: lead?.approvals ?? "ask",
+    // The session's mode follows the picked one when the next turn starts.
+    approvalsNextTurn: !!lead?.pending && !!lead.currentMode && lead.currentMode !== APPROVAL_MODE[lead.approvals ?? "ask"],
   };
+}
+
+const APPROVAL_MODE: Record<ApprovalLevel, RunMode> = { ask: "interactive", auto: "interactive", plan: "plan", autopilot: "autopilot" };
+
+const APPROVALS_TOAST: Record<ApprovalLevel, [now: string, later: string]> = {
+  ask: ["now asks before edits", "asks before edits once this answer ends"],
+  auto: ["now edits without asking", "edits without asking once this answer ends"],
+  plan: ["now plans first and shows you the plan; pick another level to start it", "plans first once this answer ends"],
+  autopilot: ["is now on autopilot", "goes on autopilot once this answer ends"],
+};
+
+/** The approvals picked: asking before edits or not applies now; plan and autopilot from the next turn. */
+async function changeApprovals(level: ApprovalLevel): Promise<void> {
+  if (level === (lead?.approvals ?? "ask")) return;
+  modelSwitching = true;
+  leadSig = "";
+  renderLead();
+  try {
+    const res: { approvals: ApprovalLevel; deferred: boolean } = await postJSON("/api/jarvis/lead/approvals", { approvals: level });
+    if (lead) lead.approvals = res.approvals;
+    toast(`Devis ${APPROVALS_TOAST[res.approvals][res.deferred ? 1 : 0]}`, "ok");
+  } catch (e) {
+    toast(`Could not set Devis to ${approvalLabel(level)}: ${(e as Error).message}`, "err");
+  } finally {
+    modelSwitching = false;
+    modelSig = "";
+    leadSig = "";
+    renderLead();
+    void loadLead();
+  }
 }
 
 /** The model and effort picker over the composer: Copilot default, then every model the user's Copilot can run. */
@@ -1117,6 +1153,7 @@ function renderLeadPicker(): void {
 function onLeadPick(e: Event): void {
   const select = (e.target as HTMLElement).closest<HTMLSelectElement>("select[data-model-pick]");
   if (!select || !lead) return;
+  if (select.dataset.modelPick === "approvals") return void changeApprovals(select.value as ApprovalLevel);
   const now = leadPickerState();
   const choice = select.dataset.modelPick === "model" ? nextChoice(now, select.value) : { model: now.model, effort: select.value };
   void changeModel(choice.model, choice.effort);

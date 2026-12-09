@@ -62,6 +62,7 @@ import {
     listLeadCommands,
     runLeadCommand,
     sendLeadQueuedNow,
+    setLeadApprovals,
     setLeadModel,
     stopLead,
 } from "./jarvis-lead.mjs";
@@ -776,6 +777,10 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/lead/new" && post) {
             await resetLead();
             return sendJson(res, 200, { ok: true });
+        }
+        if (p === "/api/jarvis/lead/approvals" && post) {
+            const b = await readBody(req);
+            return sendJson(res, 200, await setLeadApprovals(b?.approvals));
         }
         if (p === "/api/jarvis/lead/model" && post) {
             const b = await readBody(req);
