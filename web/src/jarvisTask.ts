@@ -439,7 +439,6 @@ interface Modal {
   leftTab: LeftTab;
   validation: ValidationPanel | null;
   prComments: PrCommentsPanel | null;
-  artsCount: HTMLElement;
   statusList: HTMLElement;
   statusInput: HTMLInputElement;
   timeline: Timeline;
@@ -534,7 +533,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
       <div class="tm-body" data-side="left">
         <section class="tm-left" aria-label="Task">
           <div class="tm-ltabs" role="tablist" aria-label="Task" aria-orientation="vertical">
-            ${tabButton("status", "checklist")}${tabButton("prs", "pullRequest", '<span class="tm-ltab-count tm-dv-count"></span><span class="tm-ltab-dot tm-prc-dot" hidden></span>')}${tabButton("validation", "pipeline", '<span class="tm-ltab-dot tm-val-dot" hidden></span>')}${tabButton("artifacts", "files", '<span class="tm-ltab-count tm-arts-count"></span>')}
+            ${tabButton("status", "checklist")}${tabButton("prs", "pullRequest", '<span class="tm-ltab-count tm-dv-count"></span><span class="tm-ltab-dot tm-prc-dot" hidden></span>')}${tabButton("validation", "pipeline", '<span class="tm-ltab-dot tm-val-dot" hidden></span>')}${tabButton("artifacts", "files")}
           </div>
           <div class="tm-lmain">
             <div class="tm-lpanel" role="tabpanel" id="tm-lp-status" aria-labelledby="tm-lt-status" hidden>
@@ -579,7 +578,6 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     leftTab: "status",
     validation: null,
     prComments: null,
-    artsCount: q(".tm-arts-count"),
     statusList: q(".tm-status-list"),
     statusInput: q(".tm-status-form input"),
     timeline: { items: null, hasMore: false, pagedBack: false, error: "", sig: "", token: 0 },
@@ -1369,7 +1367,6 @@ function paintArts(): void {
   const task = currentTask();
   if (!m || !task) return;
   const a = m.arts;
-  m.artsCount.textContent = a.list ? ` ${a.list.length}` : "";
   if (a.mode !== "view") return;
   const sig = JSON.stringify([a.list, a.dir, a.error, task.recap, task.status, task.workers.length, Math.floor(Date.now() / 60_000)]);
   region("arts", sig, () => paintList(task));

@@ -1906,8 +1906,10 @@ export function prVotes(reviewers: PrReviewer[]): { approved: number; required: 
 export interface PrSignal {
   text: string;
   tone: Tone;
-  /** A shorter text for the task sheet's PR cards, where `text` shows on hover. */
-  short?: string;
+  /** What it's about, so the task sheet's PR cards can draw an icon where `text` would go (on hover there). */
+  kind: "rejected" | "waiting" | "checks" | "conflicts" | "approvals" | "comments";
+  /** Beside the icon, the number that says the rest: "1/2" approvals, "3" comments, "2" failed checks. */
+  count?: string;
 }
 
 /** What an open PR needs, most pressing first: rejections, failing checks, conflicts, votes, comments. */
@@ -1916,25 +1918,27 @@ export function prSignals(p: Pick<TaskPr, "snapshot" | "checks" | "unresolved">)
   if (!s || s.status !== "active") return [];
   const out: PrSignal[] = [];
   const v = prVotes(s.reviewers);
-  if (v.rejected) out.push({ text: `Rejected by ${v.rejected}`, tone: "warn" });
-  if (v.waiting) out.push({ text: "Waiting for author", tone: "warn" });
+  if (v.rejected) out.push({ text: `Rejected by ${v.rejected}`, tone: "warn", kind: "rejected" });
+  if (v.waiting) out.push({ text: "Waiting for author", tone: "warn", kind: "waiting" });
   const c = p.checks;
-  if (c?.failed) out.push({ text: `${c.failing[0] || "A check"} failed${c.failed > 1 ? ` (+${c.failed - 1})` : ""}`, tone: "warn" });
-  if (s.mergeStatus === "conflicts") out.push({ text: "Merge conflicts", tone: "warn" });
+  if (c?.failed)
+    out.push({ text: `${c.failing[0] || "A check"} failed${c.failed > 1 ? ` (+${c.failed - 1})` : ""}`, tone: "warn", kind: "checks", count: String(c.failed) });
+  if (s.mergeStatus === "conflicts") out.push({ text: "Merge conflicts", tone: "warn", kind: "conflicts" });
   if (!s.isDraft) {
     if (v.required)
       out.push({
         text: `${v.requiredApproved} of ${v.required} required approvals`,
-        short: `${v.requiredApproved}/${v.required} approvals`,
         tone: v.requiredApproved >= v.required ? "ok" : "idle",
+        kind: "approvals",
+        count: `${v.requiredApproved}/${v.required}`,
       });
-    else if (v.approved) out.push({ text: `${v.approved} approval${v.approved === 1 ? "" : "s"}`, tone: "ok" });
-    else out.push({ text: "No approvals yet", short: "No approvals", tone: "idle" });
+    else if (v.approved) out.push({ text: `${v.approved} approval${v.approved === 1 ? "" : "s"}`, tone: "ok", kind: "approvals", count: String(v.approved) });
+    else out.push({ text: "No approvals yet", tone: "idle", kind: "approvals", count: "0" });
   }
-  if (c && !c.failed && c.running) out.push({ text: "Checks running", tone: "run" });
-  else if (c && !c.failed && c.total && c.passed === c.total) out.push({ text: "Checks passed", tone: "ok" });
+  if (c && !c.failed && c.running) out.push({ text: "Checks running", tone: "run", kind: "checks" });
+  else if (c && !c.failed && c.total && c.passed === c.total) out.push({ text: "Checks passed", tone: "ok", kind: "checks" });
   if (p.unresolved)
-    out.push({ text: `${p.unresolved} open comment${p.unresolved === 1 ? "" : "s"}`, short: `${p.unresolved} comment${p.unresolved === 1 ? "" : "s"}`, tone: "idle" });
+    out.push({ text: `${p.unresolved} open comment${p.unresolved === 1 ? "" : "s"}`, tone: "idle", kind: "comments", count: String(p.unresolved) });
   return out;
 }
 

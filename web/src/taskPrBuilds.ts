@@ -66,6 +66,45 @@ export function whyHtml(open: boolean, lead: string, reason: string): { button: 
   };
 }
 
+const CONFIDENCE: Record<"high" | "medium" | "low", string> = {
+  high: "High confidence",
+  medium: "Medium confidence",
+  low: "Low confidence",
+};
+
+/** A plan item's confidence when it isn't high: a mark by its name, the level on hover; shared with taskPrComments.ts. */
+export function confidenceHtml(level: "high" | "medium" | "low"): string {
+  if (level === "high") return "";
+  const text = CONFIDENCE[level];
+  return `<span class="tpc-conf conf-${level}" title="${text}">${icon(level === "low" ? "warning" : "info")}<span class="visually-hidden">${text}</span></span>`;
+}
+
+/**
+ * A plan item's options as one radio each: the label, a star on the recommended one, and the
+ * plan (and `extra`, like the files it touches) on hover; shared with taskPrComments.ts.
+ */
+export function optionsHtml(
+  group: string,
+  field: "cfield" | "bfield",
+  label: string,
+  options: Array<{ id: string; label: string; plan: string }>,
+  picked: string,
+  recommended: string | null | undefined,
+  extra = ""
+): string {
+  return `<div class="tpc-options" role="radiogroup" aria-label="${label}">${options
+    .map((o) => {
+      const tip = [o.plan, extra].filter(Boolean).join("\n\n");
+      const rec = o.id === recommended;
+      return `
+        <label class="tpc-option" title="${esc(tip)}"><input type="radio" name="${esc(group)}" value="${esc(o.id)}" data-${field}="choice"${o.id === picked ? " checked" : ""}>
+          <span class="tpc-option-label">${esc(o.label)}<span class="visually-hidden">${rec ? ", recommended" : ""}: ${esc(o.plan)}</span></span>
+          ${rec ? `<span class="tpc-rec" title="Recommended" aria-hidden="true">${icon("star")}</span>` : ""}
+        </label>`;
+    })
+    .join("")}</div>`;
+}
+
 const STATE: Record<BuildReviewState, { label: string; tone: string }> = {
   watching: { label: "Waiting on builds", tone: "run" },
   failed: { label: "Failed", tone: "bad" },
@@ -73,12 +112,6 @@ const STATE: Record<BuildReviewState, { label: string; tone: string }> = {
   awaiting: { label: "Plan ready", tone: "warn" },
   applying: { label: "Fixing", tone: "run" },
   error: { label: "Went wrong", tone: "bad" },
-};
-
-const CONFIDENCE: Record<BuildProposalItem["confidence"], string> = {
-  high: "High confidence",
-  medium: "Medium confidence",
-  low: "Low confidence",
 };
 
 const ACTION_LABEL: Record<BuildDecisionAction, string> = {
@@ -180,12 +213,11 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
     switch (pr.state) {
       case "watching": {
         if (pr.proposal) return proposalHtml(pr, pr.proposal);
-        const names = clip(pr.pending.join(", "), 160);
         const then = host.auto() ? "The failures are reviewed once they finish." : "Review the failures once they finish.";
-        return `<p class="tpc-line"><span class="spinner"></span> ${esc(`${plural(pr.pending.length, "blocking build is", "blocking builds are")} still running (${names}). ${then}`)}</p>${failuresHtml(pr)}`;
+        return `<p class="tpc-line" title="${esc(`${clip(pr.pending.join(", "), 300)}\n\n${then}`)}"><span class="spinner"></span> ${esc(`${plural(pr.pending.length, "build", "builds")} still running`)}</p>${failuresHtml(pr)}`;
       }
       case "auditing":
-        return `<p class="tpc-line"><span class="spinner"></span> ${esc(who)} is reading the build logs and the code. Nothing reruns or changes until you accept.</p>${failuresHtml(pr)}`;
+        return `<p class="tpc-line" title="Nothing reruns or changes until you accept."><span class="spinner"></span> ${esc(who)} is reviewing the builds…</p>${failuresHtml(pr)}`;
       case "awaiting":
         return pr.proposal ? proposalHtml(pr, pr.proposal) : `<p class="tpc-line"><span class="spinner"></span> Updating the plan…</p>`;
       case "applying":
@@ -237,7 +269,6 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
     const done = pr.apply?.proposalId === p.id ? pr.apply.requeued.length : 0;
     return `
       <div class="tpc-proposal" data-key="bp:${esc(p.id)}">
-        ${p.summary ? `<p class="tv-summary tpc-clamp" title="${esc(p.summary)}">${esc(p.summary)}</p>` : ""}
         ${done ? `<p class="tpc-line">${esc(`${plural(done, "build was", "builds were")} rerun already. Accept again to rerun the rest.`)}</p>` : ""}
         <ul class="tpc-items">${p.items.map((item) => itemHtml(pr, p, item, fixing)).join("")}</ul>
         <div class="tv-actions">
@@ -265,19 +296,13 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
     const v = verdictOf(item);
     const url = pr.failures.find((f) => f.evaluationId === item.evaluationId)?.url || "";
     const radio = `tpb-c-${prKey(pr)}-${item.evaluationId}`;
+    const files = item.verdict === "fix" && item.files.length ? `Files: ${item.files.join(", ")}` : "";
     const options =
-      item.verdict === "fix" && item.options?.length
-        ? `<div class="tpc-options" role="radiogroup" aria-label="Fixes">${item.options
-            .map(
-              (o) => `
-              <label class="tpc-option"><input type="radio" name="${esc(radio)}" value="${esc(o.id)}" data-bfield="choice"${o.id === d.choice ? " checked" : ""}>
-                <span><strong>${esc(o.label)}</strong>${o.id === item.recommended ? ` <em class="tpc-rec">recommended</em>` : ""}<span class="tpc-option-plan">${esc(o.plan)}</span></span>
-              </label>`
-            )
-            .join("")}</div>`
+      item.verdict === "fix" && item.options?.length ? optionsHtml(radio, "bfield", "Fixes", item.options, d.choice, item.recommended, files) : "";
+    const plan =
+      item.verdict === "fix" && !item.options?.length && item.plan
+        ? `<p class="tpc-plan" title="${esc([item.plan, files].filter(Boolean).join("\n\n"))}">${esc(item.plan)}</p>`
         : "";
-    const plan = item.verdict === "fix" && !item.options?.length && item.plan ? `<p class="tpc-plan" title="${esc(item.plan)}">${esc(item.plan)}</p>` : "";
-    const files = item.verdict === "fix" && item.files.length ? `<p class="tv-block-meta tpc-files">${svg("file")}<span>${item.files.map(esc).join(", ")}</span></p>` : "";
     const key = `b:${item.evaluationId}`;
     const noting = d.action === "fix" && (!!d.note || host.opened("note", pr, key));
     const note = noting
@@ -287,17 +312,16 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
     return `
       <li class="tv-block tpc-item tone-${v.tone}" data-key="${esc(key)}" data-eval="${esc(item.evaluationId)}">
         <div class="tv-block-top">
-          <p class="tv-block-name" title="${esc(item.name)}">${esc(item.name)}</p>
-          <span class="tm-pr-state tone-${v.tone}">${v.label}</span>
+          <p class="tv-block-name" title="${esc(`${item.name}\n${v.label}`)}">${esc(item.name)}<span class="visually-hidden"> · ${v.label}</span></p>
+          ${confidenceHtml(item.confidence)}
           ${
             url
               ? `<a class="icon-btn tpc-open" href="${esc(url)}" target="_blank" rel="noopener" title="Open the build in Azure DevOps" aria-label="Open the build in Azure DevOps">${svg("external")}</a>`
               : ""
           }
         </div>
-        ${item.confidence === "high" ? "" : `<p class="tv-block-meta"><span class="tpc-conf conf-${item.confidence}">${CONFIDENCE[item.confidence]}</span></p>`}
         ${item.cause ? `<p class="tpb-cause" title="${esc(item.cause)}">${esc(item.cause)}</p>` : ""}
-        ${plan}${options}${files}
+        ${plan}${options}
         <div class="tpc-decide">
           <select class="filter-select" data-bfield="action" aria-label="What to do with this build" title="${esc(hint(pr, item, d, p.by, fixing))}">${allowed(item)
             .map((a) => `<option value="${a}"${a === d.action ? " selected" : ""}>${ACTION_LABEL[a]}</option>`)

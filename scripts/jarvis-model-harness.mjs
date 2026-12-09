@@ -572,11 +572,15 @@ assert.deepEqual(
     "the most pressing first",
 );
 assert.deepEqual(
-    m.prSignals(tpr(1, { reviewers: [rv(10, { isRequired: true }), rv(0, { isRequired: true })] }, { unresolved: 3 })).map((s) => s.short ?? s.text),
-    ["1/2 approvals", "3 comments"],
-    "the task sheet's cards use the short texts",
+    m.prSignals(tpr(1, { reviewers: [rv(10, { isRequired: true }), rv(0, { isRequired: true })] }, {
+        checks: { passed: 0, failed: 2, running: 0, total: 2, failing: ["Build", "Lint"] },
+        unresolved: 3,
+    })).map((s) => [s.kind, s.count]),
+    [["checks", "2"], ["approvals", "1/2"], ["comments", "3"]],
+    "the task sheet's cards draw an icon and a number",
 );
-assert.deepEqual(m.prSignals(tpr(1)).map((s) => s.short), ["No approvals"]);
+assert.deepEqual(m.prSignals(tpr(1)).map((s) => [s.kind, s.count]), [["approvals", "0"]]);
+assert.deepEqual(m.prSignals(tpr(1, { mergeStatus: "conflicts" })).map((s) => [s.kind, s.count]), [["conflicts", undefined], ["approvals", "0"]], "conflicts keep their words");
 assert.deepEqual(m.prSignals(tpr(1, { reviewers: [rv(10)] }, { checks: { passed: 2, failed: 0, running: 0, total: 2, failing: [] } })).map((s) => s.text), ["1 approval", "Checks passed"]);
 assert.deepEqual(m.prSignals(tpr(1, { isDraft: true }, { checks: { passed: 0, failed: 0, running: 1, total: 1, failing: [] } })).map((s) => s.text), ["Checks running"], "a draft isn't asking for votes yet");
 assert.deepEqual(m.prSignals(tpr(1, { status: "completed" })), [], "finished PRs need nothing");

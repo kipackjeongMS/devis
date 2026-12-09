@@ -75,6 +75,9 @@ const PATHS = {
   shield: '<path d="M8 1.75 13 3.5v4c0 3.1-2.1 5.35-5 6.75-2.9-1.4-5-3.65-5-6.75v-4z"/><path d="M5.75 8 7.25 9.5 10.25 6.5"/>',
   more: '<path d="M3.5 8h.01M8 8h.01M12.5 8h.01"/>',
   info: '<circle cx="8" cy="8" r="5.75"/><path d="M8 7.25v3.5M8 5.1v.01"/>',
+  star: '<path d="M8 2.25l1.75 3.6 3.95.55-2.85 2.75.7 3.9L8 11.2l-3.55 1.85.7-3.9L2.3 6.4l3.95-.55z"/>',
+  collapseAll: '<path d="M4.5 2.5 8 6l3.5-3.5M4.5 13.5 8 10l3.5 3.5"/>',
+  expandAll: '<path d="M4.5 6 8 2.5 11.5 6M4.5 10 8 13.5 11.5 10"/>',
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -6287,7 +6287,6 @@ select.jv-field { width: 100%; }
   font-size: var(--fs-label);
 }
 .tm-dv-link input:focus { outline: none; background: var(--input-active); box-shadow: inset 0 -2px 0 var(--accent), 0 6px 14px -10px var(--accent-glow); }
-.tm-dv-empty { display: block; }
 .tm-pr-top { display: flex; align-items: flex-start; gap: 8px; }
 .tm-pr-state {
   flex: none;
@@ -6313,9 +6312,13 @@ button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline
 .tm-pr-ext, .tm-pr-more { flex: none; width: 24px; height: 24px; }
 .tm-pr-more[aria-expanded="true"] { background: var(--fill-hover); color: var(--text-1); }
 .tm-pr-meta { margin: 2px 0 0; overflow: hidden; color: var(--text-3); font: var(--fs-readout)/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
-.tm-pr-signals { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; }
+.tm-pr-signals { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 .tm-sig { color: var(--tone-text); font-size: var(--fs-caption); line-height: 18px; }
 .tm-sig::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: var(--tone); vertical-align: middle; }
+/* An icon in the tone instead of the dot, then a number or a word. */
+.tm-sig.has-ic { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; cursor: default; }
+.tm-sig.has-ic::before { content: none; }
+.tm-sig.has-ic svg.ic { flex: none; width: 12px; height: 12px; color: var(--tone); }
 .tm-pr-fold {
   display: inline-flex;
   align-items: center;
@@ -6360,8 +6363,18 @@ button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline
 .tv-block-why { margin: 6px 0 0; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .tv-block-err { margin: 4px 0 0; color: var(--critical); font-size: var(--fs-caption); line-height: var(--lh-caption); overflow-wrap: anywhere; }
 .tv-block-params { margin: 6px 0 0; color: var(--text-3); font-size: var(--fs-caption); line-height: var(--lh-caption); overflow-wrap: anywhere; }
-.tv-block-repos { flex: none; width: 24px; height: 24px; margin: -2px -4px 0 0; }
-.tv-block-repos svg.ic { width: 13px; height: 13px; }
+.tv-block-btn { flex: none; width: 24px; height: 24px; margin-top: -2px; }
+.tv-block-btn:last-child { margin-right: -4px; }
+.tv-block-btn svg.ic { width: 13px; height: 13px; }
+.tv-block-btn[aria-expanded="true"] { background: var(--accent-tint); color: var(--accent-text); }
+/* Repository branches shows on hover or keyboard focus; touch screens always show it. */
+@media (hover: hover) {
+  .tv-block-repos:not(:focus-visible) { opacity: 0; transition: opacity var(--t-fast) var(--ease); }
+  .tv-block:hover .tv-block-repos, .tv-block:focus-within .tv-block-repos { opacity: 1; }
+}
+a.tm-pr-state { text-decoration: none; }
+a.tm-pr-state:hover { text-decoration: underline; text-underline-offset: 2px; }
+a.tm-pr-state:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* The block's Repository branches dialog: the YAML's repositories when it compiles, typed alias + branch rows when it doesn't. */
 .tv-repo-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .tv-repo-main[aria-busy="true"] { cursor: progress; }
@@ -6385,9 +6398,6 @@ button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline
 .tv-opt input { flex: none; margin: 2px 0 0; accent-color: var(--accent); }
 .tv-opt.is-off { color: var(--text-3); cursor: default; }
 .tv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.tv-foot { padding-top: 6px; border-top: 1px solid var(--divider); }
-.tv-remove { margin-left: auto; }
-.tv-remove:hover:not(:disabled) { background: var(--critical-tint); color: var(--critical); }
 .tv-block-branch { display: flex; align-items: center; gap: 4px; }
 .tv-block-branch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tv-block-branch svg.ic { flex: none; width: 11px; height: 11px; }
@@ -6445,8 +6455,6 @@ button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline
 .tv-purpose.is-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-3); white-space: normal; }
 .tv-purpose.is-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.tv-sec-h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 28px; margin-top: 6px; }
-.tv-run-pick { min-width: 0; max-width: min(100%, 340px); }
 .tv-block.is-absent { border-style: dashed; border-left-style: solid; background: none; opacity: .7; }
 .tv-block.is-new { border-color: color-mix(in srgb, var(--accent) 45%, transparent); border-left-color: var(--accent); }
 .tv-diff { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); overflow-wrap: anywhere; }
@@ -6485,7 +6493,7 @@ button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline
 .tv-chip-st svg.ic { width: 11px; height: 11px; }
 .tv-chip-st .spinner { width: 10px; height: 10px; border-width: 1.5px; vertical-align: 0; }
 
-/* Runs: newest first, waiting ones on top. A row shows its stages above when picked. */
+/* Runs: newest first, waiting ones on top. They pick the run whose stages show below. */
 .tv-runs-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .tv-runs { display: flex; flex-direction: column; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--stroke-card); border-radius: var(--r-surface); background: var(--card); list-style: none; container: tvruns / inline-size; }
 .tv-run { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; padding-right: 6px; }
@@ -6497,7 +6505,7 @@ button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline
   display: grid;
   flex: 1 1 auto;
   grid-template-areas: "st who progress at";
-  grid-template-columns: 108px minmax(0, max-content) minmax(0, 1fr) max-content;
+  grid-template-columns: 16px minmax(0, max-content) minmax(0, 1fr) max-content;
   align-items: center;
   gap: 2px 12px;
   min-width: 0;
@@ -6514,7 +6522,7 @@ button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline
 button.tv-run-main { cursor: pointer; }
 button.tv-run-main:hover { background: var(--fill-hover); }
 button.tv-run-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.tv-run-st { display: inline-flex; grid-area: st; align-items: center; gap: 6px; min-width: 0; color: var(--tone-text); font-weight: 600; white-space: nowrap; }
+.tv-run-st { display: inline-flex; grid-area: st; align-items: center; justify-content: center; width: 16px; color: var(--tone-text); white-space: nowrap; }
 .tv-run-st svg.ic { flex: none; width: 13px; height: 13px; }
 .tv-run-st .spinner { width: 11px; height: 11px; vertical-align: 0; }
 .tv-run-who { display: flex; grid-area: who; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
@@ -6529,24 +6537,20 @@ button.tv-run-main:focus-visible { outline: 2px solid var(--focus); outline-offs
 /* Sized by the list itself, which is narrower than the panel when the chains sit beside it.
    Narrow: still one line; the progress and duration are in the row's tooltips. */
 @container tvruns (max-width: 459px) {
-  .tv-run-main { grid-template-areas: "st who at"; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 8px; }
+  .tv-run-main { grid-template-areas: "st who at"; grid-template-columns: 16px minmax(0, 1fr) max-content; gap: 8px; }
   .tv-run-progress { display: none; }
 }
 @container tvruns (max-width: 559px) {
   .tv-run-took { display: none; }
 }
-.tv-more { margin: 4px 0 0; font-size: var(--fs-caption); }
+.tv-more { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: var(--fs-caption); }
+.tv-more > .btn { margin-left: -6px; }
 
-/* Settings fold under the runs; their edits save on their own, the name and purpose on Save. */
-.tv-settings { border: 1px solid var(--stroke-card); border-radius: var(--r-surface); }
-.tv-settings > summary { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: calc(var(--r-surface) - 1px); color: var(--text-2); font-size: var(--fs-label); line-height: 20px; list-style: none; cursor: pointer; }
-.tv-settings > summary::-webkit-details-marker { display: none; }
-.tv-settings > summary::after { content: ""; width: 6px; height: 6px; margin: 0 2px 0 auto; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--t-normal) var(--ease); }
-.tv-settings[open] > summary::after { transform: rotate(45deg); }
-.tv-settings[open] > summary { border-bottom-right-radius: 0; border-bottom-left-radius: 0; }
-.tv-settings > summary:hover { background: var(--fill-hover); color: var(--text-1); }
-.tv-settings > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.tv-settings > summary svg.ic { width: 14px; height: 14px; }
+/* Settings open from the chain's ⋯, right under its head. Their edits save on their own; the name and purpose on Save. */
+.tv-settings { border: 1px solid var(--stroke-card); border-radius: var(--r-surface); background: var(--card); }
+.tv-settings-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 4px 12px; }
+.tv-settings-h > .tv-sub { margin: 0; }
+.tv-settings-h > .icon-btn { width: 26px; height: 26px; }
 .tv-settings-body { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px; border-top: 1px solid var(--divider); }
 .tv-meta { display: flex; flex-direction: column; gap: 8px; }
 .tv-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: var(--lh-caption); }
@@ -6559,7 +6563,7 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .tv-target-pick { margin-top: 12px; }
 .tv-target-pick select { width: 100%; }
 @media (prefers-reduced-motion: reduce) {
-  .tv-item, .tv-settings > summary::after { transition: none; }
+  .tv-item, .tv-block-repos { transition: none; }
 }
 
 /* Pull requests: one card per PR. Its head (state, title, where it stands, what's waiting) always
@@ -6567,8 +6571,8 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .tpc-bar { display: flex; align-items: center; gap: 6px; min-height: 28px; margin-bottom: 8px; }
 .tpc-bar-sp { flex: 1 1 auto; }
 .tpc-bar .icon-btn { width: 28px; height: 28px; }
-.tpc-bar .btn.sm svg.ic { width: 14px; height: 14px; }
 .tpc-bar + .err { margin: -4px 0 8px; }
+.tpc-empty { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; color: var(--text-2); font-size: var(--fs-label); line-height: 20px; }
 .tpc-auto { display: flex; align-items: center; gap: 6px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .tpc-auto > .tv-opt { flex: 0 1 auto; min-width: 0; }
 .tpc-info { display: inline-grid; flex: none; place-items: center; color: var(--text-3); cursor: help; }
@@ -6599,7 +6603,6 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .tpc-head-main > .tm-muted.err { margin-top: 4px; }
 .tpc-pr:not(.is-open) .tm-pr-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .tpc-body { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px 36px; border-top: 1px solid var(--divider); }
-.tpc-pr .tv-block { border-left-width: 1px; border-left-color: var(--stroke-card); }
 @container tmleft (max-width: 479px) {
   .tpc-body { padding-left: 12px; }
 }
@@ -6610,11 +6613,11 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .tpc-items { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .tpc-item { display: flex; flex-direction: column; gap: 6px; }
 .tpc-item > p, .tpc-item > blockquote { margin: 0; }
-.tpc-conf { color: var(--text-2); }
-.tpc-conf.conf-high { color: var(--success); }
+/* Medium or low confidence: a small mark by the item's name. */
+.tpc-conf { display: inline-grid; flex: none; place-items: center; width: 16px; height: 20px; color: var(--text-3); cursor: help; }
+.tpc-conf svg.ic { width: 13px; height: 13px; }
 .tpc-conf.conf-low { color: var(--caution); }
 .tpc-quote { display: -webkit-box; padding: 2px 0 2px 10px; overflow: hidden; border-left: 2px solid var(--stroke-control); color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.tpc-clamp { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .tpc-ask { color: var(--text-1); font-size: var(--fs-caption); line-height: var(--lh-caption); overflow-wrap: anywhere; }
 .tpc-plan, .tpb-cause { overflow: hidden; color: var(--text-1); font-size: var(--fs-caption); line-height: var(--lh-caption); text-overflow: ellipsis; white-space: nowrap; }
 .tpb-cause { color: var(--critical); }
@@ -6636,26 +6639,26 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .tpc-why-btn[aria-expanded="true"] svg.ic { transform: rotate(90deg); }
 .tpc-why { display: flex; flex-direction: column; gap: 4px; padding-left: 10px; border-left: 2px solid var(--divider); }
 .tpc-why > p { margin: 0; }
-.tpc-options { display: flex; flex-direction: column; gap: 6px; }
-.tpc-option { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid var(--stroke-card); border-radius: var(--r-control); color: var(--text-1); font-size: var(--fs-caption); line-height: var(--lh-caption); cursor: pointer; }
+.tpc-options { display: flex; flex-direction: column; gap: 4px; }
+.tpc-option { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--stroke-card); border-radius: var(--r-control); color: var(--text-1); font-size: var(--fs-caption); line-height: var(--lh-caption); cursor: pointer; }
 .tpc-option:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--fill-hover); }
-.tpc-option input { flex: none; margin: 2px 0 0; accent-color: var(--accent); }
-.tpc-option > span { min-width: 0; overflow-wrap: anywhere; }
-.tpc-option-plan { display: block; margin-top: 2px; color: var(--text-2); }
-.tpc-rec { margin-left: 4px; color: var(--accent-text); font-size: var(--fs-readout); font-style: normal; }
-.tpc-files { display: flex; align-items: center; gap: 4px; }
-.tpc-files > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tpc-files svg.ic { flex: none; width: 11px; height: 11px; }
+.tpc-option input { flex: none; margin: 0; accent-color: var(--accent); }
+.tpc-option-label { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.tpc-rec { display: inline-grid; flex: none; place-items: center; color: var(--accent-text); }
+.tpc-rec svg.ic { width: 13px; height: 13px; fill: currentColor; }
 .tpc-decide { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 2px; }
-.tpc-decide select { flex: none; }
-.tpc-reply, .tpc-note { width: 100%; padding: 6px 8px; border: 1px solid var(--stroke-control); border-radius: var(--r-control); background: var(--control); color: var(--text-1); font: inherit; font-size: var(--fs-label); }
-.tpc-reply { min-height: 40px; resize: vertical; }
+.tpc-decide select { flex: none; height: 28px; font-size: var(--fs-caption); }
+.tpc-reply, .tpc-note { width: 100%; padding: 5px 8px; border: 1px solid var(--stroke-control); border-radius: var(--r-control); background: var(--control); color: var(--text-1); font: inherit; font-size: var(--fs-label); }
+/* One line until the user writes more; it grows with the text. */
+.tpc-reply { field-sizing: content; min-height: 30px; max-height: 160px; resize: none; }
 .tpc-reply:focus, .tpc-note:focus { outline: none; border-color: var(--accent); }
 .tpc-applying { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); overflow-wrap: anywhere; }
 .tpc-part { display: flex; flex-direction: column; gap: 10px; }
 .tpc-part + .tpc-part { padding-top: 10px; border-top: 1px solid var(--divider); }
-.tpc-part-h { display: flex; align-items: center; gap: 8px; }
+.tpc-part-h { display: flex; align-items: center; gap: 6px; }
+.tpc-part-h > svg.ic { flex: none; width: 13px; height: 13px; color: var(--text-3); }
 .tpc-part-h > .tv-sub { flex: 1 1 auto; margin: 0; }
+.tpc-part-n { margin-left: 2px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .tpb-fails { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); overflow-wrap: anywhere; }
 
 /* Artifacts: the list, or the new-note form. A file opens in the task's Artifacts window. */

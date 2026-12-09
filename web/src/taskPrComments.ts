@@ -12,7 +12,7 @@ import { patchHtml } from "./patch.js";
 import { toast } from "./toast.js";
 import { openActionDialog } from "./prActions.js";
 import { openContextMenu, type ContextMenuEntry } from "./contextMenu.js";
-import { createBuildsPart, NOTE_BUTTON, whyHtml, type OpenKind } from "./taskPrBuilds.js";
+import { confidenceHtml, createBuildsPart, NOTE_BUTTON, optionsHtml, whyHtml, type OpenKind } from "./taskPrBuilds.js";
 import {
   agoPhrase,
   groupTaskPrs,
@@ -31,6 +31,7 @@ import {
   type PrDecisionAction,
   type PrProposalItem,
   type PrReviewState,
+  type PrSignal,
   type PrThreadStatus,
   type TaskPr,
   type TodayTask,
@@ -116,22 +117,32 @@ function saveFolds(): void {
   }
 }
 
-/** A folded card's status line names what's waiting inside it. */
-const COMMENT_CHIP: Partial<Record<PrReviewState, string>> = {
-  collecting: "New comments",
-  auditing: "Reviewing comments",
-  awaiting: "Comment plan ready",
-  applying: "Applying comment fixes",
-  error: "Comment review went wrong",
+/** A folded card's status line names what's waiting inside it: a word by the part's icon, the rest on hover. */
+const COMMENT_CHIP: Partial<Record<PrReviewState, [string, string]>> = {
+  collecting: ["New", "New comments"],
+  auditing: ["Reviewing", "Reviewing comments"],
+  awaiting: ["Plan ready", "Comment plan ready"],
+  applying: ["Applying", "Applying comment fixes"],
+  error: ["Went wrong", "Comment review went wrong"],
 };
 
-const BUILD_CHIP: Record<string, string> = {
-  watching: "Builds still running",
-  failed: "Builds failed",
-  auditing: "Reviewing builds",
-  awaiting: "Build plan ready",
-  applying: "Fixing builds",
-  error: "Build review went wrong",
+const BUILD_CHIP: Record<string, [string, string]> = {
+  watching: ["Running", "Builds still running"],
+  failed: ["Failed", "Builds failed"],
+  auditing: ["Reviewing", "Reviewing builds"],
+  awaiting: ["Plan ready", "Build plan ready"],
+  applying: ["Fixing", "Fixing builds"],
+  error: ["Went wrong", "Build review went wrong"],
+};
+
+/** The icon a PR card's signal shows; the ones without say their words. */
+const SIGNAL_ICON: Record<PrSignal["kind"], IconName | null> = {
+  rejected: null,
+  waiting: null,
+  conflicts: null,
+  approvals: "check",
+  comments: "chat",
+  checks: "pipeline",
 };
 
 const STATE: Record<PrReviewState, { label: string; tone: string }> = {
@@ -148,12 +159,6 @@ const VERDICT: Record<PrProposalItem["verdict"], { label: string; tone: string }
   choice: { label: "Your call", tone: "warn" },
   unclear: { label: "Needs a question back", tone: "warn" },
   nochange: { label: "Reply only", tone: "idle" },
-};
-
-const CONFIDENCE: Record<PrProposalItem["confidence"], string> = {
-  high: "High confidence",
-  medium: "Medium confidence",
-  low: "Low confidence",
 };
 
 const STATUS_LABEL: Record<PrThreadStatus, string> = {
@@ -417,11 +422,11 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     if (berror) parts.push(`<p class="tm-muted err" data-key="berr">Couldn't read the builds: ${esc(berror)}</p>`);
     if (!open && any)
       parts.push(
-        `<p class="tv-note" data-key="done">${svg("warning")}<span>The task is done, so comments and builds on its PRs aren't reviewed. Reopen it to start again.</span></p>`
+        `<p class="tv-note" data-key="done" title="Comments and builds on this task's PRs aren't reviewed while it's done. Reopen it to start again.">${svg("warning")}<span>Reviews are off while the task is done.</span></p>`
       );
     else if (open && !workers && feedback.length)
       parts.push(
-        `<p class="tv-note" data-key="noworker">${svg("warning")}<span>Start a worker on this task. It reviews the comments and failed builds and makes the fixes you approve.</span></p>`
+        `<p class="tv-note" data-key="noworker" title="A worker reviews the comments and failed builds and makes the fixes you approve.">${svg("warning")}<span>Start a worker to review these.</span></p>`
       );
     if (!loaded && !error && !berror && cards.length)
       parts.push(`<p class="tm-muted" data-key="reading"><span class="spinner"></span> Reading comments and builds…</p>`);
@@ -445,7 +450,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
       const about =
         "For every task: the worker reviews new comments once reviewers have been quiet for 10 minutes, and failed blocking builds once they all finish, then proposes what to do. Nothing is posted, rerun or changed until you accept.";
       parts.push(
-        `<div class="tpc-auto" data-key="auto"><label class="tv-opt"><input type="checkbox" data-copt="auto" title="${esc(about)}"${auto ? " checked" : ""}><span>Review new comments and failed builds on their own</span></label><span class="tpc-info" aria-hidden="true" title="${esc(about)}">${svg("info")}</span></div>`
+        `<div class="tpc-auto" data-key="auto"><label class="tv-opt" title="${esc(about)}"><input type="checkbox" data-copt="auto"${auto ? " checked" : ""}><span>Auto-review new comments and failed builds</span></label><span class="tpc-info" aria-hidden="true" title="${esc(about)}">${svg("info")}</span></div>`
       );
     }
     patchHtml(host.panel, parts.join(""));
@@ -462,22 +467,19 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
       <div class="tpc-bar" data-key="bar">
         ${need ? `<span class="tm-sig tone-warn">${need} ${need === 1 ? "needs" : "need"} you</span>` : ""}
         <span class="tpc-bar-sp"></span>
-        ${foldAll ? `<button type="button" class="btn sm ghost" data-fold-all="bar">${foldAll}</button>` : ""}
+        ${foldAll ? `<button type="button" class="icon-btn" data-fold-all="bar" title="${foldAll}" aria-label="${foldAll}">${svg(foldAll === "Expand all" ? "expandAll" : "collapseAll")}</button>` : ""}
         <button type="button" class="icon-btn" data-act="pr-refresh" title="${esc(checked)}" aria-label="Check Azure DevOps now"${linked.syncing ? ' disabled aria-busy="true"' : ""}>${svg("sync")}</button>
-        ${linked.linking ? "" : `<button type="button" class="btn sm ghost" data-act="pr-link">${svg("add")}<span>Link PR</span></button>`}
+        ${linked.linking ? "" : `<button type="button" class="icon-btn" data-act="pr-link" title="Link a PR" aria-label="Link a PR">${svg("add")}</button>`}
       </div>
       ${linked.error ? `<p class="tm-muted err" data-key="dv-err">${esc(linked.error)}</p>` : ""}`;
   }
 
   function emptyHtml(workItem: boolean): string {
+    const about = `${
+      workItem ? "PRs linked to the work item in Azure DevOps show here, and so do the ones this task's workers open." : "PRs this task's workers open show here."
+    } You can also link one yourself. When reviewers comment or a blocking build fails, the worker proposes what to do, and nothing is posted, rerun or changed until you accept.`;
     return `
-      <section class="tv-card tv-empty" data-key="empty" aria-label="Pull requests">
-        <p class="tv-lead">No pull requests yet.</p>
-        <p class="tm-muted tm-dv-empty">${
-          workItem ? "PRs linked to the work item in Azure DevOps show here, and so do the ones this task's workers open." : "PRs this task's workers open show here."
-        } You can also link one yourself.</p>
-        <p class="tm-muted">When reviewers comment on one of yours or a blocking build fails, the worker reads the comments, the build logs and the code, and proposes what to do. You decide here. Nothing is posted, rerun or changed until you accept.</p>
-      </section>`;
+      <p class="tpc-empty" data-key="empty"><span>No pull requests yet.</span><span class="tpc-info" title="${esc(about)}">${svg("info")}<span class="visually-hidden">${esc(about)}</span></span></p>`;
   }
 
   function auditButton(label: string, primary = false): string {
@@ -500,11 +502,8 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     const s = p?.snapshot ?? null;
     const title = s?.title || fb?.title || `Pull request ${prId}`;
     const url = s?.url || fb?.url || "";
-    const meta = s
-      ? [s.repo, `PR ${prId}`, s.sourceRef && s.targetRef ? `${shortBranch(s.sourceRef)} → ${shortBranch(s.targetRef)}` : ""].filter(Boolean)
-      : fb
-        ? [fb.repo, `PR ${prId}`, shortBranch(fb.branch)].filter(Boolean)
-        : [`${org} · PR ${prId}`];
+    const meta = s ? [s.repo, `PR ${prId}`].filter(Boolean) : fb ? [fb.repo, `PR ${prId}`].filter(Boolean) : [`${org} · PR ${prId}`];
+    const branches = s?.sourceRef && s.targetRef ? `${shortBranch(s.sourceRef)} → ${shortBranch(s.targetRef)}` : fb ? shortBranch(fb.branch) : "";
     const when = !s
       ? ""
       : s.status === "completed" && s.closed
@@ -515,30 +514,41 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
             ? `Opened ${agoPhrase(s.created, now)}${s.author ? ` by ${s.author}` : ""}`
             : "";
     const worker = c?.worker || b?.worker;
-    const metaTip = [meta.join(" · "), when, p ? prSourceText(p.source) : "", worker ? `Worker: ${worker}` : ""].filter(Boolean).join("\n");
-    const state = p ? prState(p) : null;
-    const chip = (text: string, tone: string, tip = ""): string => `<span class="tm-sig tone-${tone}"${tip ? ` title="${esc(tip)}"` : ""}>${esc(text)}</span>`;
+    const metaTip = [meta.join(" · "), branches, when, p ? prSourceText(p.source) : "", worker ? `Worker: ${worker}` : ""].filter(Boolean).join("\n");
+    // Active is what an open PR is, so only a draft, merged or abandoned one says so.
+    const state = p?.snapshot && (p.snapshot.status !== "active" || p.snapshot.isDraft) ? prState(p) : null;
+    const chip = (text: string, tone: string): string => `<span class="tm-sig tone-${tone}">${esc(text)}</span>`;
+    // An icon and a number or a word; the full text on hover and for screen readers.
+    const iconChip = (name: IconName, shown: string, tone: string, full: string): string =>
+      `<span class="tm-sig has-ic tone-${tone}" title="${esc(full)}">${svg(name)}${shown ? `<span aria-hidden="true">${esc(shown)}</span>` : ""}<span class="visually-hidden">${esc(full)}</span></span>`;
+    const signalHtml = (sig: PrSignal): string => {
+      const ic = SIGNAL_ICON[sig.kind];
+      return ic ? iconChip(ic, sig.count ?? "", sig.tone, sig.text) : chip(sig.text, sig.tone);
+    };
     // Folded, the status line also names what's waiting in the body.
+    const bChip = b ? BUILD_CHIP[b.state] : undefined;
+    const cChip = c ? COMMENT_CHIP[c.state] : undefined;
     const inside = expanded
       ? []
       : [
-          b && builds.shows(b) ? chip(BUILD_CHIP[b.state] || "Builds", builds.state(b).tone) : "",
-          c && c.state !== "watching" ? chip(COMMENT_CHIP[c.state] || "Comments", STATE[c.state].tone) : "",
+          b && builds.shows(b) && bChip ? iconChip("pipeline", bChip[0], builds.state(b).tone, bChip[1]) : "",
+          c && c.state !== "watching" && cChip ? iconChip("chat", cChip[0], STATE[c.state].tone, cChip[1]) : "",
         ];
-    const signals = [...inside, ...(p ? prSignals(p).map((sig) => chip(sig.short ?? sig.text, sig.tone, sig.short ? sig.text : "")) : [])].join("");
+    const signals = [...inside, ...(p ? prSignals(p).map(signalHtml) : [])].join("");
     const canOpen = !!(s?.project && s.repoId);
     // Where the PR came from, its worker, Review now and Unlink sit behind the card's ⋯.
     const more = !!p || !!worker;
-    const planTip = (plan: { by: string; at: string } | null | undefined): string => (plan ? `${plan.by}'s plan · ${agoPhrase(plan.at, now)}` : "");
-    const part = (key: string, label: string, st: { label: string; tone: string }, body: string, tip: string): string => `
+    const planTip = (plan: { by: string; at: string; summary?: string } | null | undefined): string =>
+      plan ? [plan.summary || "", `${plan.by}'s plan · ${agoPhrase(plan.at, now)}`].filter(Boolean).join("\n\n") : "";
+    const part = (key: string, ic: IconName, label: string, count: number, st: { label: string; tone: string }, body: string, tip: string): string => `
       <div class="tpc-part" data-key="${key}">
-        <div class="tpc-part-h"${tip ? ` title="${esc(tip)}"` : ""}><p class="tv-sub">${label}</p><span class="tm-pr-state tone-${st.tone}">${st.label}</span></div>
+        <div class="tpc-part-h"${tip ? ` title="${esc(tip)}"` : ""}>${svg(ic)}<p class="tv-sub">${label}${count ? ` <span class="tpc-part-n">${count}</span>` : ""}</p><span class="tm-pr-state tone-${st.tone}">${st.label}</span></div>
         ${body}
       </div>`;
     // Nothing to look at (no failed builds, no comments waiting) shows nothing.
     let body = "";
-    if (b && builds.shows(b)) body += part("builds", "Builds", builds.state(b), builds.html(b), planTip(b.proposal));
-    if (c && c.state !== "watching") body += part("comments", "Comments", STATE[c.state], bodyHtml(c), planTip(c.proposal));
+    if (b && builds.shows(b)) body += part("builds", "pipeline", "Builds", b.proposal?.items.length || b.failures.length, builds.state(b), builds.html(b), planTip(b.proposal));
+    if (c && c.state !== "watching") body += part("comments", "chat", "Comments", c.proposal?.items.length || 0, STATE[c.state], bodyHtml(c), planTip(c.proposal));
     const bodyId = `tpc-b-${`${host.taskId}-${org}-${prId}`.replace(/[^\w-]/g, "_")}`;
     const key = esc(JSON.stringify([org, prId]));
     return `
@@ -573,13 +583,13 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     const who = pr.proposal?.by || pr.worker || "The worker";
     switch (pr.state) {
       case "auditing":
-        return `<p class="tpc-line"><span class="spinner"></span> ${esc(who)} is reading the comments and the code. Nothing changes until you accept.</p>`;
+        return `<p class="tpc-line" title="Nothing changes until you accept."><span class="spinner"></span> ${esc(who)} is reviewing the comments…</p>`;
       case "applying":
         return applyingHtml(pr, who);
       case "collecting":
         return `
-          <p class="tpc-line">${view?.auto ? "New comments are in. The worker reviews them once reviewers have been quiet for 10 minutes." : "New comments are in. Review them when you're ready."}</p>
-          <div class="tv-actions">${auditButton("Review now", true)}<button type="button" class="btn sm ghost" data-cact="skip">Skip these comments</button></div>`;
+          <p class="tpc-line" title="${view?.auto ? "The worker reviews them once reviewers have been quiet for 10 minutes." : "Review them when you're ready."}">New comments are in.</p>
+          <div class="tv-actions">${auditButton("Review now", true)}<button type="button" class="btn sm ghost" data-cact="skip" title="Skip these comments until the reviewers write again">Skip</button></div>`;
       case "awaiting":
         return pr.proposal ? proposalHtml(pr, pr.proposal) : `<p class="tpc-line"><span class="spinner"></span> Updating the plan…</p>`;
       case "error": {
@@ -594,7 +604,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
             </div>`;
         }
         if (pr.proposal) return alert + proposalHtml(pr, pr.proposal);
-        return `${alert}<div class="tv-actions">${auditButton("Review again")}<button type="button" class="btn sm ghost" data-cact="skip">Skip these comments</button></div>`;
+        return `${alert}<div class="tv-actions">${auditButton("Review again")}<button type="button" class="btn sm ghost" data-cact="skip" title="Skip these comments until the reviewers write again">Skip</button></div>`;
       }
       default:
         // Watching: nothing waits on the user, and the card leaves the part out.
@@ -617,7 +627,6 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
   function proposalHtml(pr: PrCommentsPr, p: PrCommentProposal): string {
     return `
       <div class="tpc-proposal" data-key="p:${esc(p.id)}">
-        ${p.summary ? `<p class="tv-summary tpc-clamp" title="${esc(p.summary)}">${esc(p.summary)}</p>` : ""}
         <ul class="tpc-items">${p.items.map((item) => itemHtml(pr, p, item)).join("")}</ul>
         <div class="tv-actions">
           <button type="button" class="btn sm accent" data-cact="accept" title="Nothing is posted and no code changes until you accept."${open ? "" : " disabled"}>${svg("check")}<span>Accept</span></button>
@@ -638,23 +647,15 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     ];
     const threadUrl = pr.url ? `${pr.url}${pr.url.includes("?") ? "&" : "?"}discussionId=${item.threadId}` : "";
     const radio = `tpc-c-${prKey(pr)}-${item.threadId}`;
+    const files = canApply(item) && item.files.length ? `Files: ${item.files.join(", ")}` : "";
     const options =
-      item.verdict === "choice" && item.options?.length
-        ? `<div class="tpc-options" role="radiogroup" aria-label="Options">${item.options
-            .map(
-              (o) => `
-              <label class="tpc-option"><input type="radio" name="${esc(radio)}" value="${esc(o.id)}" data-cfield="choice"${o.id === d.choice ? " checked" : ""}>
-                <span><strong>${esc(o.label)}</strong>${o.id === item.recommended ? ` <em class="tpc-rec">recommended</em>` : ""}<span class="tpc-option-plan">${esc(o.plan)}</span></span>
-              </label>`
-            )
-            .join("")}</div>`
-        : "";
-    const plan = item.verdict === "ready" && item.plan ? `<p class="tpc-plan" title="${esc(item.plan)}">${esc(item.plan)}</p>` : "";
-    const files = canApply(item) && item.files.length ? `<p class="tv-block-meta tpc-files">${svg("file")}<span>${item.files.map(esc).join(", ")}</span></p>` : "";
+      item.verdict === "choice" && item.options?.length ? optionsHtml(radio, "cfield", "Options", item.options, d.choice, item.recommended, files) : "";
+    const plan =
+      item.verdict === "ready" && item.plan ? `<p class="tpc-plan" title="${esc([item.plan, files].filter(Boolean).join("\n\n"))}">${esc(item.plan)}</p>` : "";
     const reply =
       d.action === "defer"
         ? ""
-        : `<textarea class="tpc-reply" rows="2" maxlength="2000" data-cfield="reply" aria-label="Reply on the thread" placeholder="${
+        : `<textarea class="tpc-reply" rows="1" maxlength="2000" data-cfield="reply" aria-label="Reply on the thread" placeholder="${
             d.action === "decline" ? "Why you're declining. The reviewer reads this." : "Leave empty to post the suggested reply."
           }">${esc(d.reply)}</textarea>`;
     const key = `i:${item.threadId}`;
@@ -666,17 +667,16 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     return `
       <li class="tv-block tpc-item tone-${v.tone}" data-key="${key}" data-thread="${item.threadId}">
         <div class="tv-block-top">
-          <p class="tv-block-name" title="${esc(item.file || "")}">${esc(item.reviewer || "Reviewer")} · ${esc(loc(item.file, item.line))}</p>
-          <span class="tm-pr-state tone-${v.tone}">${v.label}</span>
+          <p class="tv-block-name" title="${esc([item.file || "", v.label].filter(Boolean).join("\n"))}">${esc(item.reviewer || "Reviewer")} · ${esc(loc(item.file, item.line))}<span class="visually-hidden"> · ${v.label}</span></p>
+          ${confidenceHtml(item.confidence)}
           ${
             threadUrl
               ? `<a class="icon-btn tpc-open" href="${esc(threadUrl)}" target="_blank" rel="noopener" title="Open the thread in Azure DevOps" aria-label="Open the thread in Azure DevOps">${svg("external")}</a>`
               : ""
           }
         </div>
-        ${item.confidence === "high" ? "" : `<p class="tv-block-meta"><span class="tpc-conf conf-${item.confidence}">${CONFIDENCE[item.confidence]}</span></p>`}
         ${item.comment ? `<blockquote class="tpc-quote" title="${esc(item.comment)}">${esc(item.comment)}</blockquote>` : ""}
-        ${plan}${options}${files}
+        ${plan}${options}
         <div class="tpc-decide">
           <select class="filter-select" data-cfield="action" aria-label="What to do with this comment" title="${esc(hint(item, d, p.by))}">${actions
             .map(([a, label]) => `<option value="${a}"${a === d.action ? " selected" : ""}>${label}</option>`)
