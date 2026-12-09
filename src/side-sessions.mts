@@ -158,7 +158,7 @@ async function run(t: Thread, parent: CopilotSession, config: () => Promise<Resu
         stop.signal.throwIfAborted();
         const attachments = settings.attachments?.length ? { attachments: settings.attachments } : {};
         const answer = replyText(await sendReply(session, { prompt: fresh ? initialPrompt : question, ...attachments }, TURN_MS, {
-            signal: stop.signal, waiting: () => scope.waiting > 0,
+            chat: true, signal: stop.signal, waiting: () => scope.waiting > 0,
         }));
         stop.signal.throwIfAborted();
         if (!answer) throw new Error("the answer was empty");

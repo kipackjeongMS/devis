@@ -23,6 +23,7 @@ import { sharedMcpServers } from "./shared-playwright.mjs";
 import { askAside, type AsideTurn } from "./chat-commands.mjs";
 import { askFork, type ForkOptions } from "./side-sessions.mjs";
 import { runReply } from "./reply-turns.mjs";
+import { CHAT_REPLY_RULE } from "./chat-output.mjs";
 import { getMeta, setMeta } from "./jarvis-store.mjs";
 import { sessionModelState, switchSessionModel, type ModelSelection } from "./models.mjs";
 import { chatMessagesFromEvents, type ChatImage, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
@@ -105,6 +106,7 @@ function reviewerConfig(scope: ReviewerScope): ResumeSessionConfig {
         ...options,
         mcpServers: scope.org && scope.project ? options.mcpServers : sharedMcpServers(),
         skipCustomInstructions: true,
+        systemMessage: { mode: "append", content: CHAT_REPLY_RULE },
         streaming: true,
         tools: [addReviewFindingsTool()],
     };
@@ -207,6 +209,7 @@ export function reviewerActivity(): WorkItem[] {
 }
 
 export interface ReviewerSessionRun extends ReviewerScope {
+    chat?: boolean;
     sessionId: string;
     prompt: string;
     timeoutMs?: number;
@@ -226,6 +229,7 @@ export function runInReviewerSession(run: ReviewerSessionRun): Promise<string> {
         try {
             text = replyText(
                 await sendAndSettle(session, { prompt: run.prompt }, run.timeoutMs ?? 180_000, {
+                    chat: run.chat,
                     onMissedIdle: () => console.warn(`[reviewer] ${sessionId}'s turn ended without session.idle; picked up from the runtime`),
                 }),
             );
@@ -312,6 +316,7 @@ export function sendReviewerChat(sessionId: string, scope: ReviewerScope, text: 
         });
         try {
             await sendReply(session, { prompt: text }, CHAT_TURN_TIMEOUT_MS, {
+                chat: true,
                 signal,
                 onMissedIdle: () => console.warn(`[reviewer] ${id}'s chat turn ended without session.idle; picked up from the runtime`),
             });

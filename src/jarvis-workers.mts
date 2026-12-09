@@ -41,6 +41,7 @@ import {
 import { MessageQueue, sendMode, steer, type QueuedMessage } from "./chat-queue.mjs";
 import { imageAttachments, requestImages, type ChatImage } from "./chat-images.mjs";
 import { promptFor, sameImages } from "./chat-transcript.mjs";
+import { CHAT_REPLY_RULE } from "./chat-output.mjs";
 import { ChatTranscript, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
 import {
     JarvisError,
@@ -434,7 +435,8 @@ export async function workerTurnView(sessionId: unknown): Promise<WorkerTurnView
         updatedAt: worker.updatedAt,
         autoApprove: worker.autoApprove,
         mode: worker.mode,
-        turn: entry ? entry.turn.messages().slice(-TURN_SHOWN) : [],
+        // The chat keeps every live message it polls; publish a fallback only after the turn settles.
+        turn: entry ? entry.turn.messages(!entry.busy).slice(-TURN_SHOWN) : [],
     };
 }
 
@@ -517,7 +519,7 @@ function workerBrief(task: JarvisTask, worker: { label: string; cwd: string }, w
         WEB_BRIEF,
         "The user keeps a to-do list and a quick note in the Workspace that every agent can read with user_notes: check them when the user mentions their notes or to-dos.",
         ...reviews,
-        "End each turn with a short plain summary of what you did and what is next.",
+        CHAT_REPLY_RULE,
     ].join("\n");
 }
 
@@ -541,7 +543,7 @@ function devisBrief(task: JarvisTask, worker: { label: string; cwd: string }, wo
 function taskStatusTool(): Tool<unknown> {
     return defineTool("task_status", {
         description:
-            "Post one status line for this task: where it stands now and what is next, under 160 characters. Call it once before you end each turn. It appears on the task's card in the user's Workspace and in the task's timeline.",
+            "Post one status line for this task: where it stands now and what is next, under 160 characters. Call it once before you end each turn. This updates the task card and timeline; still answer the user in chat.",
         parameters: {
             type: "object",
             properties: {
@@ -1152,6 +1154,7 @@ function wire(sessionId: string, entry: Live, session: CopilotSession): void {
             const call: ToolCall = { toolName: event.data.toolName, mcpToolName: event.data.mcpToolName, arguments: event.data.arguments };
             if (isPrCreateCall(call)) entry.prCalls.set(event.data.toolCallId, call);
         }),
+        session.on("session.task_complete", event => { entry.turn.add(event as unknown as EventLike); }),
         // A PR the worker just created is linked to the task, whichever way it made it.
         session.on("tool.execution_complete", (event) => {
             // "Using <tool>…" lasts as long as that call, not until the turn ends.
@@ -1499,6 +1502,7 @@ function runTurn(sessionId: string, prompt: string, displayPrompt?: string, imag
     entry.busy = true;
     entry.auditing = !!opts.audit;
     entry.stopping = false;
+    entry.lastReply = "";
     entry.partial = "";
     entry.partialId = "";
     entry.turn = new ChatTranscript();
@@ -1533,6 +1537,7 @@ function runTurn(sessionId: string, prompt: string, displayPrompt?: string, imag
                     TURN_TIMEOUT_MS,
                     {
                         signal: stopTurn.signal,
+                        chat: !opts.audit,
                         waiting: () => entry.requests.size > 0,
                         onMissedIdle: () => console.warn(`[jarvis] ${worker?.label || sessionId}'s turn ended without session.idle; picked up from the runtime`),
                     },
@@ -1540,7 +1545,7 @@ function runTurn(sessionId: string, prompt: string, displayPrompt?: string, imag
             );
             if (entry.stopping) throw new Error("stopped");
             const said = reply || entry.lastReply;
-            const summary = said || "Finished the turn.";
+            const summary = entry.turn.completedSummary || said || "Finished the turn.";
             await updateWorker(sessionId, { state: "turnDone", summary });
             await recordEvent("worker.turnDone", `${worker?.label} finished a turn: ${clip(summary, 300)}`, {
                 taskId: worker?.taskId,

@@ -674,10 +674,11 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             } else if (reviewerSessionId) {
                 // Older clients have no private thread; never apply a finding's settings to the reviewer.
                 if (selection) throw new JarvisError("Choose a finding thread before selecting its model.");
-                answer = runInReviewerSession({ ...identity, sessionId: reviewerSessionId, prompt: reviewerPrompt }).then((answer) => ({ answer }));
+                answer = runInReviewerSession({ ...identity, sessionId: reviewerSessionId, prompt: reviewerPrompt, chat: true }).then((answer) => ({ answer }));
             } else {
                 answer = runReply(b.replyId, signal => asideReply(selection, ({ onModel }) => runOneShot(String(b.prompt), {
                     ...selection,
+                    chat: true,
                     signal,
                     onModel,
                     // Only inline selections; never accept an arbitrary local file as an attachment.

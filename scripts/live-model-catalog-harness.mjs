@@ -54,6 +54,8 @@ await assert.rejects(m.chatSelection({ model: "absent", effort: "" }, catalog), 
 await assert.rejects(m.chatSelection({ model: "", effort: "low" }, catalog), /Choose a model/);
 await assert.rejects(m.chatSelection(null, catalog), /Expected a model/);
 const { oneShotConfig } = await import("../copilot-runtime.mjs");
+assert.match(oneShotConfig({ chat: true }).systemMessage.content, /answer the user directly in this chat/);
+assert.equal(oneShotConfig({}).systemMessage, undefined, "non-chat one-shots keep their exact output contract");
 const fresh = oneShotConfig(await m.chatSelection({ model: "gpt-x", effort: "high" }, catalog));
 assert.deepEqual([fresh.model, fresh.reasoningEffort], ["gpt-x", "high"], "fresh Ask passes both choices to SDK session creation");
 const defaults = oneShotConfig({ model: "", effort: "" });

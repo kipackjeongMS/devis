@@ -18,6 +18,32 @@ const done = (toolCallId, success = true) => ev("tool.execution_complete", { too
 
 // ---- the transcript ----
 {
+    const text = "The change is already checked in. No further action is needed.";
+    const complete = ev("session.task_complete", { summary: text, success: true });
+    const onlyTools = [user("Is that done?"), start("status", "task_status", { text: "Checked in" }), done("status"),
+        start("complete", "task_complete", { summary: text }), done("complete")];
+    const t = new tx.ChatTranscript();
+    for (const e of onlyTools) t.add(e);
+    assert.ok(!t.messages().some(m => m.content === text), "tool arguments are not authoritative replies");
+    t.add(complete);
+    assert.equal(t.completedSummary, text, "the completion record stays available separately");
+    assert.equal(t.messages().at(-1).content, text, "a tools-only turn has a visible answer");
+    const direct = say("Yes. It's already checked in.");
+    for (const order of [[complete, direct], [direct, complete]]) {
+        const messages = tx.chatMessagesFromEvents([...onlyTools, ...order]);
+        assert.deepEqual(messages.filter(m => m.role === "assistant" && !m.steps).map(m => m.content), [direct.data.content]);
+    }
+    for (const rejected of [{ success: false }, { outcome: "blocked" }, { outcome: "continue" }]) {
+        assert.ok(!tx.chatMessagesFromEvents([...onlyTools, ev("session.task_complete", { summary: text, ...rejected })]).some(m => m.content === text));
+    }
+    const followup = user("What about the next item?");
+    const commentary = ev("assistant.message", { content: "I'll check.", phase: "commentary" });
+    const sub = ev("session.task_complete", { summary: "Private subagent result", success: true }, { agentId: "sub" });
+    const log = tx.chatMessagesFromEvents([user("Hi"), say("Hi!"), followup, commentary, sub, complete]);
+    assert.deepEqual(log.map(m => m.content), ["Hi", "Hi!", followup.data.content, "I'll check.", text]);
+    assert.deepEqual(t.messages(), tx.chatMessagesFromEvents([...onlyTools, complete]), "live and reopened chats agree");
+}
+{
     const body = "\nDraft <literal> & **not Markdown**\n" + "full body ".repeat(300);
     const review = { kind: "teams", recipient: "river@example.test", body };
     const began = start("draft", "review_with_user", review);

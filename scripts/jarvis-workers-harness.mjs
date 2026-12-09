@@ -445,6 +445,7 @@ try {
 
     // ---- status lines: the worker's own, or one from its summary ----
     assert.match(session.config.systemMessage.content, /post one status line with task_status/);
+    assert.match(session.config.systemMessage.content, /write the chat answer before calling it/);
     let statuses = await store.listStatuses({ taskId: task.id });
     assert.deepEqual(
         statuses.map((s) => [s.author, s.text, s.sessionId]),
@@ -1215,6 +1216,31 @@ try {
     await workers.messageWorker(lost.sessionId, "Continue");
     await until(async () => (await stateOf(lost.sessionId)) === "turnDone", "next turn after a stop");
     assert.equal((await store.getWorker(lost.sessionId)).summary, "Back on track.");
+    for (const direct of ["", "Yes, that was already checked in."]) {
+        const summary = direct ? "Answered the follow-up." : "The change is already checked in.";
+        const gotSummary = deferred(), finish = deferred();
+        lostSession.live = async s => {
+            s.emit("session.task_complete", { summary, success: true }, "completion-event");
+            gotSummary.resolve();
+            await finish.promise;
+            if (direct) s.emit("assistant.message", { content: direct, messageId: "direct" });
+            s.processing = false;
+            s.emit("session.idle", {});
+        };
+        await workers.messageWorker(lost.sessionId, "What's the outcome?");
+        await gotSummary.promise;
+        const live = await workers.workerTurnView(lost.sessionId);
+        finish.resolve();
+        assert.ok(live.busy && !live.turn.some(m => m.content === summary), "a poll cannot cache a summary before the answer arrives");
+        await until(() => !workers.workerLiveState(lost.sessionId).busy, "completed follow-up");
+        assert.equal((await store.getWorker(lost.sessionId)).summary, summary);
+        const { turn } = await workers.workerTurnView(lost.sessionId);
+        assert.deepEqual(turn.filter(m => m.role === "assistant" && !m.steps).map(m => m.content), [direct || summary]);
+    }
+    lostSession.live = s => { s.processing = false; s.emit("session.idle", {}); };
+    await workers.messageWorker(lost.sessionId, "No text this time");
+    await until(() => !workers.workerLiveState(lost.sessionId).busy, "turn without a message");
+    assert.equal((await store.getWorker(lost.sessionId)).summary, "Finished the turn.", "an empty turn never reuses an earlier reply");
     Object.assign(SETTLE, settleDefaults);
 
     // ---- queue and steer while a worker works ----

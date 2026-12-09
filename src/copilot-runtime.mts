@@ -16,6 +16,7 @@
 // load only as the model looks them up instead of filling its prompt.
 
 import { sessionModelState, type ModelState } from "./session-model.mjs";
+import { CHAT_REPLY_RULE, completedSummary, isChatAnswer } from "./chat-output.mjs";
 import {
     CopilotClient,
     RuntimeConnection,
@@ -23,6 +24,7 @@ import {
     type MCPServerConfig,
     type MessageOptions,
     type SessionConfig,
+    type SessionEvent,
     type PermissionHandler,
     type ToolSearchConfig,
 } from "@github/copilot-sdk";
@@ -365,7 +367,8 @@ export const WEB_BRIEF =
     "You have the web: search it with web_search and read any page with web_fetch, without asking the user. If web_search isn't in your tool list, find it with tool_search_tool. Use them for docs, release notes, error messages and anything the repositories and MCP servers don't cover, and say which pages you used.";
 
 /** Last top-level assistant reply text, or "" when the turn produced none. */
-export function replyText(reply: Awaited<ReturnType<CopilotSession["sendAndWait"]>>): string {
+export function replyText(reply: AssistantReply): string {
+    if (reply?.type === "session.task_complete") return completedSummary(reply.data);
     const content = (reply as { data?: { content?: unknown } } | undefined)?.data?.content;
     return typeof content === "string" ? content.trim() : "";
 }
@@ -379,7 +382,7 @@ export function replyText(reply: Awaited<ReturnType<CopilotSession["sendAndWait"
 // whether the session is still processing, so a turn whose idle got lost still ends; and a
 // caller's stop signal always ends the wait.
 
-type AssistantReply = Awaited<ReturnType<CopilotSession["sendAndWait"]>>;
+type AssistantReply = Awaited<ReturnType<CopilotSession["sendAndWait"]>> | Extract<SessionEvent, { type: "session.task_complete" }>;
 
 /** The parts of a session sendAndSettle uses. A test double may offer only sendAndWait. */
 export interface SettleSession extends Partial<Pick<CopilotSession, "send" | "on" | "getEvents" | "rpc">> {
@@ -397,6 +400,8 @@ export const SETTLE = {
 };
 
 export interface SettleOptions {
+    /** User-facing chats may use an accepted completion summary if no normal answer was written. */
+    chat?: boolean;
     /** Aborted when the caller stops the turn: the wait ends (with "stopped") once the runtime lets go, or after a grace. */
     signal?: AbortSignal;
     /** The turn ended without `session.idle`: the runtime said it was no longer processing. */
@@ -420,22 +425,24 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 /** The last top-level reply saved since `since`, for a turn whose live events went missing. */
-async function savedReply(session: SettleSession, since: number): Promise<AssistantReply> {
+async function savedReply(session: SettleSession, since: number, chat = false): Promise<AssistantReply> {
     if (!session.getEvents) return undefined;
-    const events = (await session.getEvents()) as Array<{ type: string; agentId?: string; timestamp?: string; data?: { content?: unknown; parentToolCallId?: string } }>;
+    const events = await session.getEvents();
+    let summary: AssistantReply;
     for (let i = events.length - 1; i >= 0; i--) {
         const e = events[i];
         if (e.timestamp && Date.parse(e.timestamp) < since - 1000) break;
-        if (e.type === "assistant.message" && !e.agentId && !e.data?.parentToolCallId && typeof e.data?.content === "string" && e.data.content.trim()) {
-            return e as unknown as AssistantReply;
-        }
+        if (e.agentId) continue;
+        if (e.type === "user.message" && (!e.data.source || e.data.source === "user")) break;
+        if (chat && e.type === "session.task_complete" && completedSummary(e.data)) summary ??= e;
+        if (e.type === "assistant.message" && !e.data.parentToolCallId && e.data.content?.trim() && (!chat || isChatAnswer(e.data))) return e;
     }
-    return undefined;
+    return summary;
 }
 
 /**
  * Send a message and wait for the turn to end, like sendAndWait, but robust to a lost
- * `session.idle` and stoppable. Resolves with the last top-level assistant message.
+ * `session.idle` and stoppable. An interactive chat may fall back to its saved completion.
  */
 export async function sendAndSettle(session: SettleSession, message: MessageOptions, timeoutMs: number, options: SettleOptions = {}): Promise<AssistantReply> {
     if (options.signal?.aborted) throw new TurnStoppedError();
@@ -453,6 +460,7 @@ export async function sendAndSettle(session: SettleSession, message: MessageOpti
         };
     });
     let last: AssistantReply;
+    let summary: AssistantReply;
     let events = 0;
     // Autopilot goes idle only once it's done: after the task completes or autopilot stops.
     let autopilotDone = false;
@@ -460,8 +468,12 @@ export async function sendAndSettle(session: SettleSession, message: MessageOpti
         events++;
         if (event.agentId) return;
         const type: string = event.type;
-        if (event.type === "assistant.message") last = event as AssistantReply;
-        else if (type === "session.task_complete" || type === "session.autopilot_stopped") autopilotDone = true;
+        if (event.type === "assistant.message" && !event.data.parentToolCallId) {
+            if (!options.chat || isChatAnswer(event.data)) last = event;
+        } else if (event.type === "session.task_complete") {
+            autopilotDone = true;
+            if (options.chat && completedSummary(event.data)) summary = event;
+        } else if (type === "session.autopilot_stopped") autopilotDone = true;
         else if (event.type === "session.idle" && (event.data.mode !== "autopilot" || autopilotDone)) settle({ kind: "idle" });
         else if (event.type === "session.error") {
             const error = new Error(event.data.message);
@@ -526,9 +538,9 @@ export async function sendAndSettle(session: SettleSession, message: MessageOpti
         if (result.kind === "stopped") throw new TurnStoppedError();
         if (result.kind === "missedIdle") {
             options.onMissedIdle?.();
-            if (!last) last = await savedReply(session, sentAt).catch(() => undefined);
+            if (!last) last = await savedReply(session, sentAt, options.chat).catch(() => undefined);
         }
-        return last;
+        return last ?? summary;
     } finally {
         settled = true;
         off();
@@ -558,6 +570,7 @@ export async function sendReply(session: SettleSession & Pick<CopilotSession, "a
 }
 
 export interface OneShotOptions {
+    chat?: boolean;
     signal?: AbortSignal;
     model?: string;
     effort?: string;
@@ -574,6 +587,7 @@ export function oneShotConfig(options: OneShotOptions): SessionConfig {
         model: model && model !== "auto" ? model : undefined,
         reasoningEffort: (options.effort || undefined) as SessionConfig["reasoningEffort"],
         skipCustomInstructions: true,
+        ...(options.chat ? { systemMessage: { mode: "append" as const, content: CHAT_REPLY_RULE } } : {}),
         mcpServers: sharedMcpServers(),
         onPermissionRequest: reviewPermissionHandler,
     };
@@ -590,7 +604,7 @@ export function runOneShot(prompt: string, options: OneShotOptions = {}): Promis
                 session,
                 { prompt, attachments: options.attachments },
                 options.timeoutMs ?? 180_000,
-                { signal: options.signal, onMissedIdle: () => console.warn("[copilot] a one-shot reply ended without session.idle; recovered") },
+                { chat: options.chat, signal: options.signal, onMissedIdle: () => console.warn("[copilot] a one-shot reply ended without session.idle; recovered") },
             );
             const text = replyText(reply);
             if (!text) throw new Error("Copilot returned an empty reply");

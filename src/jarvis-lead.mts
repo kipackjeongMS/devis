@@ -15,6 +15,7 @@ import { chatSelection, effortProblem, carriedEffort, getModelCatalog, sessionMo
 import { MessageQueue, sendMode, steer, type QueuedMessage } from "./chat-queue.mjs";
 import { imageAttachments, requestImages, type ChatImage } from "./chat-images.mjs";
 import { ChatTranscript, promptFor, withOpenSteps, type EventLike } from "./chat-transcript.mjs";
+import { CHAT_REPLY_RULE } from "./chat-output.mjs";
 import { applyCommandResult, askAside, asideHistory, asideReply, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
 import { chatMessagesFromEvents, type ChatMessage } from "./reviewer-session.mjs";
 import {
@@ -361,6 +362,7 @@ export function leadBrief(needsIn: NeedsIn = "panel"): string {
         `When the user clearly asks to change ${APP_NAME} itself (a feature, a fix or a tweak to this app, the Workspace or you), start it with devis_change_self, passing on everything they said. Follow up through devis_message_worker. The worker asks the user to review the change before it ships, and only the user ships it. Never change ${APP_NAME}' source or deploy it yourself.`,
         "You also have the user's MCP servers (Agency's ADO, Bluebird, WorkIQ, mail, calendar, Teams, Kusto, IcM and the rest) for anything outside the Workspace. Anything that changes something outside the app, like sending mail or updating a work item, only when the user asks.",
         WEB_BRIEF,
+        CHAT_REPLY_RULE,
         "Answer briefly, in plain Markdown that reads well in a terminal: short lines, simple lists, ids in backticks.",
     ].join("\n");
 }
@@ -497,6 +499,10 @@ function wire(session: CopilotSession): void {
             lead.version++;
         }),
         session.on("user.message", (event) => {
+            lead.turn.add(event as unknown as EventLike);
+            lead.version++;
+        }),
+        session.on("session.task_complete", (event) => {
             lead.turn.add(event as unknown as EventLike);
             lead.version++;
         }),

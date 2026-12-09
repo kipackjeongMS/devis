@@ -109,6 +109,34 @@ const settleIn = async (promise, ms, label) => {
     clean(s, "idle");
 }
 
+// ---- a user-facing answer and a completion record are different outputs ----
+{
+    const run = async (chat, after) => {
+        const s = new Fake(s => {
+            s.emit("assistant.message", { content: "Checking.", phase: "commentary" });
+            s.emit("assistant.message", { content: "", toolRequests: [{ name: "task_complete" }] });
+            s.emit("session.task_complete", { summary: "Saved outcome", success: true });
+            s.emit("session.task_complete", { summary: "Not the parent", success: true }, { agentId: "child" });
+            if (after) s.emit("assistant.message", { content: after });
+            s.emit("session.idle");
+        });
+        return rt.replyText(await sendAndSettle(s, { prompt: "Go" }, 5000, { chat }));
+    };
+    assert.equal(await run(true), "Saved outcome");
+    assert.equal(await run(true, "Direct answer"), "Direct answer");
+    assert.notEqual(await run(false), "Saved outcome", "structured background callers do not receive an unsolicited summary");
+}
+{
+    const s = new Fake(s => {
+        s.emit("user.message", { content: "Go" });
+        s.emit("session.task_complete", { summary: "Saved outcome", success: true });
+        // The direct answer and the idle never reached the live listener.
+        s.saved.push({ type: "assistant.message", timestamp: new Date().toISOString(), data: { content: "The direct answer" } });
+        s.processing = false;
+    });
+    assert.equal(rt.replyText(await sendAndSettle(s, { prompt: "Go" }, 5000, { chat: true })), "The direct answer");
+}
+
 // ---- autopilot ends on its idle once the task completes ----
 for (const done of ["session.task_complete", "session.autopilot_stopped"]) {
     const s = new Fake(async (s) => {

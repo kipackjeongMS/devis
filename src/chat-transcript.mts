@@ -5,6 +5,7 @@
 // other without a visible change.
 
 import { REVIEW_RESULT, REVIEW_TOOL, readReview, type Review } from "./worker-review.mjs";
+import { completedSummary, isChatAnswer } from "./chat-output.mjs";
 
 /** An image the user pasted into a chat: its file name in the app's images folder, and what to call it. */
 export interface ChatImage {
@@ -145,11 +146,27 @@ export class ChatTranscript {
     private readonly stepById = new Map<string, ChatStep>();
     private readonly groupOf = new Map<string, ChatMessage>();
     private readonly reviews = new Map<string, Review>();
+    private answered = false;
+    private fallback: ChatMessage | null = null;
+    completedSummary = "";
 
     /** Take in one event. Returns the message it added or grew, or null for anything else. */
     add(event: EventLike): ChatMessage | null {
         const data = event.data || {};
         if (event.agentId || data.parentToolCallId) return null;
+        if (event.type === "session.task_complete") {
+            const summary = completedSummary(data);
+            if (!summary) return null;
+            this.completedSummary = summary;
+            if (this.answered) return null;
+            if (!this.fallback) {
+                this.fallback = { id: `completion-${event.id ?? this.list.length}`, role: "assistant", content: "", timestamp: event.timestamp || "" };
+                this.list.push(this.fallback);
+            }
+            this.fallback.content = summary;
+            this.group = null;
+            return this.fallback;
+        }
         if (event.type === "tool.execution_start") return this.startStep(event, data);
         if (event.type === "tool.execution_complete") {
             const step = this.stepById.get(String(data.toolCallId ?? ""));
@@ -178,6 +195,9 @@ export class ChatTranscript {
         if (event.type === "user.message") {
             if (data.source && data.source !== "user") return null;
             this.group = null;
+            this.answered = false;
+            this.fallback = null;
+            this.completedSummary = "";
             const images = imagesFromAttachments(data.attachments);
             const shown = images.length && IMAGE_ONLY.has(content.trim()) ? "" : content;
             const message: ChatMessage = {
@@ -191,6 +211,11 @@ export class ChatTranscript {
             return message;
         }
         if (event.type !== "assistant.message") return null;
+        if (isChatAnswer(data)) {
+            this.answered = true;
+            // Some models send their normal answer after the completion event. Show it only once.
+            if (this.fallback) this.fallback.content = "";
+        }
         // Words close the steps before them; a message that only carries tool calls doesn't.
         if (content.trim()) this.group = null;
         const messageId = String(data.messageId ?? event.id ?? `assistant-${this.list.length}`);
@@ -230,8 +255,9 @@ export class ChatTranscript {
     }
 
     /** The messages so far, in order, each a copy; empty ones (a tool call's carrier) are left out. */
-    messages(): ChatMessage[] {
-        return this.list.filter((message) => message.content.trim() || message.images?.length || message.steps?.length).map(copyMessage);
+    messages(includeCurrentCompletion = true): ChatMessage[] {
+        return this.list.filter((message) => (includeCurrentCompletion || message !== this.fallback) &&
+            (message.content.trim() || message.images?.length || message.steps?.length)).map(copyMessage);
     }
 
     /** The steps group still taking calls, as a copy, or null when the last thing was a message. */

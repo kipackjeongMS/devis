@@ -376,6 +376,7 @@ try {
     const config = created[0].config;
     assert.equal(config.workingDirectory, join(root, "jarvis"));
     assert.match(config.systemMessage.content, /overseeing the user's Workspace/);
+    assert.match(config.systemMessage.content, /answer the user directly in this chat/);
     assert.match(config.systemMessage.content, /Read them with devis_notes/, "the Lead knows where the user's notes are");
     assert.deepEqual(await config.onPermissionRequest({ kind: "read" }), { kind: "approve-once" });
     assert.deepEqual(await config.onPermissionRequest({ kind: "mcp", serverName: "workiq", toolName: "ask" }), { kind: "approve-once" }, "the Lead calls MCP tools");
