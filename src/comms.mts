@@ -867,11 +867,26 @@ async function saveRecap(id: string, recap: Recap, looked = true): Promise<boole
     return before.state !== "ready" && recap.state === "ready";
 }
 
+/**
+ * One time: meetings given up on ("none") while a fresh insight's unset end time (0001-01-01) made every
+ * insight look like another occurrence's get another look, as far back as a look is still made.
+ */
+async function reopenMissedRecaps(now: number): Promise<void> {
+    if (await readState<boolean>("meetings.unsetEndFix", false)) return;
+    const d = await db();
+    const reopened = d
+        .prepare("UPDATE comms_meetings SET state = 'pending', checked_at = NULL, tries = 0 WHERE state = 'none' AND insight_id IS NULL AND end_at > ?")
+        .run(new Date(now - MEETING_LIMITS.giveUpMs).toISOString());
+    await writeState("meetings.unsetEndFix", true);
+    if (Number(reopened.changes)) await bumpMeetingsVersion();
+}
+
 /** Read the calendar and the recaps that are due. Throws when the calendar couldn't be read at all. */
 async function scanMeetingsOnce(): Promise<MeetingScanInfo> {
     const at = iso();
     const me = await whoAmI();
     const now = runtime.now();
+    await reopenMissedRecaps(now);
     const day = new Date(now);
     day.setHours(0, 0, 0, 0);
     // Calendar days, not 24-hour steps: a day can be 23 or 25 hours long.

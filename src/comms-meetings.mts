@@ -75,6 +75,13 @@ export interface Recap {
 
 const time = (iso: string | null | undefined): number => Date.parse(iso || "") || 0;
 
+/** When an insight's call ended. Teams leaves a new one's end at "0001-01-01T00:00:00Z" (unset), so it falls back to when it was made. */
+const REAL_TIME = Date.UTC(2000, 0, 1);
+function insightEnded(insight: any): number {
+    const end = time(insight?.endDateTime);
+    return end >= REAL_TIME ? end : time(insight?.createdDateTime);
+}
+
 function clip(value: unknown, max: number): string {
     const t = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
     return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
@@ -159,14 +166,12 @@ export function pickInsights(all: unknown, start: string, end: string, limits = 
     const to = time(end) + limits.recapWaitMs;
     const out: Array<{ id: string; ended: number }> = [];
     for (const i of list) {
-        const ended = time(i?.endDateTime) || time(i?.createdDateTime);
+        const ended = insightEnded(i);
         if (typeof i?.id !== "string" || !ended || ended < from || ended > to) continue;
         out.push({ id: i.id, ended });
     }
     return out.sort((a, b) => a.ended - b.ended || a.id.localeCompare(b.id));
 }
-
-const endedAt = (insight: any): number => time(insight?.endDateTime) || time(insight?.createdDateTime);
 
 /** An insight's notes and action items, clipped; the user's action items marked. */
 export function recapFrom(insight: any, me: TeamsMe): Pick<Recap, "notes" | "actions"> {
@@ -212,7 +217,7 @@ export async function readRecap(client: McpClient, meeting: CalendarMeeting, me:
     let calls = 1;
     const parts: Array<Pick<Recap, "notes" | "actions">> = [];
     for (const pick of picks) {
-        let insight = endedAt(first.json?.selectedInsight) === pick.ended ? first.json.selectedInsight : null;
+        let insight = insightEnded(first.json?.selectedInsight) === pick.ended ? first.json.selectedInsight : null;
         if (!insight) {
             calls++;
             try {
@@ -222,7 +227,7 @@ export async function readRecap(client: McpClient, meeting: CalendarMeeting, me:
                 return failed(calls);
             }
         }
-        if (!insight || endedAt(insight) !== pick.ended) return failed(calls);
+        if (!insight || insightEnded(insight) !== pick.ended) return failed(calls);
         parts.push(recapFrom(insight, me));
     }
     const seen = new Set<string>();

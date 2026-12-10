@@ -609,6 +609,12 @@ await test("an occurrence's insights: every part of this one, oldest first, not 
     assert.deepEqual(meetings.pickInsights(all.filter((i) => i.id.startsWith("w") || i.id === "next"), new Date(start).toISOString(), new Date(end).toISOString()), [], "other weeks' aren't this one's");
     assert.deepEqual(meetings.pickInsights([{ id: "early", endDateTime: new Date(start - 30 * 60_000).toISOString() }], new Date(start).toISOString(), new Date(end).toISOString()), []);
     assert.deepEqual(meetings.pickInsights(null, "", ""), []);
+    // Teams leaves a fresh insight's end unset ("0001-01-01…"): it was made when the call ended.
+    const made = end + 7 * 60_000;
+    assert.deepEqual(
+        meetings.pickInsights([{ id: "fresh", createdDateTime: new Date(made).toISOString(), endDateTime: "0001-01-01T00:00:00Z" }], new Date(start).toISOString(), new Date(end).toISOString()),
+        [{ id: "fresh", ended: made }],
+    );
 });
 
 await test("a recap's notes and action items, the user's marked, long text clipped", () => {
