@@ -183,6 +183,16 @@ function Test-IsNew($Status) {
     return (Get-StatusCommit $Status) -eq $Commit
 }
 
+function Test-ShipBeforeInstall([string]$Log) {
+    # Older deploy scripts printed the same install line before their in-place mirror.
+    # An old service can still answer after some of those files have already been replaced.
+    if (-not (Test-Path -LiteralPath $Log -PathType Leaf)) { return $false }
+    try { $lines = @(Get-Content -LiteralPath $Log -ErrorAction Stop) }
+    catch { Write-Warning "Couldn't determine the deploy phase from ${Log}: $_"; return $false }
+    return ($lines -match '^>> (Building|Packaging|Staging the new build)\.\.\.$').Count -gt 0 -and
+        ($lines -match '^>> Installing to ').Count -eq 0
+}
+
 function Wait-NewService {
     # True once a running service reports the new build.
     $deadline = (Get-Date).AddSeconds($HealthSeconds)
@@ -359,7 +369,7 @@ try {
     }
 
     $old = Get-ServiceStatus
-    if ($code -ne 0 -and $old -and -not (Test-IsNew $old)) {
+    if ($code -ne 0 -and $old -and -not (Test-IsNew $old) -and ($IsRelease -or $code -eq 3 -or (Test-ShipBeforeInstall $DeployOut))) {
         # It stopped before anything was replaced: the running build stays.
         Reset-Master
         if ($IsRelease -and $code -eq 2) {

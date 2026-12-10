@@ -6,14 +6,15 @@
 .DESCRIPTION
   1. npm run build (unless -NoBuild)
   2. Package with @electron/packager into out\Devis-win32-x64
-  3. If the background service is running, wait until it has no work in flight
+  3. Copy the complete package into a private folder beside the install.
+  4. If the background service is running, wait until it has no work in flight
      (worker turns, reviews, pipeline runs), printing what it's waiting on. The
      window stays open meanwhile, so questions and approvals can be answered.
      Once -NowFile exists (the user clicked Ship now), stop waiting and act as -Force.
-  4. Close the app window (graceful first, then by PID), leaving the service alone.
+  5. Close the app window (graceful first, then by PID), leaving the service alone.
      A window still running from the old ADO PR Ops install folder closes too.
-  5. Stop the service; if new work started in the meantime, wait for it first
-  6. Mirror the package into the install folder
+  6. Stop the service and remaining install processes, then switch the staged folder
+     into place. If new work started in the meantime, wait for it first.
   7. Create/refresh the Start menu shortcut (the app removes the old ADO PR Ops one)
   8. Remove the old ADO PR Ops install folder, if there is one
   9. Launch the app (unless -NoLaunch), which starts a fresh service. It's launched
@@ -21,7 +22,8 @@
      shell's (an agent's shell carries flags like TOOL_SEARCH that would change how
      Copilot runs, until the service next restarts without them).
 
-  User data (reviews, settings, the Workspace) stays in %APPDATA%\ADO PR Ops, untouched:
+  User data (reviews, settings, the Workspace) stays in %APPDATA%\ADO PR Ops (or
+  ADO_PR_OPS_USER_DATA), untouched:
   the app kept that folder's name when it was renamed.
   Exits 3, before anything is replaced, when the work doesn't finish in time.
 
@@ -63,7 +65,6 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $ExeName = 'devis.exe'
 # The app's first install, under its old name: replaced by this one.
 $LegacyRoot = Join-Path $env:LOCALAPPDATA 'Programs\ADO PR Ops'
-$LegacyExeName = 'ado-pr-ops.exe'
 
 Push-Location $RepoRoot
 try {
@@ -85,7 +86,8 @@ finally {
 }
 
 # ---- the background service: let its work finish before anything is replaced ----
-$serviceInfoPath = Join-Path $env:APPDATA 'ADO PR Ops\service.json'
+$dataDir = if ($env:ADO_PR_OPS_USER_DATA) { $env:ADO_PR_OPS_USER_DATA } else { Join-Path $env:APPDATA 'ADO PR Ops' }
+$serviceInfoPath = Join-Path $dataDir 'service.json'
 
 function Get-AppServiceStatus {
     # The running service's status, or $null when none answers.
@@ -112,7 +114,6 @@ function Test-ShipNow {
 function Wait-AppServiceIdle {
     # Waits until the service has no work in flight (or is gone), or until the user asks to ship now.
     # Exits 3 when it takes too long: nothing was replaced.
-    $deadline = (Get-Date).AddMinutes($WaitMinutes)
     $last = ''
     while ($true) {
         if (Test-ShipNow) { return }
@@ -131,75 +132,54 @@ function Wait-AppServiceIdle {
     }
 }
 
-$service = Get-AppServiceStatus
-if ($service) {
-    if ($Force) { Write-Host '>> Stopping the background service now (-Force)...' }
-    else {
-        Write-Host '>> Letting the background service finish its work...'
-        Wait-AppServiceIdle
-    }
-}
-
-$installRoot = [IO.Path]::GetFullPath($Dest).TrimEnd('\') + '\'
-$legacyInstallRoot = [IO.Path]::GetFullPath($LegacyRoot).TrimEnd('\') + '\'
-$servicePid = if ($service) { [int]$service.pid } else { 0 }
-# The service runs the same executable, so leave it out: it's stopped below, once its work is done.
-# A window from the old install (the app's first name) closes too, or it would restart its old service.
-$running = @(Get-CimInstance Win32_Process -Filter "Name = '$ExeName' OR Name = '$LegacyExeName'" |
-    Where-Object { $_.ExecutablePath -and
-        ($_.ExecutablePath.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase) -or
-         $_.ExecutablePath.StartsWith($legacyInstallRoot, [StringComparison]::OrdinalIgnoreCase)) -and
-        $_.ProcessId -ne $servicePid -and $_.ParentProcessId -ne $servicePid })
-if ($running.Count) {
-    Write-Host '>> Closing the running app...'
-    foreach ($proc in $running) {
-        $p = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
-        # Closing the main window takes its helper processes down with it, so one may exit mid-loop.
-        try { if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero) { [void]$p.CloseMainWindow() } } catch { }
-    }
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline -and @($running | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }).Count) {
-        Start-Sleep -Milliseconds 500
-    }
-    foreach ($proc in $running) {
-        if (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue) {
-            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+function Install-AppPackage([string]$Package, [string]$Destination, [scriptblock]$StopApp) {
+    $target = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
+    if (-not [IO.Path]::GetDirectoryName($target)) { throw "Expected an install folder, not a drive root: $Destination" }
+    if ([IO.Directory]::Exists($target) -and -not [IO.File]::Exists((Join-Path $target 'devis.exe')) -and
+        (Get-ChildItem -LiteralPath $target -Force | Select-Object -First 1)) { throw "Not an existing Devis install: $target" }
+    $id = [guid]::NewGuid().ToString('N')
+    $stage = "$target.staging-$id"
+    $retired = "$target.retired-$id"
+    [void][IO.Directory]::CreateDirectory($stage)
+    try {
+        Write-Host '>> Staging the new build...'
+        robocopy $Package $stage /E /NFL /NDL /NJH /NJS /NP /R:3 /W:1 | Out-Host
+        if ($LASTEXITCODE -ge 8) { throw "Staging the package failed (robocopy exit $LASTEXITCODE). The install was not changed." }
+        if (-not [IO.File]::Exists((Join-Path $stage 'devis.exe'))) { throw 'The staged package has no devis.exe.' }
+        & $StopApp
+        $hadInstall = [IO.Directory]::Exists($target)
+        if ($hadInstall) { [IO.Directory]::Move($target, $retired) }
+        # Also the updater's boundary between a pre-install failure and one requiring rollback.
+        Write-Host ">> Installing to $target"
+        try { [IO.Directory]::Move($stage, $target) }
+        catch {
+            if ($hadInstall) { [IO.Directory]::Move($retired, $target) }
+            throw
+        }
+        if ($hadInstall) {
+            try { Remove-Item -LiteralPath $retired -Force -Recurse }
+            catch { Write-Warning "Installed the new build, but couldn't remove ${retired}: $_" }
+        }
+    } finally {
+        if ([IO.Directory]::Exists($stage)) {
+            try { Remove-Item -LiteralPath $stage -Force -Recurse }
+            catch { Write-Warning "Couldn't remove staging folder ${stage}: $_" }
         }
     }
 }
 
-# The window is gone, so nothing restarts the service now. Stop it, once more waiting out any work that just started.
-$unanswered = 0
-while ($true) {
-    $service = Get-AppServiceStatus
-    if (-not $service) { break }
-    Write-Host '>> Stopping the background service...'
-    $body = if ($Force) { '{}' } else { '{"whenIdle":true}' }
-    $accepted = $false
-    try {
-        Invoke-RestMethod -Method Post -Uri "$($service.url)api/service/stop" -ContentType 'application/json' -Body $body -TimeoutSec 10 | Out-Null
-        $accepted = $true
-    } catch {
-        $code = 0
-        try { $code = [int]$_.Exception.Response.StatusCode } catch { }
-        if ($code -eq 409) { Wait-AppServiceIdle; continue }
-    }
-    if (-not $accepted -and -not $Force) {
-        # No clear answer: it may be busy, so never force it. Ask again, then give up without replacing anything.
-        $unanswered++
-        if ($unanswered -lt 3) { Start-Sleep -Seconds 5; continue }
-        throw "The background service (PID $($service.pid)) didn't answer the stop request. Nothing was replaced. Rerun later, or with -Force to stop it now."
-    }
-    $deadline = (Get-Date).AddSeconds(30)
-    while ((Get-Date) -lt $deadline -and (Get-Process -Id $service.pid -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 250 }
-    if (Get-Process -Id $service.pid -ErrorAction SilentlyContinue) { Stop-Process -Id $service.pid -Force -ErrorAction SilentlyContinue }
-    break
+$stopScript = Join-Path $RepoRoot 'build\stop-devis.ps1'
+Install-AppPackage $packaged $Dest {
+    $deadline = (Get-Date).AddMinutes($WaitMinutes)
+    do {
+        if (-not $Force) { Wait-AppServiceIdle }
+        Write-Host '>> Closing Devis and its background service...'
+        & $stopScript -InstallDir $Dest -LegacyInstallDir $LegacyRoot -Force:$Force | Out-Host
+        $code = $LASTEXITCODE
+        if ($code -notin 0, 2) { throw "Could not stop the install processes (exit $code). No files were replaced." }
+        if ($code -eq 2 -and (Get-Date) -ge $deadline -and -not (Test-ShipNow)) { exit 3 }
+    } while ($code -eq 2)
 }
-
-Write-Host ">> Installing to $Dest"
-New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-robocopy $packaged $Dest /MIR /NFL /NDL /NJH /NJS /NP /R:3 /W:1 | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "robocopy failed (exit $LASTEXITCODE)" }
 $global:LASTEXITCODE = 0
 
 $exe = Join-Path $Dest $ExeName
@@ -208,7 +188,7 @@ $shortcut = Start-Process -FilePath $exe -ArgumentList '--install-shortcut' -Wai
 if ($shortcut.ExitCode -ne 0) { throw "Shortcut install failed (exit $($shortcut.ExitCode))" }
 
 # The app's first install, under its old name, is replaced by this one. Its data folder isn't touched.
-if ((Test-Path -LiteralPath $LegacyRoot) -and $legacyInstallRoot -ne $installRoot) {
+if ((Test-Path -LiteralPath $LegacyRoot) -and [IO.Path]::GetFullPath($LegacyRoot).TrimEnd('\') -ne [IO.Path]::GetFullPath($Dest).TrimEnd('\')) {
     Write-Host ">> Removing the old install at $LegacyRoot"
     try { Remove-Item -LiteralPath $LegacyRoot -Recurse -Force }
     catch { Write-Warning "Couldn't remove all of $LegacyRoot ($($_.Exception.Message)). Delete it once nothing uses it." }

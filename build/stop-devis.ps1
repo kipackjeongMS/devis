@@ -20,6 +20,9 @@
 .PARAMETER InstallDir
   The Devis install folder.
 
+.PARAMETER LegacyInstallDir
+  Optional previous install folder. A source deploy also closes Devis running under its old name.
+
 .PARAMETER WaitMinutes
   How long to wait for work in flight. 0, the default, checks once.
 
@@ -36,7 +39,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$InstallDir,
     [int]$WaitMinutes = 0,
-    [switch]$Force
+    [switch]$Force,
+    [string]$LegacyInstallDir
 )
 
 Set-StrictMode -Version Latest
@@ -46,7 +50,8 @@ $ProgressPreference = 'SilentlyContinue'
 $dataDir = if ($env:ADO_PR_OPS_USER_DATA) { $env:ADO_PR_OPS_USER_DATA } else { Join-Path $env:APPDATA 'ADO PR Ops' }
 $serviceInfoPath = Join-Path $dataDir 'service.json'
 # A first install: nothing can run from a folder that isn't there yet.
-if (-not (Test-Path -LiteralPath $InstallDir -PathType Container)) { exit 0 }
+$folders = @(@($InstallDir, $LegacyInstallDir) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
+if (-not $folders.Count) { exit 0 }
 
 function Get-LongPath([string]$Path) {
     # Process paths can keep 8.3 names (KIPACK~1); Get-Item expands them.
@@ -54,7 +59,7 @@ function Get-LongPath([string]$Path) {
     try { return (Get-Item -LiteralPath $Path -Force).FullName } catch { return $Path }
 }
 
-$installRoot = (Get-LongPath ([IO.Path]::GetFullPath($InstallDir))).TrimEnd('\') + '\'
+$installRoots = @($folders | ForEach-Object { (Get-LongPath ([IO.Path]::GetFullPath($_))).TrimEnd('\') + '\' })
 # Setup's caller: an old uninstaller can run from the install folder itself.
 $callerPid = [int](Get-CimInstance Win32_Process -Filter "ProcessId = $PID").ParentProcessId
 
@@ -95,9 +100,12 @@ function Exit-Busy([string[]]$Work) {
 }
 
 function Get-InstallProcess {
-    Get-CimInstance Win32_Process | Where-Object {
-        $_.ProcessId -ne $callerPid -and $_.ExecutablePath -and
-        (Get-LongPath $_.ExecutablePath).StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)
+    foreach ($proc in Get-CimInstance Win32_Process) {
+        if ($proc.ProcessId -eq $callerPid -or -not $proc.ExecutablePath) { continue }
+        $image = Get-LongPath $proc.ExecutablePath
+        foreach ($root in $installRoots) {
+            if ($image.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $proc; break }
+        }
     }
 }
 
@@ -112,7 +120,7 @@ try {
     # The windows. The service runs the same executable, so leave it and its own processes for the next step.
     $servicePid = if ($service) { [int]$service.pid } else { 0 }
     $windows = @(Get-InstallProcess | Where-Object {
-        $_.Name -eq 'devis.exe' -and $_.ProcessId -ne $servicePid -and $_.ParentProcessId -ne $servicePid
+        $_.Name -in 'devis.exe', 'ado-pr-ops.exe' -and $_.ProcessId -ne $servicePid -and $_.ParentProcessId -ne $servicePid
     })
     foreach ($proc in $windows) {
         $p = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
@@ -160,8 +168,12 @@ try {
     while ($true) {
         $left = @(Get-InstallProcess)
         if (-not $left.Count) { break }
+        if (-not $Force -and (Get-ServiceStatus)) {
+            # A reopened window started another service. Ask it to stop when idle on the next pass.
+            Exit-Busy @('Devis reopened during shutdown')
+        }
         if ((Get-Date) -ge $deadline) {
-            throw "Still running from ${installRoot}: $(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', ')."
+            throw "Still running from $($installRoots -join ', '): $(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', ')."
         }
         $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Milliseconds 500
