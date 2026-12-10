@@ -58,6 +58,12 @@ async function inPage() {
     };
     const messages = [];
     const stops = [];
+    const pr = (prId, unresolved, isDraft) => ({
+        taskId: "task", org: "example", prId, source: "user", linkedAt: at, hidden: false, unresolved, checks: null,
+        snapshot: { project: "project", repoId: "repo", repo: "A-long-repository-name-for-a-narrow-task-pane",
+            title: "Report build results to the team", status: "active", isDraft, reviewers: [] },
+    });
+    const prs = [pr(12345678, 2, true), pr(12345679, 0, true), pr(12345680, 1, false)];
     const task = {
         id: "task", title: "Worker workspace", folder: "C:\\Tasks\\IDE actions",
         org: null, project: null, workItem: null, status: "open", createdAt: at, updatedAt: at,
@@ -74,7 +80,9 @@ async function inPage() {
         switch (url.pathname) {
             case "/api/models": data = { models: [] }; break;
             case "/api/jarvis/statuses": data = { statuses: [], hasMore: false }; break;
-            case "/api/jarvis/task-prs": data = { prs: [], syncedAt: null }; break;
+            case "/api/jarvis/task-prs": data = { prs, syncedAt: at }; break;
+            case "/api/jarvis/pr-comments":
+            case "/api/jarvis/pr-builds": data = { prs: [], auto: false }; break;
             case "/api/jarvis/artifacts": data = { artifacts: [], dir: "C:\\Artifacts" }; break;
             case "/api/jarvis/workers/log": data = { messages: [] }; break;
             case "/api/jarvis/workers/commands": data = { commands: [] }; break;
@@ -108,6 +116,19 @@ async function inPage() {
     await new Promise(requestAnimationFrame);
     check("worker tabs separate visible names from stable IDs", document.querySelector('[data-tab="birch-id"] .wname').textContent === "worker-2" &&
         document.querySelector('[data-tab="birch-id"]').title.includes(birch.label));
+    document.querySelector('[data-ltab="prs"]').click();
+    const card = (id) => document.querySelector(`.tpc-pr[data-pr="${id}"]`);
+    await until(() => card(12345678));
+    const draft = card(12345678), quiet = card(12345679), active = card(12345680);
+    for (const width of [320, 220]) {
+        draft.style.width = quiet.style.width = `${width}px`;
+        const meta = draft.querySelector(".tm-pr-meta").getBoundingClientRect();
+        const count = draft.querySelector('[title="2 open comments"]').getBoundingClientRect();
+        check(`comment count stays within the metadata line at ${width}px`, count.width > 0 && count.top >= meta.top && count.bottom <= meta.bottom && count.right <= meta.right + 1);
+        check(`comments alone add no height at ${width}px`, draft.offsetHeight === quiet.offsetHeight && !draft.querySelector(".tm-pr-signals"));
+    }
+    check("no count at zero; mixed signals keep approvals separate from comments", !quiet.querySelector(".tm-sig") &&
+        active.querySelector('.tm-pr-meta [title="1 open comment"]') && active.querySelector('.tm-pr-signals [title="No approvals yet"]'));
     document.querySelector('[data-ltab="validation"]').click();
     const row = () => document.querySelector('[data-key="r:run-finished"]');
     await until(row);
