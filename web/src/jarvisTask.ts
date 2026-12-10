@@ -1504,8 +1504,9 @@ function renderTabs(task: TodayTask): void {
     .map((w) => {
       const s = workerState(shown(w));
       const selected = w.sessionId === m.sessionId;
-      return `<button type="button" class="tm-tab tone-${WORKER_TONE[s]}" role="tab" aria-selected="${selected}" data-key="t:${esc(w.sessionId)}" data-tab="${esc(w.sessionId)}" title="${esc(w.label)}&#10;${esc(w.cwd)}">
-          <span class="wdot"></span><span class="wname">${esc(workerName(w.label))}</span><span class="wstate">${esc(WORKER_LABEL[s])}</span>
+      const name = workerName(w.label);
+      return `<button type="button" class="tm-tab tone-${WORKER_TONE[s]}" role="tab" aria-selected="${selected}" aria-label="${esc(`${name}, ${WORKER_LABEL[s]}`)}" data-key="t:${esc(w.sessionId)}" data-tab="${esc(w.sessionId)}" title="${esc(`${WORKER_LABEL[s]}\n${w.label}\n${w.cwd}`)}">
+          <span class="wdot" aria-hidden="true"></span><span class="wname">${esc(name)}</span>
         </button>`;
     })
     .join("");
@@ -1546,7 +1547,7 @@ function renderChatHead(task: TodayTask, w: TodayWorker | undefined, now: number
   }
   m.chatHead.hidden = false;
   const s = workerState(w);
-  const doing = s === "working" && w.activity ? ` · ${w.activity}` : "";
+  const status = [WORKER_LABEL[s], s === "working" && w.activity, agoPhrase(w.updatedAt, now)].filter(Boolean).join(" · ");
   const opening = new Set(["vscode", "vscode-insiders"].filter((ide) => m.openingIde.has(`${w.sessionId}:${ide}`)));
   const changes = task.folder && w.cwd
     ? `title="See what ${esc(w.label)} changed, in its own window"`
@@ -1554,8 +1555,7 @@ function renderChatHead(task: TodayTask, w: TodayWorker | undefined, now: number
   patchHtml(
     m.chatHead,
     `
-    <span class="chat-folder" data-key="folder" title="${esc(w.label)}&#10;${esc(w.cwd)}">${svg("folder")}<span>${esc(workerName(w.label))}</span></span>
-    <span class="chat-state tone-${WORKER_TONE[s]}" data-key="state">${esc(WORKER_LABEL[s] + doing)} · ${esc(agoPhrase(w.updatedAt, now))}</span>
+    <span class="chat-folder tone-${WORKER_TONE[s]}" data-key="folder" title="${esc(`${status}\n${w.label}\n${w.cwd}`)}"><span class="wdot" role="img" aria-label="${esc(status)}"></span><span>${esc(workerName(w.label))}</span></span>
     <span class="chat-actions" data-key="actions">
       <button type="button" class="icon-btn" data-act="remove-worker" title="Remove ${esc(w.label)}" aria-label="Remove ${esc(w.label)}">${svg("trash")}</button>
     </span>

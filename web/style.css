@@ -5425,7 +5425,6 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
 .tone-run > .wdot { box-shadow: 0 0 6px var(--accent-glow); animation: breathe 1.8s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: .45; } }
 .wname { color: var(--text-1); font-family: var(--mono); }
-.wstate { color: var(--tone-text); font-weight: 600; }
 
 /* Needs you: one compact item per ask. The task and who asks on one line, then the ask, answerable here. */
 .need {

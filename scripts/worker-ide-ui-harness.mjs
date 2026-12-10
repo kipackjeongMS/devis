@@ -116,6 +116,18 @@ async function inPage() {
     await new Promise(requestAnimationFrame);
     check("worker tabs separate visible names from stable IDs", document.querySelector('[data-tab="birch-id"] .wname').textContent === "worker-2" &&
         document.querySelector('[data-tab="birch-id"]').title.includes(birch.label));
+    const compactTab = (id, name, state, tone) => {
+        const tab = document.querySelector(`[data-tab="${id}"]`);
+        return tab.innerText.trim() === name && tab.querySelector(".wdot")?.offsetWidth > 0 && tab.classList.contains(`tone-${tone}`) &&
+            tab.getAttribute("aria-label")?.includes(state) && tab.title.includes(state);
+    };
+    const compactHeader = (state) => {
+        const head = document.querySelector(".tm-chat .chat-head");
+        return !head.innerText.includes(state) && head.querySelector('.wdot[role="img"]')?.getAttribute("aria-label")?.includes(state) &&
+            [...head.querySelectorAll("[title]")].some(el => el.title.includes(state));
+    };
+    check("finished worker tabs and header show a dot, not a visible state label",
+        compactTab("birch-id", "worker-2", "Turn done", "ok") && compactHeader("Turn done"));
     document.querySelector('[data-ltab="prs"]').click();
     const card = (id) => document.querySelector(`.tpc-pr[data-pr="${id}"]`);
     await until(() => card(12345678));
@@ -229,7 +241,11 @@ async function inPage() {
 
     atlas.busy = true;
     atlas.state = "working";
+    atlas.activity = "Checking files";
     document.querySelector('[data-tab="atlas-id"]').click();
+    check("tab and header update their accessible state when a worker starts working",
+        compactTab("atlas-id", "atlas", "Working", "run") && compactHeader("Working") &&
+        document.querySelector('.chat-head .wdot').getAttribute("aria-label").includes(atlas.activity));
     const composer = document.querySelector(".chat-compose");
     const stop = composer.querySelector(".chat-stop");
     check("Stop response moves to the composer alongside Queue and Send now", !stop.hidden && stop.getAttribute("aria-label") === "Stop response" &&
