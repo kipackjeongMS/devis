@@ -503,7 +503,8 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     const s = p?.snapshot ?? null;
     const title = s?.title || fb?.title || `Pull request ${prId}`;
     const url = s?.url || fb?.url || "";
-    const meta = s ? [s.repo, `PR ${prId}`].filter(Boolean) : fb ? [fb.repo, `PR ${prId}`].filter(Boolean) : [`${org} · PR ${prId}`];
+    const repo = s ? s.repo : fb ? fb.repo : org;
+    const meta = [repo, `PR ${prId}`].filter(Boolean).join(" · ");
     const branches = s?.sourceRef && s.targetRef ? `${shortBranch(s.sourceRef)} → ${shortBranch(s.targetRef)}` : fb ? shortBranch(fb.branch) : "";
     const when = !s
       ? ""
@@ -515,7 +516,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
             ? `Opened ${agoPhrase(s.created, now)}${s.author ? ` by ${s.author}` : ""}`
             : "";
     const worker = c?.worker || b?.worker;
-    const metaTip = [meta.join(" · "), branches, when, p ? prSourceText(p.source) : "", worker ? `Worker: ${worker}` : ""].filter(Boolean).join("\n");
+    const metaTip = [meta, branches, when, p ? prSourceText(p.source) : "", worker ? `Worker: ${worker}` : ""].filter(Boolean).join("\n");
     // Active is what an open PR is, so only a draft, merged or abandoned one says so.
     const state = p?.snapshot && (p.snapshot.status !== "active" || p.snapshot.isDraft) ? prState(p) : null;
     const chip = (text: string, tone: string): string => `<span class="tm-sig tone-${tone}">${esc(text)}</span>`;
@@ -535,7 +536,9 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
           b && builds.shows(b) && bChip ? iconChip("pipeline", bChip[0], builds.state(b).tone, bChip[1]) : "",
           c && c.state !== "watching" && cChip ? iconChip("chat", cChip[0], STATE[c.state].tone, cChip[1]) : "",
         ];
-    const signals = [...inside, ...(p ? prSignals(p).map(signalHtml) : [])].join("");
+    const prStatus = p ? prSignals(p) : [];
+    const comments = prStatus.find(sig => sig.kind === "comments");
+    const signals = [...inside, ...prStatus.filter(sig => sig.kind !== "comments").map(signalHtml)].join("");
     const canOpen = !!(s?.project && s.repoId);
     // Where the PR came from, its worker, Review now and Unlink sit behind the card's ⋯.
     const more = !!p || !!worker;
@@ -571,7 +574,10 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
               ${url ? `<a class="icon-btn tm-pr-ext" data-act="pr-ext" href="${esc(url)}" target="_blank" rel="noopener" title="Open in Azure DevOps" aria-label="Open PR ${prId} in Azure DevOps">${svg("external")}</a>` : ""}
               ${more ? `<button type="button" class="icon-btn tm-pr-more" data-pr-more aria-haspopup="menu" aria-expanded="false" title="More" aria-label="More for PR ${prId}">${svg("more")}</button>` : ""}
             </div>
-            <p class="tm-pr-meta" title="${esc(metaTip)}">${esc(meta.join(" · "))}</p>
+            <p class="tm-pr-meta" title="${esc(metaTip)}">
+              ${repo ? `<span class="tm-pr-repo">${esc(repo)}</span><span aria-hidden="true">·</span>` : ""}
+              <span>PR ${prId}</span>${comments ? signalHtml(comments) : ""}
+            </p>
             ${signals ? `<div class="tm-pr-signals">${signals}</div>` : ""}
             ${p?.error ? `<p class="tm-muted err">${esc(p.error)}</p>` : ""}
           </div>

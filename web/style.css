@@ -6315,7 +6315,9 @@ select.jv-field { width: 100%; }
 button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
 .tm-pr-ext, .tm-pr-more { flex: none; width: 24px; height: 24px; }
 .tm-pr-more[aria-expanded="true"] { background: var(--fill-hover); color: var(--text-1); }
-.tm-pr-meta { margin: 2px 0 0; overflow: hidden; color: var(--text-3); font: var(--fs-readout)/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.tm-pr-meta { display: flex; align-items: center; gap: 6px; margin: 2px 0 0; color: var(--text-3); font: var(--fs-readout)/18px var(--mono); white-space: nowrap; }
+.tm-pr-repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tm-pr-meta > .tm-sig { flex: none; font-family: var(--font); }
 .tm-pr-signals { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 .tm-sig { color: var(--tone-text); font-size: var(--fs-caption); line-height: 18px; }
 .tm-sig::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: var(--tone); vertical-align: middle; }

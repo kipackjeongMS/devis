@@ -690,6 +690,7 @@ The app finds them itself instead of asking the worker, and checks each one agai
 - **Link PR:** you paste any PR's link.
 - **Rules:** what a worker creates, links or branches from counts only if you opened it after the task started (5 minutes of clock slack). Unlinked PRs stay unlinked until you link them again or ADO links them to the work item. Each PR is linked to a task once; the strongest source is kept.
 - **Kept current:** opening the task reads its PRs, with checks and open comments, at most once a minute; Refresh reads them now. A background pass every 5 minutes keeps Today's chips current for tasks that can have PRs.
+- **PR cards:** the open-comment icon and count sit beside the PR number, not on a row of their own. In a narrow pane the repository name shortens first. With no open comments, the count is hidden.
 - **Worker instructions:** for a work item task, workers are asked to link the work item when they create a PR (`--work-items`), so ADO stays the source of truth.
 - **Elsewhere:** the Lead sees each task's PRs in `devis_today`, the recap prompt lists them, History records links and unlinks, and a removed task's `task.json` names them.
 
