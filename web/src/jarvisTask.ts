@@ -359,7 +359,7 @@ const WORKER_SIDE = "worker:";
 
 export type LeftTab = "status" | "prs" | "validation" | "artifacts";
 const LEFT_TABS: readonly LeftTab[] = ["status", "prs", "validation", "artifacts"];
-const LEFT_TAB_NAMES: Record<LeftTab, string> = { status: "Status", prs: "Pull requests", validation: "Validation", artifacts: "Artifacts" };
+const LEFT_TAB_NAMES: Record<LeftTab, string> = { status: "Details", prs: "Pull requests", validation: "Validation", artifacts: "Artifacts" };
 
 /** The left panel folded away to its tab strip (Ctrl+B, or clicking the open tab): one setting for every task, kept across restarts. */
 const FOLD_KEY = "adoPrOps.taskLeftFolded";
@@ -544,6 +544,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
           </div>
           </div>
           <div class="tm-lmain" id="tm-left-content">
+            <h2 class="tm-lhead" aria-hidden="true"></h2>
             <div class="tm-lpanel" role="tabpanel" id="tm-lp-status" aria-labelledby="tm-lt-status" hidden>
               <div class="tm-facts"></div>
               <form class="tl-post tm-status-form" data-form="status">
@@ -1281,6 +1282,7 @@ function selectLeftTab(tab: LeftTab, focus = false): void {
     button.tabIndex = selected ? 0 : -1;
   }
   for (const name of LEFT_TABS) m.panels[name].hidden = name !== tab;
+  m.dialog.querySelector<HTMLElement>(".tm-lhead")!.textContent = LEFT_TAB_NAMES[tab];
   paintFold();
   if (focus) m.ltabs.querySelector<HTMLElement>(`[data-ltab="${tab}"]`)?.focus();
   // Coming back to Artifacts reads the folder again; a worker may have added something.
