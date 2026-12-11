@@ -3878,33 +3878,8 @@ body[data-feature="jarvis"]:not([data-page="settings"]) #btnLayout:not([hidden])
 .jv-col > .pn.folded { flex: none; }
 .jv-col > .today-status { flex: none; padding: 6px 4px 0; border-top: 0; }
 
-/* A panel's grip: drag it to move the panel, or click it for Move to… */
-.pn-grip {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 18px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--text-3);
-  cursor: grab;
-  touch-action: none;
-}
-.pn-grip svg.ic { width: 14px; height: 14px; }
-.pn-grip:hover { background: rgb(var(--hi) / .07); color: var(--text-1); }
-.pn-grip:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
-@media (hover: hover) and (pointer: fine) {
-  .pn-grip { opacity: 0; transition: opacity var(--t-fast) linear; }
-  .rs-h:hover .pn-grip,
-  .rs-h:focus-within .pn-grip,
-  .chat-head:hover .pn-grip,
-  .chat-head:focus-within .pn-grip,
-  .jarvis-view.editing .pn-grip { opacity: 1; }
-}
-.pn-lifted .pn-grip { opacity: 1; color: var(--accent-text); cursor: grabbing; }
+/* A panel moves by its title bar: drag it, or right-click it for its Move menu. */
+.jarvis-view:not(.flat) :is(.rs-h, .jv-center > .chat > .chat-head) { cursor: grab; user-select: none; touch-action: none; }
 .jarvis-view.pn-sorting,
 .jarvis-view.pn-sorting *,
 .jv-rscroll.pn-sorting,
@@ -3966,6 +3941,63 @@ body[data-feature="jarvis"]:not([data-page="settings"]) #btnLayout:not([hidden])
 .jv-drop.v { width: 0; }
 .jv-drop.v::after { top: 4px; right: auto; bottom: 4px; left: -1.5px; width: 3px; height: auto; }
 .jv-drop.v::before { top: 0; left: -4px; }
+
+/* Tabs: panels sharing one place. The strip sits in the showing tab's header after its fold
+   toggle (whose name it hides); the other tabs' panels are out of view. */
+.pn.pn-off { display: none !important; }
+.pn-in-tabs > .rs-h > .rs-t { flex: none; }
+.pn-in-tabs > .rs-h > .rs-t > :is(.rs-name, .rs-n, .rs-new) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.pn-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
+  align-self: stretch;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pn-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-3);
+  font: 600 12.5px/18px var(--font);
+  white-space: nowrap;
+}
+.pn-tab:hover { color: var(--text-1); }
+.pn-tab:focus-visible { border-radius: 4px; outline: 2px solid var(--focus); outline-offset: -2px; }
+.pn-tab.on { border-bottom-color: var(--accent); color: var(--text-1); }
+.pn-tab.has-needs .pn-tab-name { color: var(--caution); }
+.pn-tab.lifted { opacity: .4; }
+.pn-tab-n { color: var(--text-3); font: 400 12px/18px var(--mono); }
+.pn-tab-n:empty { display: none; }
+.pn-tab-new {
+  display: inline-grid;
+  place-items: center;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  font: 600 11px/16px var(--font);
+}
+.pn-tab-new[hidden] { display: none; }
+/* Over a title bar, a dragged panel joins it as a tab. */
+.rs-h.tab-drop { border-radius: 6px; background: rgb(var(--accent-rgb) / .1); box-shadow: inset 0 0 0 2px rgb(var(--accent-rgb) / .5); }
+.rs-h.tab-drop.no { background: color-mix(in srgb, var(--caution) 10%, transparent); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--caution) 55%, transparent); }
 
 /* The strip on top of a column, with the grip that moves the whole column. */
 .jv-colbar { display: grid; flex: none; place-items: center; height: 16px; }
@@ -4206,10 +4238,10 @@ body[data-feature="jarvis"]:not([data-page="settings"]) #btnLayout:not([hidden])
   border-bottom: 0;
   font: var(--fs-caption)/18px var(--font);
 }
-.jarvis-view:not(.flat) .jv-center > .chat > .chat-head { padding-left: 8px; }
-.jv-center > .chat > .chat-head > .pn-grip { margin-right: -8px; }
-.jarvis-view.flat .jv-center .pn-grip { display: none; }
-.jv-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-1); }
+.jv-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--text-1); text-align: left; }
+.jarvis-view:not(.flat) .jv-who { cursor: grab; }
+.jarvis-view.flat .jv-who { cursor: default; }
+.jv-who:focus-visible { border-radius: 4px; outline: 2px solid var(--focus); outline-offset: 2px; }
 .jv-who svg.ic { flex: none; width: 16px; height: 16px; color: var(--accent); filter: drop-shadow(0 0 6px var(--accent-glow)); }
 .jv-who b { font: 600 var(--fs-subhead)/22px var(--font-display); }
 .jv-watch { min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
@@ -4240,10 +4272,10 @@ body[data-feature="jarvis"]:not([data-page="settings"]) #btnLayout:not([hidden])
 .jv-rscroll { position: relative; flex: 1 1 auto; min-height: 0; padding: 10px 14px 16px; overflow-y: auto; overscroll-behavior: contain; }
 .jarvis-view .today-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* A section: its header (grip, fold toggle, tools) and its body. */
+/* A section: its header (fold toggle, tabs, tools; drag it to move the section) and its body. */
 .rs { position: relative; }
 .rs-h { display: flex; align-items: center; gap: 4px; min-height: 30px; }
-.jarvis-view:not(.flat) .rs-h { flex: none; gap: 2px; height: 34px; padding: 0 6px 0 3px; }
+.jarvis-view:not(.flat) .rs-h { flex: none; gap: 2px; height: 34px; padding: 0 6px 0 10px; }
 .jarvis-view:not(.flat) .rs-b { flex: 1 1 auto; min-height: 0; padding: 0 12px 10px; overflow-y: auto; overscroll-behavior: contain; }
 .jarvis-view:not(.flat) .rs-b:focus { outline: none; }
 .rs-sorting { user-select: none; }
@@ -4729,18 +4761,10 @@ button.rr-main { cursor: pointer; }
   animation: fade-in .22s ease-out;
 }
 .jarvis-view.flat .jv-rail > .today-status { flex: none; padding: 8px 14px; }
-/* In the sheet the sections are plain rows, not cards, and the grip sits in the left gutter so
-   names don't shift when it shows. */
+/* In the sheet the sections are plain rows, not cards; drag one by its header to reorder. */
 .jarvis-view.flat .jv-rscroll { display: flex; flex-direction: column; gap: 6px; }
 .jarvis-view.flat .pn:not(.pn-devis) { flex: none; min-height: 0; overflow: visible; border: 0; border-radius: 0; background: none; }
-.jarvis-view.flat .pn-grip { position: absolute; top: 5px; left: -14px; width: 14px; height: 20px; }
-.jarvis-view.flat .pn-grip:hover { background: none; }
-.jarvis-view.flat .pn-grip svg.ic { width: 12px; height: 12px; }
 .jarvis-view.flat .pn-lifted { opacity: .4; }
-@media (pointer: coarse) {
-  .jarvis-view.flat .pn-grip { position: static; order: 1; width: 32px; height: 30px; }
-  .jarvis-view.flat .pn-grip svg.ic { width: 14px; height: 14px; }
-}
 
 /* ---------- Under 600px: phone width ---------- */
 @media (max-width: 599.98px) {
@@ -4764,12 +4788,10 @@ button.rr-main { cursor: pointer; }
   .rs-t,
   .pp-t,
   .pp-search input,
-  .jarvis-view.flat .pn-grip,
   .ld-item,
   .ld-day,
   .rr2 { min-height: 44px; }
   :is(.jv-rail, .jv-drawer, .jv-tools) .icon-btn { min-width: 44px; min-height: 44px; }
-  .jarvis-view.flat .pn-grip { min-width: 44px; }
 }
 
 .streaming::after { content: "▍"; margin-left: 2px; color: var(--accent); animation: caret 1s steps(2) infinite; }

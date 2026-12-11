@@ -7,8 +7,9 @@
 //              (yours and reviews), Communication, Meetings, S360, the user's own to-dos and a
 //              quick note. Each folds. The
 //              to-dos and note belong to no day; Devis and the workers can read them when asked.
-//   Layout   — every panel, Devis too, moves by its grip (or Alt+arrows) to any place in any
-//              column, and the gaps drag to resize; workspaceGrid.ts does that. On a narrow
+//   Layout   — every panel, Devis too, moves by its title bar (or Alt+arrows) to any place in any
+//              column, a section can be a tab of another's, and the gaps drag to resize;
+//              workspaceGrid.ts does that. On a narrow
 //              window Devis stands alone and the sections are a sheet behind the Overview button.
 //   Drawer   — fills Devis's column, the other columns staying in view: a task (its timeline and
 //              its Copilot workers), Communication (email and Teams chats), Meetings (recaps) or
@@ -72,7 +73,7 @@ import { closeTaskModal, openTaskModal, pruneTaskModalState, reposFromCard, requ
 import { copyReview } from "./reviewPreview.js";
 import { focusValidation } from "./taskValidation.js";
 import { ALL_SECTIONS, PANEL_NAME, isPanelId, isSection as isPanelSection, setNeedsPanel, type PanelId, type Section as PanelSection } from "./workspaceLayout.js";
-import { afterFold, hideGrid, initGrid, isFlat, keyMove, relayout } from "./workspaceGrid.js";
+import { afterFold, hideGrid, initGrid, isFlat, keyMove, relayout, revealPanel } from "./workspaceGrid.js";
 import { meetingDetailHtml, meetingsHtml, meetingsRail, meetingsSig, meetingsSub, pruneMeetingsState, selectMeeting, toggleDay, toggleNote, type MeetingsView } from "./meetingsView.js";
 import { pruneS360State, s360DetailHtml, s360ListHtml, s360Rail, s360Sig, s360Sub, selectS360, toggleS360Group, type S360View } from "./s360View.js";
 import { s360Date, s360Roles, s360TodoKey, slaChip, type S360Item, type S360Need, type S360Status } from "./s360Model.js";
@@ -610,12 +611,11 @@ for (const name of ["ado-inbox", "ado-pr-recency"]) {
 const iconBtn = (act: string, name: IconName, label: string): string =>
   `<button type="button" class="icon-btn" data-act="${act}" title="${esc(label)}" aria-label="${esc(label)}">${svg(name)}</button>`;
 
-/** A section: a grip to move it, a fold toggle with its name and count, its own tools, and its body. */
+/** A section: its header (drag it to move the section; a fold toggle with its name and count, its own tools) and its body. */
 function railSectionHtml(sec: RailSection, tools = ""): string {
   const fold = railFolded.has(sec);
   return `<section class="rs pn${fold ? " folded" : ""}" data-rs="${sec}" data-panel="${sec}" aria-label="${RAIL_NAME[sec]}">
       <div class="rs-h">
-        <button type="button" class="pn-grip" data-act="pn-move" aria-haspopup="menu" aria-label="Move ${RAIL_NAME[sec]}" title="Drag to move · Alt+arrows">${svg("grip")}</button>
         <button type="button" class="rs-t" data-act="rs-fold" aria-expanded="${!fold}" aria-controls="rs-b-${sec}">${svg("chevron")}<span class="rs-name">${RAIL_NAME[sec]}</span><span class="rs-n"></span><span class="rs-new" hidden></span></button>
         ${tools ? `<span class="rs-ha">${tools}</span>` : ""}
       </div>
@@ -649,8 +649,7 @@ function mount(): void {
         stopAction: "lead-stop",
         inputLabel: "Message Devis. Type slash for commands and skills.",
         commands: true,
-        headHtml: `<button type="button" class="pn-grip" data-act="pn-move" aria-haspopup="menu" aria-label="Move Devis" title="Drag to move · Alt+arrows">${svg("grip")}</button>
-          <span class="jv-who">${svg("sparkle")}<b>Devis</b><span class="jv-watch"></span></span>
+        headHtml: `<button type="button" class="jv-who" data-act="pn-move" aria-haspopup="menu" title="Drag to move · Alt+arrows · click for more">${svg("sparkle")}<b>Devis</b><span class="jv-watch"></span></button>
           <button type="button" class="nt-count" data-act="notice-next" title="Go to the next thing that needs you" hidden></button>
           <span class="chat-state tone-idle" hidden></span>`,
       })}
@@ -799,6 +798,9 @@ function mount(): void {
     editButton: document.getElementById("btnLayout") as HTMLButtonElement | null,
     sheetQuery,
     folded: (id: PanelId) => isRailSection(id) && railFolded.has(id),
+    unfold: (id: PanelId) => {
+      if (isRailSection(id) && railFolded.has(id)) setRailFold(id, false);
+    },
     onFlatChange: () => setSheet(false),
   });
 
@@ -930,7 +932,9 @@ function drawerGoBack(): void {
 function setSheet(open: boolean): void {
   if (!root) return;
   if (open && !isFlat()) {
-    root.querySelector<HTMLElement>(`[data-rs="${needsPanelOn() ? "needs" : "tasks"}"] .rs-t`)?.focus({ preventScroll: true });
+    const sec = needsPanelOn() ? "needs" : "tasks";
+    revealPanel(sec);
+    root.querySelector<HTMLElement>(`.pn-tab[data-tab="${sec}"], [data-rs="${sec}"] .rs-t`)?.focus({ preventScroll: true });
     return;
   }
   const was = root.classList.contains("sheet-open");
@@ -952,9 +956,10 @@ function setRailFold(sec: RailSection, fold: boolean): void {
   afterFold();
 }
 
-/** Unfold a section and, on a narrow window, bring the sheet up, so something in it can be shown. */
+/** Unfold a section, bring it to the front of its tabs and, on a narrow window, bring the sheet up, so something in it can be shown. */
 function revealRail(sec: RailSection): void {
   if (railFolded.has(sec)) setRailFold(sec, false);
+  revealPanel(sec);
   if (isFlat() && !root!.classList.contains("sheet-open")) {
     root!.classList.add("sheet-open");
     railButton.setAttribute("aria-expanded", "true");
@@ -3614,8 +3619,8 @@ function onKeydown(e: KeyboardEvent): void {
     target.click();
     return;
   }
-  // Alt+arrows on a panel's header (or its grip) move the panel (a select keeps Alt+Down to open).
-  if (e.altKey && e.key.startsWith("Arrow") && target.closest(".rs-h, .pn-grip") && !(target instanceof HTMLSelectElement)) {
+  // Alt+arrows on a panel's header (its title or a tab) move the panel (a select keeps Alt+Down to open).
+  if (e.altKey && e.key.startsWith("Arrow") && target.closest(".rs-h, .pn-devis > .chat > .chat-head") && !(target instanceof HTMLSelectElement)) {
     const id = target.closest<HTMLElement>("[data-panel]")?.dataset.panel;
     if (isPanelId(id) && keyMove(id, e.key)) e.preventDefault();
     return;

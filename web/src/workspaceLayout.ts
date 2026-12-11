@@ -6,6 +6,9 @@
 //   Panels   — Devis (always there, exactly once) and the sections: eight with the Needs you
 //              panel, seven when what needs you shows in Devis's chat instead (Settings > Workspace).
 //              In a column, open panels share the height by `g` (a flex-grow, 1 when unset).
+//   Tabs     — sections dropped on each other share one place as tabs: the slot's `tabs` lists
+//              them in order and its `id` is the one showing. Devis is never a tab. A slot moves,
+//              folds and sizes as one; a tab can leave it to become a panel of its own again.
 //   Flat     — a window too narrow for the columns shows Devis alone and the sections in one
 //              list behind the Overview button. `flat` is that list's order once the user moves
 //              something there; until then it reads the columns left to right, top to bottom.
@@ -48,11 +51,17 @@ export const isSection = (value: unknown): value is Section => sections().includ
 export const isPanelId = (value: unknown): value is PanelId => value === "devis" || isSection(value);
 
 export interface PanelSlot {
+  /** The panel, or in a tab group the tab that shows. */
   id: PanelId;
   /** Its share of the column's height against the other open panels; 1 when unset. When none of a
    *  column's panels has one (a gap double-clicked), they fit their content instead. */
   g?: number;
+  /** A tab group: two or more sections in tab order, `id` among them. */
+  tabs?: Section[];
 }
+
+/** The panels a slot holds: its tabs, or its one panel. */
+export const slotIds = (p: PanelSlot): PanelId[] => p.tabs ?? [p.id];
 export interface Column {
   /** Its share of the width (all columns' add up to 1), or null for the CSS default. */
   w: number | null;
@@ -112,24 +121,31 @@ export function defaultLayout(): Layout {
 
 export function cloneLayout(l: Layout): Layout {
   return {
-    columns: l.columns.map((c) => ({ w: c.w, panels: c.panels.map((p) => ({ ...p })) })),
+    columns: l.columns.map((c) => ({ w: c.w, panels: c.panels.map((p) => (p.tabs ? { ...p, tabs: [...p.tabs] } : { ...p })) })),
     ...(l.flat ? { flat: [...l.flat] } : {}),
   };
 }
 
-/** The sections in reading order: columns left to right, each top to bottom. */
+/** The sections in reading order: columns left to right, each top to bottom, tabs in their order. */
 export const readingOrder = (l: Layout): Section[] =>
-  l.columns.flatMap((c) => c.panels.map((p) => p.id)).filter(isSection);
+  l.columns.flatMap((c) => c.panels.flatMap(slotIds)).filter(isSection);
 
 /** The sections' order on a narrow window. */
 export const flatOrder = (l: Layout): Section[] => l.flat ?? readingOrder(l);
 
+/** Where the slot that holds a panel is (as itself or as one of its tabs). */
 export function findPanel(l: Layout, id: PanelId): { col: number; row: number } | null {
   for (let col = 0; col < l.columns.length; col++) {
-    const row = l.columns[col]!.panels.findIndex((p) => p.id === id);
+    const row = l.columns[col]!.panels.findIndex((p) => p.id === id || !!p.tabs?.includes(id as Section));
     if (row >= 0) return { col, row };
   }
   return null;
+}
+
+/** The slot that holds a panel. */
+export function slotOf(l: Layout, id: PanelId): PanelSlot | null {
+  const at = findPanel(l, id);
+  return at ? l.columns[at.col]!.panels[at.row]! : null;
 }
 
 const hasDevis = (c: Column): boolean => c.panels.some((p) => p.id === "devis");
@@ -143,7 +159,8 @@ function fixWidths(columns: Column[]): void {
 
 /**
  * Anything read back made whole: unknown panels dropped, each panel once (the first wins),
- * Devis there, sections that went missing put back, empty columns gone, at most four columns.
+ * Devis there and never a tab, tab groups of one undone, sections that went missing put back,
+ * empty columns gone, at most four columns.
  */
 export function normalize(raw: unknown): Layout {
   const src = (raw && typeof raw === "object" ? raw : {}) as { columns?: unknown; flat?: unknown };
@@ -155,10 +172,21 @@ export function normalize(raw: unknown): Layout {
     const slots: PanelSlot[] = [];
     for (const p of Array.isArray(panels) ? panels : []) {
       const id = typeof p === "string" ? p : (p as { id?: unknown } | null)?.id;
-      if (!isPanelId(id) || seen.has(id)) continue;
-      seen.add(id);
+      const rawTabs = p && typeof p === "object" ? (p as { tabs?: unknown }).tabs : undefined;
+      let slot: PanelSlot | null = null;
+      if (Array.isArray(rawTabs) && id !== "devis") {
+        const tabs = [...new Set([...rawTabs, id].filter(isSection))].filter((t) => !seen.has(t));
+        for (const t of tabs) seen.add(t);
+        if (tabs.length > 1) slot = { id: tabs.includes(id as Section) ? (id as Section) : tabs[0]!, tabs };
+        else if (tabs.length) slot = { id: tabs[0]! };
+      } else if (isPanelId(id) && !seen.has(id)) {
+        seen.add(id);
+        slot = { id };
+      }
+      if (!slot) continue;
       const g = typeof p === "object" && p ? Number((p as { g?: unknown }).g) : NaN;
-      slots.push(Number.isFinite(g) && g > 0 ? { id, g: clampG(g) } : { id });
+      if (Number.isFinite(g) && g > 0) slot.g = clampG(g);
+      slots.push(slot);
     }
     const width = typeof w === "number" && Number.isFinite(w) && w > 0 ? w : null;
     if (slots.length) columns.push({ w: width, panels: slots });
@@ -236,21 +264,39 @@ export function isDefault(l: Layout): boolean {
       (c, i) =>
         sameSize(c.w, d.columns[i]!.w) &&
         c.panels.length === d.columns[i]!.panels.length &&
-        c.panels.every((s, j) => s.id === d.columns[i]!.panels[j]!.id && sameSize(s.g, d.columns[i]!.panels[j]!.g))
+        c.panels.every((s, j) => s.id === d.columns[i]!.panels[j]!.id && !s.tabs && sameSize(s.g, d.columns[i]!.panels[j]!.g))
     )
   );
+}
+
+/** Take panel `id` out of its tab group; the tab next to it shows if it was showing. Fewer than two left is no group. */
+function leaveTabs(slot: PanelSlot, id: PanelId): void {
+  const tabs = slot.tabs ?? [];
+  const rest = tabs.filter((t) => t !== id);
+  if (slot.id === id) slot.id = rest[Math.min(tabs.indexOf(id as Section), rest.length - 1)] ?? slot.id;
+  if (rest.length > 1) slot.tabs = rest;
+  else delete slot.tabs;
 }
 
 /**
  * Move a panel to column `col`, `row`th from the top (counted without the panel itself).
  * `col` one past the last column makes a new column there, as wide as the others on average.
- * Its height share stays with it unless it lands in a different column.
+ * Its height share stays with it unless it lands in a different column. A panel in a tab group
+ * takes the whole group along, unless `alone`: then it leaves the group and lands by itself.
  */
-export function movePanel(l: Layout, id: PanelId, col: number, row: number): Layout {
+export function movePanel(l: Layout, id: PanelId, col: number, row: number, alone = false): Layout {
   const next = cloneLayout(l);
   const at = findPanel(next, id);
   if (!at) return next;
-  const [slot] = next.columns[at.col]!.panels.splice(at.row, 1);
+  const own = next.columns[at.col]!.panels[at.row]!;
+  let moved: PanelSlot;
+  if (alone && own.tabs) {
+    leaveTabs(own, id);
+    moved = { id };
+  } else {
+    next.columns[at.col]!.panels.splice(at.row, 1);
+    moved = col === at.col ? own : { id: own.id, ...(own.tabs ? { tabs: own.tabs } : {}) };
+  }
   if (col >= next.columns.length) {
     if (next.columns.length >= MAX_COLUMNS) return cloneLayout(l);
     const widths = next.columns.map((c) => c.w);
@@ -260,8 +306,45 @@ export function movePanel(l: Layout, id: PanelId, col: number, row: number): Lay
     fixWidths(next.columns);
   }
   const target = next.columns[Math.max(0, col)]!.panels;
-  const moved: PanelSlot = col === at.col ? slot! : { id: slot!.id };
   target.splice(Math.max(0, Math.min(target.length, row)), 0, moved);
+  return next;
+}
+
+/**
+ * Make section `id` a tab of the slot that holds `target`, `at`th among its other tabs (last when
+ * unset), and show it. It leaves its own place (or group) first; a panel on its own becomes a
+ * group with it. Already in that group, it just moves along the tabs. Devis takes no part.
+ */
+export function tabInto(l: Layout, id: PanelId, target: PanelId, at?: number): Layout {
+  const next = cloneLayout(l);
+  if (!isSection(id) || !isSection(target)) return next;
+  const from = findPanel(next, id);
+  const to = findPanel(next, target);
+  if (!from || !to) return next;
+  const dest = next.columns[to.col]!.panels[to.row]!;
+  if (from.col === to.col && from.row === to.row) {
+    if (!dest.tabs) return next;
+    const rest = dest.tabs.filter((t) => t !== id);
+    rest.splice(Math.max(0, Math.min(rest.length, at ?? rest.length)), 0, id);
+    dest.tabs = rest;
+    dest.id = id;
+    return next;
+  }
+  const src = next.columns[from.col]!.panels[from.row]!;
+  if (src.tabs) leaveTabs(src, id);
+  else next.columns[from.col]!.panels.splice(from.row, 1);
+  const tabs = dest.tabs ?? [dest.id as Section];
+  tabs.splice(Math.max(0, Math.min(tabs.length, at ?? tabs.length)), 0, id);
+  dest.tabs = tabs;
+  dest.id = id;
+  return next;
+}
+
+/** Show tab `id` in its group. */
+export function showTab(l: Layout, id: PanelId): Layout {
+  const next = cloneLayout(l);
+  const slot = slotOf(next, id);
+  if (slot?.tabs) slot.id = id;
   return next;
 }
 
@@ -279,10 +362,10 @@ export function moveColumn(l: Layout, from: number, to: number): Layout {
 
 /**
  * Move a panel into a new column that ends up `at`th from the left (counted among the
- * other columns, so 0 is the far left and the column count the far right).
+ * other columns, so 0 is the far left and the column count the far right). `alone` as for movePanel.
  */
-export function movePanelToNewColumn(l: Layout, id: PanelId, at: number): Layout {
-  const next = movePanel(l, id, l.columns.length, 0);
+export function movePanelToNewColumn(l: Layout, id: PanelId, at: number, alone = false): Layout {
+  const next = movePanel(l, id, l.columns.length, 0, alone);
   if (next.columns.length <= l.columns.length) return next;
   return moveColumn(next, next.columns.length - 1, at);
 }
@@ -305,7 +388,7 @@ export const columnMin = (c: Column): number => (hasDevis(c) ? MIN.devisCol : MI
 export const minWidth = (l: Layout): number =>
   l.columns.reduce((s, c) => s + columnMin(c), 0) + MIN.sash * Math.max(0, l.columns.length - 1) + MIN.pad * 2;
 
-/** The least height a column's panels need: open ones their minimum, folded ones their header. */
+/** The least height a column's panels need: open ones their minimum, folded ones their header. A tab group counts once. */
 export function columnMinHeight(c: Column, folded: (id: PanelId) => boolean): number {
   const each = c.panels.map((p) => (p.id === "devis" ? MIN.devis : folded(p.id) ? MIN.head : MIN.panel));
   return each.reduce((s, h) => s + h, 0) + MIN.sash * Math.max(0, each.length - 1);
@@ -365,7 +448,11 @@ export function saveLayout(l: Layout): void {
   const plain: Layout = {
     columns: kept.columns.map((c) => ({
       w: c.w === null ? null : Number(c.w.toFixed(4)),
-      panels: c.panels.map((p) => (p.g === undefined ? { id: p.id } : { id: p.id, g: Number(p.g.toFixed(3)) })),
+      panels: c.panels.map((p) => ({
+        id: p.id,
+        ...(p.g === undefined ? {} : { g: Number(p.g.toFixed(3)) }),
+        ...(p.tabs ? { tabs: [...p.tabs] } : {}),
+      })),
     })),
     ...(kept.flat ? { flat: kept.flat } : {}),
   };

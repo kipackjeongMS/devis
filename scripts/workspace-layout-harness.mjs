@@ -105,4 +105,102 @@ const ids = (layout) => layout.columns.map((c) => c.panels.map((p) => p.id));
     assert.deepEqual(ids(L.normalize(oldDefault))[2], ["tasks", "prs", "meetings", "s360", "comms"]);
 }
 
+// ---- tabs: sections sharing one place ----
+{
+    L.setNeedsPanel(true);
+    const base = L.defaultLayout();
+    // Dropped on another's title, a panel joins it as a tab and shows; its own place goes.
+    const t1 = L.tabInto(base, "comms", "tasks");
+    assert.deepEqual(ids(t1), [["needs", "todos", "note"], ["devis"], ["comms", "prs", "meetings", "s360"]]);
+    assert.deepEqual(t1.columns[2].panels[0], { id: "comms", g: 1.1, tabs: ["tasks", "comms"] }, "the group keeps the target's height share");
+    assert.equal(base.columns[2].panels[0].tabs, undefined, "the layout given is left alone");
+    assert.equal(L.isDefault(t1), false);
+    // From another column, at a place among the tabs.
+    const t2 = L.tabInto(t1, "note", "comms", 1);
+    assert.deepEqual(ids(t2)[0], ["needs", "todos"]);
+    assert.deepEqual(t2.columns[2].panels[0].tabs, ["tasks", "note", "comms"]);
+    assert.equal(t2.columns[2].panels[0].id, "note");
+    // Along its own tabs it just moves, and shows.
+    const t3 = L.tabInto(t2, "tasks", "note", 2);
+    assert.deepEqual(t3.columns[2].panels[0].tabs, ["note", "comms", "tasks"]);
+    assert.equal(t3.columns[2].panels[0].id, "tasks");
+    // Into another group: it leaves its own, and the tab beside it shows there.
+    const t4 = L.tabInto(L.tabInto(t2, "prs", "needs"), "note", "needs", 0);
+    assert.deepEqual(t4.columns[0].panels[0], { id: "note", g: 1, tabs: ["note", "needs", "prs"] });
+    assert.deepEqual(t4.columns[2].panels[0], { id: "comms", g: 1.1, tabs: ["tasks", "comms"] });
+    // Devis is never a tab, nor takes one.
+    assert.deepEqual(L.tabInto(base, "devis", "tasks"), base);
+    assert.deepEqual(L.tabInto(base, "tasks", "devis"), base);
+
+    // A tab is found where its group is.
+    assert.deepEqual(L.findPanel(t2, "tasks"), { col: 2, row: 0 });
+    assert.equal(L.slotOf(t2, "comms"), t2.columns[2].panels[0]);
+    assert.deepEqual(L.slotIds(t2.columns[2].panels[0]), ["tasks", "note", "comms"]);
+    assert.deepEqual(L.slotIds(t2.columns[2].panels[1]), ["prs"]);
+    // Showing a tab changes only which one shows.
+    const shown = L.showTab(t2, "comms");
+    assert.equal(shown.columns[2].panels[0].id, "comms");
+    assert.deepEqual(shown.columns[2].panels[0].tabs, ["tasks", "note", "comms"]);
+    assert.equal(t2.columns[2].panels[0].id, "note");
+    // The narrow window's list has every section, tabs in their order.
+    assert.deepEqual(L.readingOrder(t2), ["needs", "todos", "tasks", "note", "comms", "prs", "meetings", "s360"]);
+    assert.deepEqual(L.flatOrder(t2), L.readingOrder(t2));
+
+    // Taken out, a tab lands by itself; a group of one is no group.
+    const out = L.movePanel(t1, "comms", 2, 1, true);
+    assert.deepEqual(ids(out)[2], ["tasks", "comms", "prs", "meetings", "s360"]);
+    assert.deepEqual(out.columns[2].panels[0], { id: "tasks", g: 1.1 });
+    assert.deepEqual(out.columns[2].panels[1], { id: "comms" });
+    // Taking out the tab that shows, the one beside it shows.
+    const out2 = L.movePanel(t2, "note", 0, 2, true);
+    assert.deepEqual(out2.columns[2].panels[0], { id: "comms", g: 1.1, tabs: ["tasks", "comms"] });
+    assert.deepEqual(ids(out2)[0], ["needs", "todos", "note"]);
+    // Otherwise the group moves as one: in its column with its height share, across without it.
+    const down = L.movePanel(t1, "tasks", 2, 2);
+    assert.deepEqual(ids(down)[2], ["prs", "meetings", "comms", "s360"]);
+    assert.deepEqual(down.columns[2].panels[2], { id: "comms", g: 1.1, tabs: ["tasks", "comms"] });
+    const across = L.movePanel(t1, "tasks", 0, 3);
+    assert.deepEqual(ids(across), [["needs", "todos", "note", "comms"], ["devis"], ["prs", "meetings", "s360"]]);
+    assert.deepEqual(across.columns[0].panels[3], { id: "comms", tabs: ["tasks", "comms"] });
+    // A tab to a new column goes alone when asked to.
+    const fresh = L.movePanelToNewColumn(t1, "tasks", 0, true);
+    assert.deepEqual(ids(fresh), [["tasks"], ["needs", "todos", "note"], ["devis"], ["comms", "prs", "meetings", "s360"]]);
+    assert.equal(fresh.columns[3].panels[0].tabs, undefined);
+
+    // Read back, a group keeps its tabs and the one that shows.
+    const back = L.normalize(JSON.parse(JSON.stringify(t2)));
+    assert.deepEqual(ids(back), ids(t2));
+    assert.deepEqual(back.columns[2].panels[0], { id: "note", g: 1.1, tabs: ["tasks", "note", "comms"] });
+    // Made whole: each section once, no Devis or unknowns among tabs, groups of one undone,
+    // the first tab showing when the one named isn't there, Devis never a group.
+    const raw = {
+        columns: [
+            {
+                w: 0.3,
+                panels: [
+                    { id: "tasks", tabs: ["tasks", "prs", "devis", "bogus", "prs"], g: 2 },
+                    { id: "prs" },
+                    { id: "comms", tabs: ["comms"] },
+                    { id: "gone", tabs: ["todos", "note"] },
+                ],
+            },
+            { w: 0.7, panels: [{ id: "devis", tabs: ["meetings", "s360"] }, { id: "meetings", tabs: ["meetings", "tasks"] }] },
+        ],
+    };
+    const fixed = L.normalize(raw);
+    assert.deepEqual(ids(fixed), [["tasks", "comms", "needs", "todos"], ["devis", "meetings", "s360"]]);
+    assert.deepEqual(fixed.columns[0].panels[0], { id: "tasks", tabs: ["tasks", "prs"], g: 2 });
+    assert.deepEqual(fixed.columns[0].panels[1], { id: "comms" });
+    assert.deepEqual(fixed.columns[0].panels[3], { id: "todos", tabs: ["todos", "note"] });
+    assert.deepEqual(fixed.columns[1].panels[0], { id: "devis" });
+    assert.deepEqual(fixed.columns[1].panels[1], { id: "meetings" });
+
+    // Without the Needs you panel, it leaves its group too.
+    L.setNeedsPanel(false);
+    const noNeeds = L.normalize({ columns: [{ w: 0.5, panels: [{ id: "needs", tabs: ["needs", "tasks"] }] }, { w: 0.5, panels: [{ id: "devis" }] }] });
+    assert.deepEqual(noNeeds.columns[0].panels[0], { id: "tasks" });
+    assert.equal(L.readingOrder(noNeeds).includes("needs"), false);
+    L.setNeedsPanel(true);
+}
+
 console.log("workspace-layout harness: ok");

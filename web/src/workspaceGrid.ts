@@ -1,20 +1,22 @@
 // Puts the Workspace's panels on screen as the layout says (workspaceLayout.ts), and lets the
 // user rearrange them.
 //   Columns     — side by side; the panels in a column share its height and scroll on their own.
-//                 Drag a panel by its grip to another place or column, or a whole column by the
-//                 grip on top of it. Drag a panel to the gap between two columns (or a column
+//                 Drag a panel by its title bar to another place or column, or a whole column by
+//                 the grip on top of it. Drag a panel to the gap between two columns (or a column
 //                 edge) and a ghosted new column opens there; drop to create it (four at most).
 //                 Drag the gap between two panels or two columns to resize
 //                 them; double-click it to even them out again. Alt+arrows on a panel's header
-//                 (or a column's grip) move it, and the grip's menu has the same moves.
-//   Edit layout — the titlebar button. The grips stay in view, a strip on the right takes a
+//                 (or a column's grip) move it, and the header's right-click menu has the same moves.
+//   Tabs        — drop a section on another's title bar and the two share its place as tabs. Drag
+//                 a tab along the strip to reorder it, or away to make it a panel of its own again.
+//   Edit layout — the titlebar button. The column grips stay in view, a strip on the right takes a
 //                 panel to a new column (four at most), and Done (or Esc) drops columns left empty.
 //   Flat        — a window too narrow for the columns: Devis alone, and the sections in one list
 //                 in the Overview sheet, ordered on their own.
 // The panels are jarvis.ts's. They're moved, never re-rendered, so what's in them stays put.
 import { el } from "./dom.js";
 import { icon } from "./icons.js";
-import { closeContextMenu, openContextMenu, type ContextMenuEntry } from "./contextMenu.js";
+import { closeContextMenu, menuPoint, openContextMenu, type ContextMenuEntry } from "./contextMenu.js";
 import { toast } from "./toast.js";
 import {
   MAX_COLUMNS,
@@ -37,9 +39,14 @@ import {
   pruneEmpty,
   readLayout,
   saveLayout,
+  showTab,
+  slotIds,
+  slotOf,
+  tabInto,
   type Column,
   type Layout,
   type PanelId,
+  type PanelSlot,
   type Section,
 } from "./workspaceLayout.js";
 
@@ -58,12 +65,16 @@ export interface GridHost {
   /** A window this narrow is always flat. */
   sheetQuery: MediaQueryList;
   folded: (id: PanelId) => boolean;
+  /** Open a folded section: a tab picked, or dropped into a group, shows its content. */
+  unfold: (id: PanelId) => void;
   /** The columns gave way to the flat list, or came back. */
   onFlatChange: (flat: boolean) => void;
 }
 
-/** How far the pointer goes on a grip before it's a drag rather than a click. */
+/** How far the pointer goes on a title bar or grip before it's a drag rather than a click. */
 const DRAG_PX = 4;
+/** How far inside a title bar's top and bottom edges the pointer must be to drop a panel there as a tab. */
+const TAB_INSET = 6;
 /** One arrow key on a gap between panels or columns. */
 const KEY_STEP = 24;
 /** How near a column edge or the gap between two columns the pointer must be to offer a new column there. */
@@ -84,7 +95,11 @@ const bars = new WeakMap<HTMLElement, HTMLElement>();
 const slotPool: HTMLElement[] = [];
 const vsashPool: HTMLElement[] = [];
 const hsashPool: HTMLElement[] = [];
-/** When a drag last ended: the click that follows it isn't a click on the grip. */
+/** The tab strips, one per tab group, each in the header of the tab that shows. */
+const stripPool: HTMLElement[] = [];
+/** One tab per section, moved into whichever strip its group has. */
+const tabBtns = new Map<Section, HTMLButtonElement>();
+/** When a drag last ended: the click that follows it isn't a click on what was dragged. */
 let dragEndedAt = 0;
 
 /** Every panel, placed or not: one the layout leaves out (Needs you, with what needs you in Devis's chat) is out of the page. */
@@ -93,6 +108,8 @@ const panelEl = (id: PanelId): HTMLElement => panels.get(id) ?? host.root.queryS
 const isOpen = (id: PanelId): boolean => id === "devis" || !host.folded(id);
 const panelMin = (id: PanelId): number => (id === "devis" ? MIN.devis : MIN.panel);
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+/** What a slot is called: its panel, or its tabs' names. */
+const slotName = (p: PanelSlot): string => slotIds(p).map((id) => PANEL_NAME[id]).join(" + ");
 
 export const isFlat = (): boolean => flat;
 export const isEditing = (): boolean => editing;
@@ -103,7 +120,8 @@ export function initGrid(h: GridHost): void {
   layout = readLayout();
   editbar = el(`<div class="jv-editbar" role="toolbar" aria-label="Edit layout" hidden>
       ${icon("layout")}<b>Editing layout</b>
-      <span class="muted">${icon("grip")}Drag panels or columns by their grips</span>
+      <span class="muted">${icon("grip")}Drag panels by their titles, onto another's title for tabs</span>
+      <span class="muted">· Columns by their grips</span>
       <span class="muted">· Drag the gaps to resize</span>
       <span class="muted">· Alt + arrows</span>
       <span class="jv-editbar-sp"></span>
@@ -119,6 +137,15 @@ export function initGrid(h: GridHost): void {
   host.root.addEventListener("pointerdown", onPointerDown);
   host.root.addEventListener("click", onClick);
   host.root.addEventListener("contextmenu", onContextMenu);
+  host.root.addEventListener("keydown", onTabKey);
+  // A tab shows what its section's title does; the section keeps that up to date.
+  for (const [id, box] of panels) {
+    if (id === "devis") continue;
+    const watch = new MutationObserver(() => paintTab(id));
+    const title = box.querySelector(".rs-t");
+    if (title) watch.observe(title, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
+    watch.observe(box, { attributes: true, attributeFilter: ["class"] });
+  }
   cols.addEventListener("pointerdown", onSashDown);
   cols.addEventListener("dblclick", onSashReset);
   cols.addEventListener("keydown", onSashKey);
@@ -220,7 +247,7 @@ function columnName(c: Column, i: number): string {
   if (c.panels.some((p) => p.id === "devis")) return "Devis's column";
   const [first, ...rest] = c.panels;
   if (!first) return `column ${i + 1}`;
-  return `the column with ${PANEL_NAME[first.id]}${rest.length ? ` and ${rest.length} more` : ""}`;
+  return `the column with ${slotName(first)}${rest.length ? ` and ${rest.length} more` : ""}`;
 }
 
 /** The strip on top of column `col`, with the grip that moves the whole column. */
@@ -280,10 +307,13 @@ export function place(): void {
     const kids: HTMLElement[] = flat ? [] : [colbar(col, i, c)];
     c.panels.forEach((p, j) => {
       if (j) kids.push(hsash(n++, i, j));
-      const pe = panelEl(p.id);
-      if (p.g === undefined) pe.style.removeProperty("--g");
-      else pe.style.setProperty("--g", String(p.g));
-      kids.push(pe);
+      // A tab group: the tab that shows, then the others, out of view until picked.
+      for (const id of [p.id, ...slotIds(p).filter((t) => t !== p.id)]) {
+        const pe = panelEl(id);
+        if (p.g === undefined) pe.style.removeProperty("--g");
+        else pe.style.setProperty("--g", String(p.g));
+        kids.push(pe);
+      }
     });
     if (!c.panels.length) kids.push((slotPool[i] ??= el('<div class="jv-slot">Drag a panel here</div>')));
     if (devis) kids.push(host.layer);
@@ -299,10 +329,79 @@ export function place(): void {
   prune(cols, top);
   for (const [col, kids] of inCols) prune(col, kids);
   prune(host.railScroll, sheet);
+  paintGroups();
 
   addcol.hidden = !(editing && layout.columns.length < MAX_COLUMNS);
   paintSashes();
   restore();
+}
+
+/** A section's tab, made the first time it joins a group. */
+function tabBtn(id: Section): HTMLButtonElement {
+  let b = tabBtns.get(id);
+  if (!b) {
+    b = el<HTMLButtonElement>(
+      `<button type="button" class="pn-tab" role="tab" data-act="pn-tab" data-tab="${id}" aria-controls="rs-b-${id}" title="Drag along the tabs, or away to make it a panel again"><span class="pn-tab-name"></span><span class="pn-tab-n"></span><span class="pn-tab-new" hidden></span></button>`
+    );
+    b.querySelector(".pn-tab-name")!.textContent = PANEL_NAME[id];
+    tabBtns.set(id, b);
+    paintTab(id);
+  }
+  return b;
+}
+
+/** A tab says what its section's title does: the count, the "new" pill, whether something needs you. */
+function paintTab(id: Section): void {
+  const b = tabBtns.get(id);
+  if (!b) return;
+  const box = panelEl(id);
+  const count = box.querySelector(".rs-n")?.textContent ?? "";
+  const pill = box.querySelector<HTMLElement>(".rs-new");
+  const fresh = pill && !pill.hidden ? (pill.textContent ?? "") : "";
+  const n = b.querySelector<HTMLElement>(".pn-tab-n")!;
+  const nw = b.querySelector<HTMLElement>(".pn-tab-new")!;
+  if (n.textContent !== count) n.textContent = count;
+  if (nw.textContent !== fresh) nw.textContent = fresh;
+  if (nw.hidden !== !fresh) nw.hidden = !fresh;
+  b.classList.toggle("has-needs", box.classList.contains("has-needs"));
+}
+
+/**
+ * Each tab group's strip goes in the header of the tab that shows, after its fold toggle; the
+ * other tabs' panels stay out of view. The flat list has no groups: every section shows.
+ */
+function paintGroups(): void {
+  const groups = flat ? [] : layout.columns.flatMap((c) => c.panels.filter((p) => p.tabs));
+  const off = new Set<PanelId>();
+  const lead = new Set<PanelId>();
+  groups.forEach((g, k) => {
+    lead.add(g.id);
+    const strip = (stripPool[k] ??= el('<div class="pn-tabs" role="tablist"></div>'));
+    const label = `${g.tabs!.map((id) => PANEL_NAME[id]).join(", ")} tabs`;
+    if (strip.getAttribute("aria-label") !== label) strip.setAttribute("aria-label", label);
+    const tabs = g.tabs!.map((id) => {
+      const on = id === g.id;
+      if (!on) off.add(id);
+      const b = tabBtn(id);
+      b.setAttribute("aria-selected", String(on));
+      b.tabIndex = on ? 0 : -1;
+      b.classList.toggle("on", on);
+      return b;
+    });
+    order(strip, tabs);
+    prune(strip, tabs);
+    const head = panelEl(g.id).querySelector<HTMLElement>(".rs-h");
+    const title = head?.querySelector<HTMLElement>(".rs-t");
+    if (head && title && title.nextElementSibling !== strip) put(head, strip, title.nextElementSibling);
+  });
+  for (const strip of stripPool.slice(groups.length)) strip.remove();
+  for (const [id, box] of panels) {
+    if (id === "devis") continue;
+    box.classList.toggle("pn-off", off.has(id));
+    box.classList.toggle("pn-in-tabs", lead.has(id));
+  }
+  // Devis's title opens its Move menu with columns; in the flat list there's nothing to move it to.
+  for (const b of host.root.querySelectorAll<HTMLElement>('.pn-devis [data-act="pn-move"]')) b.tabIndex = flat ? -1 : 0;
 }
 
 /** Gaps with no open panel on one side have nothing to resize. */
@@ -317,7 +416,7 @@ function paintSashes(): void {
       const inert = !above || !below;
       sash.classList.toggle("inert", inert);
       sash.tabIndex = inert ? -1 : 0;
-      sash.setAttribute("aria-label", `Resize ${PANEL_NAME[c.panels[row - 1]!.id]} and ${PANEL_NAME[p.id]}`);
+      sash.setAttribute("aria-label", `Resize ${slotName(c.panels[row - 1]!)} and ${slotName(p)}`);
     });
   });
 }
@@ -333,9 +432,11 @@ function paintSizes(): void {
     else col.style.removeProperty("--w");
     col.classList.toggle("sized", c.panels.some((p) => p.g !== undefined));
     for (const p of c.panels) {
-      const pe = panelEl(p.id);
-      if (p.g === undefined) pe.style.removeProperty("--g");
-      else pe.style.setProperty("--g", String(p.g));
+      for (const id of slotIds(p)) {
+        const pe = panelEl(id);
+        if (p.g === undefined) pe.style.removeProperty("--g");
+        else pe.style.setProperty("--g", String(p.g));
+      }
     }
   });
 }
@@ -355,7 +456,7 @@ function announceMove(id: PanelId): void {
   const at = findPanel(layout, id);
   if (!at) return;
   const n = layout.columns[at.col]!.panels.length;
-  announce(`${PANEL_NAME[id]} moved to column ${at.col + 1}, position ${at.row + 1} of ${n}.`);
+  announce(`${slotName(layout.columns[at.col]!.panels[at.row]!)} moved to column ${at.col + 1}, position ${at.row + 1} of ${n}.`);
 }
 
 function refuse(id: PanelId): void {
@@ -387,18 +488,59 @@ function commit(next: Layout, id?: PanelId): void {
   if (id) announceMove(id);
 }
 
-/** Move a panel to column `col`, `row`th from the top, if there's room for it. */
-function tryMove(id: PanelId, col: number, row: number): boolean {
+/**
+ * Move a panel to column `col`, `row`th from the top, if there's room for it. A panel in a tab
+ * group takes the group along, unless `alone`: then it leaves the group.
+ */
+function tryMove(id: PanelId, col: number, row: number, alone = false): boolean {
   const from = findPanel(layout, id);
   if (!from) return false;
-  let next = movePanel(layout, id, col, row);
+  let next = movePanel(layout, id, col, row, alone);
   if (!editing) next = pruneEmpty(next);
-  if (!fits(next, id, col !== from.col)) {
+  if (!fits(next, id, alone || col !== from.col)) {
     refuse(id);
     return false;
   }
   commit(next, id);
   return true;
+}
+
+/** Put a tab drop in place: the tab shows, open, and its new place is announced. */
+function commitTab(next: Layout, id: PanelId): void {
+  host.unfold(id);
+  commit(next);
+  const tabs = slotOf(layout, id)?.tabs;
+  if (!tabs) return;
+  const others = tabs.filter((t) => t !== id).map((t) => PANEL_NAME[t]);
+  announce(`${PANEL_NAME[id]} is tab ${tabs.indexOf(id as Section) + 1} of ${tabs.length}, with ${others.join(", ")}.`);
+}
+
+/** Make section `id` a tab of the slot that holds `target`, if there's room. */
+function tryTab(id: PanelId, target: PanelId): boolean {
+  let next = tabInto(layout, id, target);
+  if (!editing) next = pruneEmpty(next);
+  if (!fits(next, id, true)) {
+    refuse(id);
+    return false;
+  }
+  commitTab(next, id);
+  return true;
+}
+
+/** Show tab `id` in its group, open; `focus` takes the keyboard to it. */
+function pickTab(id: PanelId, focus: boolean): void {
+  const slot = slotOf(layout, id);
+  if (!slot?.tabs) return;
+  host.unfold(id);
+  if (slot.id !== id) commit(showTab(layout, id));
+  if (focus) tabBtns.get(id as Section)?.focus({ preventScroll: true });
+}
+
+/** Bring a section to the front of its tab group, so something in it can be shown. */
+export function revealPanel(id: PanelId): void {
+  if (!host || flat) return;
+  const slot = slotOf(layout, id);
+  if (slot?.tabs && slot.id !== id) commit(showTab(layout, id));
 }
 
 /** Move a section in the flat list so it ends up `to`th from the top. */
@@ -494,9 +636,10 @@ export function keyMove(id: PanelId, key: string): boolean {
   return false;
 }
 
-/** The grip's menu: the moves a drag makes, for the keyboard, touch and anyone who'd rather not drag. */
+/** The header's menu: the moves a drag makes, for the keyboard, touch and anyone who'd rather not drag. */
 export function panelMenu(id: PanelId, x: number, y: number, anchor: HTMLElement): void {
   const entries: ContextMenuEntry[] = [];
+  let title = `Move ${PANEL_NAME[id]}`;
   if (flat) {
     if (!isSection(id)) return;
     const list = flatOrder(layout);
@@ -520,6 +663,8 @@ export function panelMenu(id: PanelId, x: number, y: number, anchor: HTMLElement
   } else {
     const at = findPanel(layout, id);
     if (!at) return;
+    const own = layout.columns[at.col]!.panels[at.row]!;
+    title = `Move ${slotName(own)}`;
     const len = layout.columns[at.col]!.panels.length;
     if (at.row > 0) entries.push({ label: "Move up", icon: "up", run: () => void tryMove(id, at.col, at.row - 1) });
     if (at.row < len - 1) entries.push({ label: "Move down", icon: "down", run: () => void tryMove(id, at.col, at.row + 1) });
@@ -529,10 +674,20 @@ export function panelMenu(id: PanelId, x: number, y: number, anchor: HTMLElement
     if (editing && layout.columns.length < MAX_COLUMNS && len > 1) {
       entries.push({ label: "Move to a new column", icon: "add", run: () => void tryMove(id, layout.columns.length, 0) });
     }
-    if (!editing) entries.push({ label: "Edit layout", icon: "layout", run: () => setEditing(true) });
+    // Tabs: out of its group, under it; or into another panel's place.
+    const tabbing: ContextMenuEntry[] = [];
+    if (own.tabs) tabbing.push({ label: `Take ${PANEL_NAME[id]} out of the tabs`, run: () => void tryMove(id, at.col, at.row + 1, true) });
+    if (isSection(id)) {
+      for (const p of layout.columns.flatMap((c) => c.panels)) {
+        if (p !== own && p.id !== "devis") tabbing.push({ label: `Add ${PANEL_NAME[id]} as a tab of ${slotName(p)}`, run: () => void tryTab(id, p.id) });
+      }
+    }
+    if (tabbing.length) tabbing[0]!.sepBefore = entries.length > 0;
+    entries.push(...tabbing);
+    if (!editing) entries.push({ label: "Edit layout", icon: "layout", sepBefore: tabbing.length > 0, run: () => setEditing(true) });
     if (!isDefault(layout)) entries.push({ label: "Reset layout", icon: "reset", run: resetLayout });
   }
-  openContextMenu(x, y, `Move ${PANEL_NAME[id]}`, entries, () => anchor.isConnected && anchor.focus({ preventScroll: true }));
+  openContextMenu(x, y, title, entries, () => anchor.isConnected && anchor.focus({ preventScroll: true }));
 }
 
 export function resetLayout(): void {
@@ -580,13 +735,13 @@ function applyEditing(on: boolean): void {
   }
 }
 
-/** Edit layout: the grips stay in view and the strip on the right makes new columns. */
+/** Edit layout: the column grips stay in view and the strip on the right makes new columns. */
 export function setEditing(on: boolean): void {
   if (!host || on === editing || (on && flat)) return;
   applyEditing(on);
   place();
   if (on) editbar.querySelector<HTMLElement>('[data-act="layout-done"]')?.focus({ preventScroll: true });
-  announce(on ? "Editing the layout. Drag panels by their grips. Escape or Done when finished." : "Layout saved.");
+  announce(on ? "Editing the layout. Drag panels by their titles, or onto another's title to make tabs. Escape or Done when finished." : "Layout saved.");
 }
 
 function addEmptyColumn(): void {
@@ -613,10 +768,13 @@ function onClick(e: MouseEvent): void {
       return addEmptyColumn();
     case "pn-move": {
       const id = node.closest<HTMLElement>("[data-panel]")?.dataset.panel;
-      if (!isPanelId(id) || performance.now() - dragEndedAt < 400) return;
+      if (flat || !isPanelId(id) || performance.now() - dragEndedAt < 400) return;
       const r = node.getBoundingClientRect();
       return panelMenu(id, r.left, r.bottom + 4, node);
     }
+    case "pn-tab":
+      if (performance.now() - dragEndedAt < 400) return;
+      return pickTab(node.dataset.tab as Section, false);
     case "col-move": {
       if (flat || performance.now() - dragEndedAt < 400) return;
       const r = node.getBoundingClientRect();
@@ -625,7 +783,7 @@ function onClick(e: MouseEvent): void {
   }
 }
 
-/** A right-click on a section's header (or a grip) opens the grip's menu. */
+/** A right-click on a panel's header (or a tab) opens its Move menu; on a column's strip, the column's. */
 function onContextMenu(e: MouseEvent): void {
   const t = e.target as HTMLElement;
   const bar = t.closest<HTMLElement>(".jv-colbar");
@@ -633,99 +791,236 @@ function onContextMenu(e: MouseEvent): void {
     const grip = bar.querySelector<HTMLElement>(".jv-colgrip");
     if (flat || !grip || grip.hidden) return;
     e.preventDefault();
-    return columnMenu(Number(grip.dataset.col), e.clientX, e.clientY, grip);
+    const { x, y } = menuPoint(e, grip);
+    return columnMenu(Number(grip.dataset.col), x, y, grip);
   }
-  const head = t.closest<HTMLElement>(".rs-h, .pn-grip");
+  const head = t.closest<HTMLElement>(".rs-h, .pn-devis > .chat > .chat-head");
   const box = head?.closest<HTMLElement>("[data-panel]");
-  const id = box?.dataset.panel;
-  if (!head || !box || !isPanelId(id) || t.closest("select")) return;
+  const tab = t.closest<HTMLElement>(".pn-tab");
+  const id = tab?.dataset.tab ?? box?.dataset.panel;
+  if (!head || !box || !isPanelId(id) || t.closest("input, textarea, select")) return;
   e.preventDefault();
-  panelMenu(id, e.clientX, e.clientY, box.querySelector<HTMLElement>(".pn-grip") ?? head);
+  const anchor = tab ?? head.querySelector<HTMLElement>('.rs-t, [data-act="pn-move"]') ?? head;
+  const { x, y } = menuPoint(e, anchor);
+  panelMenu(id, x, y, anchor);
+}
+
+/**
+ * What a panel is dragged by: a section's header, or Devis's chat head. Its fold toggle, tabs and
+ * Devis's name drag too; its other buttons and fields don't.
+ */
+function dragHandle(t: HTMLElement): HTMLElement | null {
+  const head = t.closest<HTMLElement>(".rs-h, .pn-devis > .chat > .chat-head");
+  if (!head) return null;
+  const control = t.closest("button, a, input, select, textarea, label, [contenteditable], [role=button]");
+  if (control && head.contains(control) && !control.matches('.rs-t, .pn-tab, [data-act="pn-move"]')) return null;
+  return head;
 }
 
 function onPointerDown(e: PointerEvent): void {
-  const colGrip = (e.target as HTMLElement).closest<HTMLElement>(".jv-colgrip");
+  const t = e.target as HTMLElement;
+  const colGrip = t.closest<HTMLElement>(".jv-colgrip");
   if (colGrip) {
     if (!flat && e.button === 0) dragColumn(e, colGrip, Number(colGrip.dataset.col));
     return;
   }
-  const grip = (e.target as HTMLElement).closest<HTMLElement>(".pn-grip");
-  const box = grip?.closest<HTMLElement>("[data-panel]");
+  const handle = dragHandle(t);
+  const box = handle?.closest<HTMLElement>("[data-panel]");
   const id = box?.dataset.panel;
-  if (!grip || !box || !isPanelId(id) || e.button !== 0) return;
+  if (!handle || !box || !isPanelId(id) || e.button !== 0) return;
+  const tab = t.closest<HTMLElement>(".pn-tab");
+  const tabId = tab?.dataset.tab;
   if (flat) {
-    if (isSection(id)) dragFlat(e, grip, box, id);
-  } else dragColumns(e, grip, box, id);
+    if (isSection(id)) dragFlat(e, handle, box, id);
+  } else if (tab && isSection(tabId)) dragColumns(e, tab, panelEl(tabId), tabId, true);
+  else dragColumns(e, handle, box, id, false);
 }
 
-/** Follow a grip's pointer until it lets go; Esc cancels. `start` runs once it's a drag. */
+/** The click a drag ends with isn't one: it mustn't fold the section or pick the tab it ends on. */
+function swallowClick(): void {
+  const stop = (ev: MouseEvent): void => {
+    ev.stopPropagation();
+    ev.preventDefault();
+  };
+  window.addEventListener("click", stop, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener("click", stop, true), 0);
+}
+
+/**
+ * Follow a press on a title bar or grip until it lets go; Esc cancels. Until the pointer moves a
+ * few pixels it's a click, left to what was pressed; then it's a drag and `start` runs.
+ */
 function track(
   e: PointerEvent,
-  grip: HTMLElement,
+  handle: HTMLElement,
   hooks: { start: () => void; move: (x: number, y: number) => void; end: (commit: boolean) => void }
 ): void {
-  e.preventDefault();
-  grip.setPointerCapture(e.pointerId);
+  const pointer = e.pointerId;
   const sx = e.clientX;
   const sy = e.clientY;
   let dragging = false;
   const move = (ev: PointerEvent): void => {
-    if (!dragging && Math.hypot(ev.clientX - sx, ev.clientY - sy) >= DRAG_PX) {
+    if (ev.pointerId !== pointer) return;
+    if (!dragging) {
+      if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < DRAG_PX) return;
       dragging = true;
+      try {
+        handle.setPointerCapture(pointer);
+      } catch {
+        /* the pointer's already gone: pointerup ends it */
+      }
+      window.getSelection()?.removeAllRanges();
       closeContextMenu();
       hooks.start();
     }
-    if (dragging) hooks.move(ev.clientX, ev.clientY);
+    ev.preventDefault();
+    hooks.move(ev.clientX, ev.clientY);
   };
   const finish = (commit: boolean): void => {
-    grip.removeEventListener("pointermove", move);
-    grip.removeEventListener("pointerup", up);
-    grip.removeEventListener("pointercancel", cancel);
+    document.removeEventListener("pointermove", move, true);
+    document.removeEventListener("pointerup", up, true);
+    document.removeEventListener("pointercancel", cancel, true);
     document.removeEventListener("keydown", onKey, true);
-    if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId);
+    if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
     if (!dragging) return;
     dragEndedAt = performance.now();
     hooks.end(commit);
   };
-  const up = (): void => finish(true);
-  const cancel = (): void => finish(false);
+  const up = (ev: PointerEvent): void => {
+    if (ev.pointerId !== pointer) return;
+    if (dragging) swallowClick();
+    finish(true);
+  };
+  const cancel = (ev: PointerEvent): void => {
+    if (ev.pointerId === pointer) finish(false);
+  };
   const onKey = (ev: KeyboardEvent): void => {
     if (ev.key !== "Escape" || !dragging) return;
     ev.preventDefault();
     ev.stopPropagation();
     finish(false);
+    // The button's still down: its release isn't a click either.
+    const release = (u: PointerEvent): void => {
+      if (u.pointerId !== pointer) return;
+      document.removeEventListener("pointerup", release, true);
+      swallowClick();
+    };
+    document.addEventListener("pointerup", release, true);
   };
-  grip.addEventListener("pointermove", move);
-  grip.addEventListener("pointerup", up);
-  grip.addEventListener("pointercancel", cancel);
+  document.addEventListener("pointermove", move, true);
+  document.addEventListener("pointerup", up, true);
+  document.addEventListener("pointercancel", cancel, true);
   document.addEventListener("keydown", onKey, true);
+}
+
+/** Left and Right (Home, End) along a tab strip show the next tab, as tabs do. */
+function onTabKey(e: KeyboardEvent): void {
+  const tab = (e.target as HTMLElement).closest<HTMLElement>(".pn-tab");
+  if (!tab || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const id = tab.dataset.tab as Section;
+  const tabs = slotOf(layout, id)?.tabs;
+  if (!tabs) return;
+  const i = tabs.indexOf(id);
+  const n = tabs.length;
+  const to =
+    e.key === "ArrowLeft" ? (i + n - 1) % n : e.key === "ArrowRight" ? (i + 1) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+  if (to < 0) return;
+  e.preventDefault();
+  pickTab(tabs[to]!, true);
 }
 
 interface Target {
   next: Layout;
   ok: boolean;
   noop: boolean;
+  /** Dropped on a title bar: it joins that panel's place as a tab. */
+  tab?: boolean;
 }
 
 /**
- * Drag a panel among the columns. A line shows where it lands (amber where there's no room),
- * and, while editing, the strip on the right takes it to a new column.
+ * Drag a panel (or a tab group, by its header) among the columns. A line shows where it lands
+ * (amber where there's no room), and, while editing, the strip on the right takes it to a new
+ * column. Over another section's title bar it joins that one as a tab instead. `tabOnly`: one tab
+ * dragged by its tab, which moves along its strip or leaves the group.
  */
-function dragColumns(e: PointerEvent, grip: HTMLElement, box: HTMLElement, id: PanelId): void {
+function dragColumns(e: PointerEvent, handle: HTMLElement, box: HTMLElement, id: PanelId, tabOnly: boolean): void {
+  const start = slotOf(layout, id);
+  if (!start) return;
+  const out = tabOnly && !!start.tabs;
+  const canTab = isSection(id) && !(start.tabs && !tabOnly);
+  const name = start.tabs && !out ? slotName(start) : PANEL_NAME[id];
+  const lifted = out ? handle : box;
+  const liftClass = out ? "lifted" : "pn-lifted";
   let ghost: HTMLElement | null = null;
+  let label: HTMLElement | null = null;
   let line: HTMLElement | null = null;
+  let tabLine: HTMLElement | null = null;
   let newCol: HTMLElement | null = null;
   let target: Target | null = null;
   let hot: HTMLElement | null = null;
+  let over: HTMLElement | null = null;
   const setHot = (node: HTMLElement | null): void => {
     if (hot === node) return;
     hot?.classList.remove("hot");
     hot = node;
     hot?.classList.add("hot");
   };
+  const setOver = (node: HTMLElement | null): void => {
+    if (over === node) return;
+    over?.classList.remove("tab-drop", "no");
+    over = node;
+    over?.classList.add("tab-drop");
+  };
+
+  /** The title bar under the pointer that takes it as a tab, and where along that group's tabs. */
+  const tabAim = (x: number, y: number, own: PanelSlot): { slot: PanelSlot; head: HTMLElement; at?: number } | null => {
+    if (!canTab) return null;
+    for (const p of layout.columns.flatMap((c) => c.panels)) {
+      if (p.id === "devis" || (p === own && !out)) continue;
+      const head = panelEl(p.id).querySelector<HTMLElement>(":scope > .rs-h");
+      const r = head?.getBoundingClientRect();
+      if (!head || !r || x < r.left || x > r.right || y < r.top + TAB_INSET || y > r.bottom - TAB_INSET) continue;
+      if (!p.tabs) return { slot: p, head };
+      const rects = p.tabs.filter((t) => t !== id).map((t) => tabBtn(t).getBoundingClientRect());
+      const i = rects.findIndex((b) => x < b.left + b.width / 2);
+      return { slot: p, head, at: i < 0 ? rects.length : i };
+    }
+    return null;
+  };
 
   const aim = (x: number, y: number): void => {
     ghost!.style.transform = `translate(${x + 12}px, ${y - 14}px) rotate(-1.2deg)`;
+    const own = slotOf(layout, id)!;
+    const box2 = cols.getBoundingClientRect();
+    const hit = tabAim(x, y, own);
+    if (hit) {
+      line!.hidden = true;
+      newCol!.hidden = true;
+      setHot(null);
+      setOver(hit.head);
+      const same = hit.slot === own;
+      if (hit.slot.tabs) {
+        const rects = hit.slot.tabs.filter((t) => t !== id).map((t) => tabBtn(t).getBoundingClientRect());
+        const edge = hit.at! < rects.length ? rects[hit.at!]!.left - 2 : rects[rects.length - 1]!.right + 2;
+        const hr = hit.head.getBoundingClientRect();
+        tabLine!.style.left = `${edge - box2.left}px`;
+        tabLine!.style.top = `${hr.top - box2.top}px`;
+        tabLine!.style.height = `${hr.height}px`;
+        tabLine!.hidden = false;
+      } else tabLine!.hidden = true;
+      const noop = same && hit.at === own.tabs!.indexOf(id as Section);
+      let next = tabInto(layout, id, hit.slot.id, hit.at);
+      if (!editing) next = pruneEmpty(next);
+      const ok = noop || fits(next, id, true);
+      hit.head.classList.toggle("no", !ok);
+      tabLine!.classList.toggle("no", !ok);
+      label!.textContent = same ? name : `${name} · tab with ${slotName(hit.slot)}`;
+      target = { next, ok, noop, tab: true };
+      return;
+    }
+    setOver(null);
+    tabLine!.hidden = true;
+    label!.textContent = name;
     const from = findPanel(layout, id)!;
     const count = layout.columns.length;
     let col = -1;
@@ -759,9 +1054,9 @@ function dragColumns(e: PointerEvent, grip: HTMLElement, box: HTMLElement, id: P
     }
     const crossing = col !== from.col;
     let row = 0;
-    const box2 = cols.getBoundingClientRect();
     if (col < count) {
-      const others = layout.columns[col]!.panels.filter((p) => p.id !== id).map((p) => panelEl(p.id).getBoundingClientRect());
+      // A tab leaving its group lands beside it, so the group still counts among the places.
+      const others = layout.columns[col]!.panels.filter((p) => out || p !== own).map((p) => panelEl(p.id).getBoundingClientRect());
       const i = others.findIndex((r) => y < r.top + r.height / 2);
       row = i < 0 ? others.length : i;
       const cr = colEls[col]!.getBoundingClientRect();
@@ -772,7 +1067,7 @@ function dragColumns(e: PointerEvent, grip: HTMLElement, box: HTMLElement, id: P
         line!.style.width = `${cr.width}px`;
         setHot(null);
       } else setHot(slotPool[col] ?? null);
-      line!.hidden = !others.length || (!crossing && row === from.row);
+      line!.hidden = !others.length || (!out && !crossing && row === from.row);
       newCol!.hidden = true;
     } else {
       if (gap >= 0) {
@@ -791,38 +1086,43 @@ function dragColumns(e: PointerEvent, grip: HTMLElement, box: HTMLElement, id: P
       }
       line!.hidden = true;
     }
-    const alone = layout.columns[from.col]!.panels.length === 1;
-    const noop = gap >= 0 ? alone && (gap === from.col || gap === from.col + 1) : !crossing && row === from.row;
-    let next = gap >= 0 ? movePanelToNewColumn(layout, id, gap) : movePanel(layout, id, col, row);
+    const single = layout.columns[from.col]!.panels.length === 1;
+    const noop = out ? false : gap >= 0 ? single && (gap === from.col || gap === from.col + 1) : !crossing && row === from.row;
+    let next = gap >= 0 ? movePanelToNewColumn(layout, id, gap, out) : movePanel(layout, id, col, row, out);
     if (!editing) next = pruneEmpty(next);
-    const ok = noop || fits(next, id, crossing);
+    const ok = noop || fits(next, id, crossing || out);
     line!.classList.toggle("no", !ok);
     newCol?.classList.toggle("no", !ok);
     hot?.classList.toggle("no", !ok);
     target = { next, ok, noop };
   };
 
-  track(e, grip, {
+  track(e, handle, {
     start: () => {
-      box.classList.add("pn-lifted");
+      lifted.classList.add(liftClass);
       host.root.classList.add("pn-sorting");
-      ghost = el(`<div class="pn-ghost" aria-hidden="true">${icon("grip")}<span>${PANEL_NAME[id]}</span></div>`);
+      ghost = el(`<div class="pn-ghost" aria-hidden="true">${icon("grip")}<span></span></div>`);
+      label = ghost.querySelector("span");
+      label!.textContent = name;
       document.body.append(ghost);
       line = el('<div class="jv-drop" aria-hidden="true" hidden></div>');
-      cols.append(line);
+      tabLine = el('<div class="jv-drop v" aria-hidden="true" hidden></div>');
       newCol = el(`<div class="jv-newcol" aria-hidden="true" hidden>${icon("add")}<span>New column</span></div>`);
-      cols.append(newCol);
+      cols.append(line, tabLine, newCol);
     },
     move: aim,
     end: (commit) => {
       ghost?.remove();
       line?.remove();
+      tabLine?.remove();
       newCol?.remove();
       hot?.classList.remove("hot", "no");
-      box.classList.remove("pn-lifted");
+      setOver(null);
+      lifted.classList.remove(liftClass);
       host.root.classList.remove("pn-sorting");
       if (!commit || !target || target.noop) return;
       if (!target.ok) return refuse(id);
+      if (target.tab) return commitTab(target.next, id);
       layout = target.next;
       saveLayout(layout);
       place();
@@ -835,7 +1135,7 @@ function dragColumns(e: PointerEvent, grip: HTMLElement, box: HTMLElement, id: P
 function columnLabel(c: Column): string {
   if (c.panels.some((p) => p.id === "devis")) return "Devis's column";
   if (!c.panels.length) return "Empty column";
-  const names = c.panels.slice(0, 2).map((p) => PANEL_NAME[p.id]);
+  const names = c.panels.slice(0, 2).map(slotName);
   return names.join(", ") + (c.panels.length > 2 ? ` +${c.panels.length - 2}` : "");
 }
 
