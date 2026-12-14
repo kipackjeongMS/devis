@@ -1,8 +1,9 @@
-// A drag handle between two side-by-side panels, like the task sheet's task and chat. It sets
+// A drag handle between two side-by-side panels, like the domain sheet's domain and chat. It sets
 // the left panel's share of the width; each panel keeps a minimum, also as the window resizes
-// (the host's CSS clamps the share). The share is saved per kind of view, so every task sheet
+// (the host's CSS clamps the share). The share is saved per kind of view, so every domain sheet
 // opens split the way the last one was left. The arrow keys move it too, Home and End take it
 // to either limit, and a double-click (or Enter) puts it back to the default.
+import { storedItem } from "./renamedStorage.js";
 
 const KEY = "adoPrOps.split.";
 
@@ -36,7 +37,7 @@ export function parseShare(value: string | null): number | null {
 
 export function savedShare(view: string): number | null {
   try {
-    return parseShare(localStorage.getItem(KEY + view));
+    return parseShare(storedItem(KEY + view));
   } catch {
     return null;
   }

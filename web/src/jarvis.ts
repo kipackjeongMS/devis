@@ -3,7 +3,7 @@
 //              keeps its history. "Today so far" is pinned over its thread. With what needs you
 //              set to Devis's chat (Settings > Workspace), it shows in the thread too, as Devis's
 //              own notices written by this page (needsChat.ts).
-//   Sections — the day at a glance: Needs you (by default, its own panel), Tasks, Pull Requests
+//   Sections — the day at a glance: Needs you (by default, its own panel), Domains, Pull Requests
 //              (yours and reviews), Communication, Meetings, S360, the user's own to-dos and a
 //              quick note. Each folds. The
 //              to-dos and note belong to no day; Devis and the workers can read them when asked.
@@ -11,7 +11,7 @@
 //              column, a section can be a tab of another's, and the gaps drag to resize;
 //              workspaceGrid.ts does that. On a narrow
 //              window Devis stands alone and the sections are a sheet behind the Overview button.
-//   Drawer   — fills Devis's column, the other columns staying in view: a task (its timeline and
+//   Drawer   — fills Devis's column, the other columns staying in view: a domain (its timeline and
 //              its Copilot workers), Communication (email and Teams chats), Meetings (recaps) or
 //              S360 (your action items).
 import { getJSON, postJSON, type ApiError } from "./api.js";
@@ -50,7 +50,7 @@ import {
 } from "./needsChat.js";
 import { loadModelCatalog, modelCatalog } from "./modelCatalog.js";
 import { SlashList, commandHint } from "./chatSlash.js";
-import { NOTES_KEPT, composerIntent, noteFromOutcome, pendingShown, type ChatCommand, type ChatNote, type CommandOutcome } from "./taskChatModel.js";
+import { NOTES_KEPT, composerIntent, noteFromOutcome, pendingShown, type ChatCommand, type ChatNote, type CommandOutcome } from "./domainChatModel.js";
 import { SideChat, dropSideChat } from "./sideChat.js";
 import { asideQuestion } from "./sideChatModel.js";
 import { withQuote } from "./chatQuote.js";
@@ -69,10 +69,10 @@ import { attachWorkItemPicker, type WorkItemPicker } from "./workItemPicker.js";
 import { classifyQuery, type WorkItemOption } from "./workItemPickerModel.js";
 import { sendPrsToCopilot } from "./bridge.js";
 import { requestNotifyPermission } from "./notifyWatch.js";
-import { closeTaskModal, openTaskModal, pruneTaskModalState, reposFromCard, requestCardHtml, shipFromCard, submitDraftDecision, updateTaskModal, warnUnsaved, type LeftTab, type TaskModalHost } from "./jarvisTask.js";
+import { closeDomainModal, openDomainModal, pruneDomainModalState, reposFromCard, requestCardHtml, shipFromCard, submitDraftDecision, updateDomainModal, warnUnsaved, type LeftTab, type DomainModalHost } from "./jarvisDomain.js";
 import { copyReview } from "./reviewPreview.js";
-import { focusValidation } from "./taskValidation.js";
-import { ALL_SECTIONS, PANEL_NAME, isPanelId, isSection as isPanelSection, setNeedsPanel, type PanelId, type Section as PanelSection } from "./workspaceLayout.js";
+import { focusValidation } from "./domainValidation.js";
+import { ALL_SECTIONS, PANEL_NAME, isPanelId, isSection as isPanelSection, renamedSection, setNeedsPanel, type PanelId, type Section as PanelSection } from "./workspaceLayout.js";
 import { afterFold, hideGrid, initGrid, isFlat, keyMove, relayout, revealPanel } from "./workspaceGrid.js";
 import { meetingDetailHtml, meetingsHtml, meetingsRail, meetingsSig, meetingsSub, pruneMeetingsState, selectMeeting, toggleDay, toggleNote, type MeetingsView } from "./meetingsView.js";
 import { pruneS360State, s360DetailHtml, s360ListHtml, s360Rail, s360Sig, s360Sub, selectS360, toggleS360Group, type S360View } from "./s360View.js";
@@ -109,7 +109,7 @@ import {
   askPr,
   cardPrs,
   dayStart,
-  groupTasks,
+  groupDomains,
   inService,
   needsItems,
   needTodo,
@@ -123,7 +123,7 @@ import {
   commsNeedWho,
   type CommsNeed,
   serviceKey,
-  taskNeeds,
+  domainNeeds,
   visibleNeeds,
   needLine,
   reconcileNote,
@@ -134,8 +134,8 @@ import {
   prCommentsChip,
   prBuildsChip,
   serviceOptions,
-  taskFolderPreview,
-  taskMeta,
+  domainFolderPreview,
+  domainMeta,
   todayFingerprint,
   devisBannerText,
   devisCanShipNow,
@@ -143,7 +143,7 @@ import {
   type DevisBanner,
   updateBannerText,
   type UpdateBanner,
-  todayHasTasks,
+  todayHasDomains,
   todaySummary,
   validationChip,
   validationChipTitle,
@@ -160,7 +160,7 @@ import {
   type Todo,
   type TodoSource,
   type TodayData,
-  type TodayTask,
+  type TodayDomain,
   type TodayWorker,
   type WorkerRequest,
 } from "./jarvisModel.js";
@@ -222,7 +222,7 @@ const needsPanelOn = (): boolean => needsMode === "panel";
 /** Where a worker's tool requests wait, in the words the start dialogs use. */
 const toolsWait = (): string => (needsPanelOn() ? "wait for you under Needs you" : "wait for your OK in Devis's chat");
 /** What opens in the drawer over Devis. */
-type Drawer = { kind: "task"; taskId: string; tab?: LeftTab } | { kind: "comms" } | { kind: "meetings" } | { kind: "s360" };
+type Drawer = { kind: "domain"; domainId: string; tab?: LeftTab } | { kind: "comms" } | { kind: "meetings" } | { kind: "s360" };
 
 /** The rail's folded sections. */
 const RAIL_FOLD_KEY = "adoPrOps.workspace.railFolded";
@@ -355,8 +355,8 @@ const noticeOutcomes = new Map<string, NoticeOutcome>();
 let leadAbout: { source: string; label: string; context: string } | null = null;
 let needsBody: HTMLElement;
 let needsCount: HTMLElement;
-let tasksBody: HTMLElement;
-let tasksCount: HTMLElement;
+let domainsBody: HTMLElement;
+let domainsCount: HTMLElement;
 let prsBody: HTMLElement;
 let prsCount: HTMLElement;
 let prsSig = "";
@@ -372,10 +372,10 @@ let todosCount: HTMLElement;
 let noteBody: HTMLElement;
 let statusLine: HTMLElement;
 let daySig = "";
-let tasksSig = "";
+let domainsSig = "";
 let overviewSig = "";
 
-// The drawer over Devis: a task, Communication or Meetings. Opening one from another keeps a way back.
+// The drawer over Devis: a domain, Communication or Meetings. Opening one from another keeps a way back.
 let drawer: Drawer | null = null;
 const drawerBack: Drawer[] = [];
 let drawerLayer: HTMLElement;
@@ -431,7 +431,7 @@ function readRailFolded(): Set<RailSection> {
   try {
     const list = JSON.parse(readPref(RAIL_FOLD_KEY, "[]"));
     // Needs you's fold is kept while it shows in Devis's chat instead.
-    if (Array.isArray(list)) return new Set(list.filter((s): s is RailSection => ALL_SECTIONS.includes(s)));
+    if (Array.isArray(list)) return new Set(list.map(renamedSection).filter((s): s is RailSection => ALL_SECTIONS.includes(s as RailSection)));
   } catch {
     /* unreadable: the default */
   }
@@ -487,20 +487,20 @@ export function hideJarvis(): void {
   void flushNote();
 }
 
-/** A task to open once Today has loaded (asked for from another tab, like a task's chain in Pipelines). */
-let pendingTask: { taskId: string; tab?: LeftTab } | null = null;
+/** A domain to open once Today has loaded (asked for from another tab, like a domain's chain in Pipelines). */
+let pendingDomain: { domainId: string; tab?: LeftTab } | null = null;
 
-export function openTaskById(taskId: string, tab?: LeftTab): void {
-  pendingTask = { taskId, tab };
-  if (data) openPendingTask();
+export function openDomainById(domainId: string, tab?: LeftTab): void {
+  pendingDomain = { domainId, tab };
+  if (data) openPendingDomain();
 }
 
-function openPendingTask(): void {
-  const p = pendingTask;
+function openPendingDomain(): void {
+  const p = pendingDomain;
   if (!p || !data || !visible) return;
-  pendingTask = null;
-  if (data.tasks.some((t) => t.id === p.taskId)) openDrawer({ kind: "task", taskId: p.taskId, tab: p.tab });
-  else toast("That task isn't on the board anymore: it was done before today, or removed.", "err");
+  pendingDomain = null;
+  if (data.domains.some((t) => t.id === p.domainId)) openDrawer({ kind: "domain", domainId: p.domainId, tab: p.tab });
+  else toast("That domain isn't on the board anymore: it was done before today, or removed.", "err");
 }
 
 /** An S360 item to show once the Workspace is on screen (asked for from a to-do, maybe in the To-dos window). */
@@ -551,16 +551,16 @@ window.addEventListener("pagehide", () => {
   }).catch(() => {});
 });
 
-/** What the task modal needs from Today: its data, a reload, and the dialogs it reuses. */
-const modalHost: TaskModalHost = {
-  task: (id) => data?.tasks.find((t) => t.id === id),
+/** What the domain modal needs from Today: its data, a reload, and the dialogs it reuses. */
+const modalHost: DomainModalHost = {
+  domain: (id) => data?.domains.find((t) => t.id === id),
   todayAt: () => todayAskedAt,
   refresh: () => loadToday(),
-  startWorker: (task) => openStartWorker(task),
-  deleteTask: (task) => confirmDeleteTask(task),
+  startWorker: (domain) => openStartWorker(domain),
+  deleteDomain: (domain) => confirmDeleteDomain(domain),
   openPr: async ({ org, project, repoId, prId }) => {
     const sameOrg = (a: string) => a.toLowerCase() === org.toLowerCase();
-    // Tasks keep the org lowercased; reviews are keyed by the spelling in Settings.
+    // Domains keep the org lowercased; reviews are keyed by the spelling in Settings.
     const spelled = [...(data?.organizations || []), ...(state.config.organizations || [])].find(sameOrg) || org;
     let pr = state.prs.find((p) => sameOrg(p.org) && p.id === prId);
     if (!pr) {
@@ -626,7 +626,7 @@ function railSectionHtml(sec: RailSection, tools = ""): string {
 function mount(): void {
   root = document.getElementById("jarvisView")!;
   const railTools: Partial<Record<RailSection, string>> = {
-    tasks: `<select class="filter-select today-service" aria-label="Service"></select>${iconBtn("history", "clock", "History")}${iconBtn("new-task", "add", "New task")}`,
+    domains: `<select class="filter-select today-service" aria-label="Service"></select>${iconBtn("history", "clock", "History")}${iconBtn("new-domain", "add", "New domain")}`,
     prs: `<button type="button" class="icon-btn" data-act="prs-select" aria-pressed="false" title="Select pull requests" aria-label="Select pull requests">${svg("check")}</button>${iconBtn("prs-refresh", "sync", "Refresh pull requests")}`,
     comms: iconBtn("comms-scan", "sync", "Read Teams and email now"),
     meetings: iconBtn("meetings-scan", "sync", "Read the calendar now"),
@@ -731,8 +731,8 @@ function mount(): void {
   const count = (sec: RailSection): HTMLElement => q(`[data-rs="${sec}"] .rs-n`);
   needsBody = body("needs");
   needsCount = count("needs");
-  tasksBody = body("tasks");
-  tasksCount = count("tasks");
+  domainsBody = body("domains");
+  domainsCount = count("domains");
   prsBody = body("prs");
   prsCount = count("prs");
   initPrPanel(() => {
@@ -761,9 +761,9 @@ function mount(): void {
       renderPrs();
       renderComms();
     },
-    openTask: (id) => openTaskById(id),
+    openDomain: (id) => openDomainById(id),
     openS360: (key) => openS360Item(key),
-    taskTitle: (id) => data?.tasks.find((t) => t.id === id)?.title ?? null,
+    domainTitle: (id) => data?.domains.find((t) => t.id === id)?.title ?? null,
     view: () => ({ filter: doneTab ? "done" : "all", query: "" }),
     setDone: (done) => { doneTab = done; todoList.render(); },
     onSelecting: (on) => todosSelect.setAttribute("aria-pressed", String(on)),
@@ -820,10 +820,10 @@ function mount(): void {
 // ---- the drawer ---------------------------------------------------------------------
 
 const sameDrawer = (a: Drawer, b: Drawer): boolean =>
-  a.kind === b.kind && (a.kind !== "task" || (b.kind === "task" && a.taskId === b.taskId));
+  a.kind === b.kind && (a.kind !== "domain" || (b.kind === "domain" && a.domainId === b.domainId));
 
 /**
- * Open a task, Communication, Meetings or S360 over Devis. Opened from inside the drawer, Back
+ * Open a domain, Communication, Meetings or S360 over Devis. Opened from inside the drawer, Back
  * returns to what was there. `detail` shows the selected conversation, meeting or item at once
  * on a narrow window, where the list and the detail take turns.
  */
@@ -831,8 +831,8 @@ function openDrawer(d: Drawer, detail = false): void {
   if (!root) return;
   const active = document.activeElement as HTMLElement | null;
   const fromDrawer = !!drawer && !!active && drawerEl.contains(active);
-  if (drawer && sameDrawer(drawer, d) && !(d.kind === "task" && d.tab)) {
-    if (d.kind !== "task") {
+  if (drawer && sameDrawer(drawer, d) && !(d.kind === "domain" && d.tab)) {
+    if (d.kind !== "domain") {
       ldDetail = detail || ldDetail;
       renderComms(true);
     }
@@ -846,7 +846,7 @@ function openDrawer(d: Drawer, detail = false): void {
 }
 
 function showDrawer(d: Drawer, detail: boolean): void {
-  if (drawer?.kind === "task") closeTaskModal();
+  if (drawer?.kind === "domain") closeDomainModal();
   const opening = drawerLayer.hidden;
   drawer = d;
   ldDetail = detail;
@@ -860,12 +860,12 @@ function showDrawer(d: Drawer, detail: boolean): void {
   drawerActs.replaceChildren();
   drawerEl.dataset.kind = d.kind;
   drawerBackBtn.hidden = !drawerBack.length;
-  if (d.kind === "task") {
-    // The task brings its own head, with its close button.
+  if (d.kind === "domain") {
+    // The domain brings its own head, with its close button.
     drawerHead.hidden = true;
     drawerEl.removeAttribute("aria-labelledby");
-    drawerEl.setAttribute("aria-label", `Task: ${data?.tasks.find((t) => t.id === d.taskId)?.title || ""}`);
-    openTaskModal(d.taskId, modalHost, d.tab, drawerBody);
+    drawerEl.setAttribute("aria-label", `Domain: ${data?.domains.find((t) => t.id === d.domainId)?.title || ""}`);
+    openDomainModal(d.domainId, modalHost, d.tab, drawerBody);
   } else {
     const kind = d.kind;
     drawerHead.hidden = false;
@@ -898,7 +898,7 @@ function showDrawer(d: Drawer, detail: boolean): void {
 /** Close the drawer; `restore` puts focus back where it was before the drawer opened. */
 function closeDrawer(restore = true): void {
   if (!drawer) return;
-  if (drawer.kind === "task") closeTaskModal();
+  if (drawer.kind === "domain") closeDomainModal();
   drawer = null;
   drawerBack.length = 0;
   ldDetail = false;
@@ -927,12 +927,12 @@ function drawerGoBack(): void {
 
 /**
  * On a narrow window the sections are a sheet over the right edge, behind the Overview button.
- * With columns they're always in view: "open" takes the keyboard to Needs you (or Tasks, without it).
+ * With columns they're always in view: "open" takes the keyboard to Needs you (or Domains, without it).
  */
 function setSheet(open: boolean): void {
   if (!root) return;
   if (open && !isFlat()) {
-    const sec = needsPanelOn() ? "needs" : "tasks";
+    const sec = needsPanelOn() ? "needs" : "domains";
     revealPanel(sec);
     root.querySelector<HTMLElement>(`.pn-tab[data-tab="${sec}"], [data-rs="${sec}"] .rs-t`)?.focus({ preventScroll: true });
     return;
@@ -1034,7 +1034,7 @@ function renderLead(): void {
   const shownSent = leadSending() && pendingShown(messages, { text: leadSent, at: leadSentAt, images: leadSentImages });
   const welcome = emptyHtml(
     "Ask Devis",
-    `I watch your Workspace and keep its history: tasks, the workers on them, the pull requests waiting for you, and your to-dos and quick note when you ask.${needsPanelOn() ? "" : " What needs you shows up here too."}`,
+    `I watch your Workspace and keep its history: domains, the workers on them, the pull requests waiting for you, and your to-dos and quick note when you ask.${needsPanelOn() ? "" : " What needs you shows up here too."}`,
     `<div class="chat-starters">${LEAD_STARTERS.map((s) => `<button type="button" class="chip-btn" data-starter="${esc(s)}">${esc(s)}</button>`).join("")}</div>`
   );
   // Devis's notices sit in the thread by time; with no conversation yet, the welcome stays over them.
@@ -1348,7 +1348,7 @@ async function leadQueueAct(button: HTMLElement, path: string, id: string): Prom
 // Lead's session never sees them unless the user asks about one, which attaches it to the message.
 
 /** Everything waiting on the user, across services, less what the to-dos took. Both the notices and Needs you show it. */
-const openNotices = (): NeedItem[] => (data ? visibleNeeds(needsItems(data.tasks, teamsAsks(), commsNeedsNow(), s360NeedsNow()), data.todos) : []);
+const openNotices = (): NeedItem[] => (data ? visibleNeeds(needsItems(data.domains, teamsAsks(), commsNeedsNow(), s360NeedsNow()), data.todos) : []);
 
 /** A short, stable fingerprint of a notice's HTML: the thread repaints it when this moves. */
 function strSig(s: string): string {
@@ -1387,14 +1387,14 @@ const timeHtml = (at: number, now: number): string =>
 function noticeHtml(n: NeedItem, now: number): string {
   const label = noticeLabel(n);
   const attrs = [`data-key="nt:${esc(n.source)}"`, `data-source="${esc(n.source)}"`];
-  if (n.kind !== "teams" && n.kind !== "comms" && n.kind !== "s360") attrs.push(`data-task="${esc(n.task.id)}"`);
+  if (n.kind !== "teams" && n.kind !== "comms" && n.kind !== "s360") attrs.push(`data-domain="${esc(n.domain.id)}"`);
   if (n.kind === "request" || n.kind === "failed") attrs.push(`data-session="${esc(n.worker.sessionId)}"`);
   if (n.kind === "teams") attrs.push(`data-ask="${n.ask.id}"`);
   if (n.kind === "comms") attrs.push(`data-comms-need="${esc(n.need.key)}"`);
   if (n.kind === "s360") attrs.push(`data-s360-need="${esc(n.need.key)}"`);
   const tag = `<span class="nt-tag" title="From your Workspace, not from Devis's session. Devis sees it only when you ask about it.">${svg("warning")}<span>Needs you</span></span>`;
   const foot = [
-    n.kind === "request" ? `<button type="button" class="btn sm ghost" data-act="open-task">Open the task</button>` : "",
+    n.kind === "request" ? `<button type="button" class="btn sm ghost" data-act="open-domain">Open the domain</button>` : "",
     `<button type="button" class="btn sm ghost" data-act="need-todo" title="Move it to your to-dos">${svg("checklist")}<span>To-do</span></button>`,
     `<button type="button" class="btn sm ghost" data-act="need-ask" title="Ask Devis about it: it goes with your next message">${svg("sparkle")}<span>Ask Devis</span></button>`,
     n.kind === "teams" || n.kind === "comms"
@@ -1416,17 +1416,17 @@ function noticeBodyHtml(n: NeedItem, now: number): string {
   const ask = (glyph: IconName, text: string, button: string): string =>
     `<div class="ask-card"><p class="ask-card-title">${svg(glyph)}<span>${esc(text)}</span></p><div class="ask-card-actions">${button}</div></div>`;
   const review = (proposal: boolean): string =>
-    `<button type="button" class="btn sm accent" data-act="task-comments">${proposal ? "Review the plan" : "See what happened"}</button>`;
+    `<button type="button" class="btn sm accent" data-act="domain-comments">${proposal ? "Review the plan" : "See what happened"}</button>`;
   switch (n.kind) {
     case "request":
       return n.worker.requests.map((r) => requestCardHtml(n.worker.label, r, drafts.get(`ans:${r.id}`) || "")).join("");
     case "failed":
-      return ask("warning", n.worker.summary ? `Its turn failed: ${n.worker.summary}` : "Its turn failed.", `<button type="button" class="btn sm accent" data-act="open-task">Open the chat</button>`);
+      return ask("warning", n.worker.summary ? `Its turn failed: ${n.worker.summary}` : "Its turn failed.", `<button type="button" class="btn sm accent" data-act="open-domain">Open the chat</button>`);
     case "validation":
       return ask(
         "flow",
         n.text,
-        `<button type="button" class="btn sm accent" data-act="task-validation" data-focus="${esc(validationFocus(n.need))}">${n.need.what === "proposal" ? "Review the proposal" : "See what failed"}</button>`
+        `<button type="button" class="btn sm accent" data-act="domain-validation" data-focus="${esc(validationFocus(n.need))}">${n.need.what === "proposal" ? "Review the proposal" : "See what failed"}</button>`
       );
     case "prComments":
       return ask("pullRequest", n.text, review(n.pr.attention === "proposal"));
@@ -1623,28 +1623,28 @@ async function loadToday(): Promise<void> {
     loadError = (e as Error).message;
   }
   renderToday();
-  updateTaskModal();
-  openPendingTask();
-  const live = !!data?.tasks.some((t) => t.workers.some((w) => w.busy || w.requests.length));
+  updateDomainModal();
+  openPendingDomain();
+  const live = !!data?.domains.some((t) => t.workers.some((w) => w.busy || w.requests.length));
   const updating = data?.overview?.phase === "updating" || data?.devis?.state === "deploying";
   if (visible) todayTimer = window.setTimeout(() => void loadToday(), live ? FAST_MS : updating ? MID_MS : SLOW_MS);
 }
 
 /**
- * Drop per-task and per-request state for what's no longer on Today: drafts
- * and the task modal's chat notes and choices. The page runs
- * for days; without this, every task and question ever seen stays in memory.
+ * Drop per-domain and per-request state for what's no longer on Today: drafts
+ * and the domain modal's chat notes and choices. The page runs
+ * for days; without this, every domain and question ever seen stays in memory.
  */
 function pruneTodayState(today: TodayData): void {
-  const taskIds = new Set(today.tasks.map((t) => t.id));
-  const sessionIds = new Set(today.tasks.flatMap((t) => t.workers.map((w) => w.sessionId)));
-  const requestIds = new Set(today.tasks.flatMap((t) => t.workers.flatMap((w) => w.requests.map((r) => r.id))));
+  const domainIds = new Set(today.domains.map((t) => t.id));
+  const sessionIds = new Set(today.domains.flatMap((t) => t.workers.map((w) => w.sessionId)));
+  const requestIds = new Set(today.domains.flatMap((t) => t.workers.flatMap((w) => w.requests.map((r) => r.id))));
   for (const key of [...drafts.keys()]) {
     const [kind, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
-    if ((kind === "st" && !taskIds.has(id)) || (kind === "ans" && !requestIds.has(id))) drafts.delete(key);
+    if ((kind === "st" && !domainIds.has(id)) || (kind === "ans" && !requestIds.has(id))) drafts.delete(key);
   }
   todoList.prune();
-  pruneTaskModalState(taskIds, sessionIds, requestIds);
+  pruneDomainModalState(domainIds, sessionIds, requestIds);
 }
 
 function reviewedInService(events: JarvisEvent[]): JarvisEvent[] {
@@ -1656,7 +1656,7 @@ function reviewedInService(events: JarvisEvent[]): JarvisEvent[] {
 /** Repaint every pane, Devis's notices too; each skips itself when nothing it shows changed. */
 function renderToday(force = false): void {
   if (!root) return;
-  renderTasks(force);
+  renderDomains(force);
   renderPrs(force);
   renderDay(force);
   renderComms(force);
@@ -1810,7 +1810,7 @@ function renderComms(force = false): void {
   const s360Open = s360View.status?.enabled === false ? 0 : (s360View.items || []).filter((i) => !i.resolvedAt).length;
   s360RailCount.textContent = s360Open ? String(s360Open) : "";
   patchPane(s360RailBody, s360Rail(s360View, data?.todos, now));
-  if (!drawer || drawer.kind === "task") return;
+  if (!drawer || drawer.kind === "domain") return;
   const ld = drawerBody.querySelector<HTMLElement>(".ld");
   if (!ld) return;
   ld.dataset.pane = ldDetail ? "detail" : "list";
@@ -1965,7 +1965,7 @@ const loadingHtml = (what: string): string =>
     : `<div class="loading"><span class="spinner"></span> Loading ${what}…</div>`;
 const staleNote = (): string => (loadError ? `<div class="today-note err">Showing the last update. ${esc(loadError)}</div>` : "");
 
-/** An ask under Needs you: the task and who asks, then the ask itself to answer or act on. */
+/** An ask under Needs you: the domain and who asks, then the ask itself to answer or act on. */
 function needHtml(n: NeedItem, now: number): string {
   if (n.kind === "teams") return teamsNeedHtml(n, now);
   if (n.kind === "comms") return commsNeedHtml(n, now);
@@ -1979,23 +1979,23 @@ function needHtml(n: NeedItem, now: number): string {
     n.kind === "request"
       ? n.worker.requests.map((r) => requestCardHtml(n.worker.label, r, drafts.get(`ans:${r.id}`) || "")).join("")
       : n.kind === "failed"
-        ? ask(n.worker.summary ? `Its turn failed: ${n.worker.summary}` : "Its turn failed.", `<button type="button" class="btn sm accent" data-act="open-task">Open the chat</button>`)
+        ? ask(n.worker.summary ? `Its turn failed: ${n.worker.summary}` : "Its turn failed.", `<button type="button" class="btn sm accent" data-act="open-domain">Open the chat</button>`)
         : n.kind === "prComments"
-          ? ask(n.text, `<button type="button" class="btn sm accent" data-act="task-comments">${n.pr.attention === "proposal" ? "Review the plan" : "See what happened"}</button>`)
+          ? ask(n.text, `<button type="button" class="btn sm accent" data-act="domain-comments">${n.pr.attention === "proposal" ? "Review the plan" : "See what happened"}</button>`)
           : n.kind === "prBuilds"
-            ? ask(n.text, `<button type="button" class="btn sm accent" data-act="task-comments">${n.pr.attention === "proposal" ? "Review the plan" : "See what happened"}</button>`)
+            ? ask(n.text, `<button type="button" class="btn sm accent" data-act="domain-comments">${n.pr.attention === "proposal" ? "Review the plan" : "See what happened"}</button>`)
             : ask(
               n.text,
-              `<button type="button" class="btn sm accent" data-act="task-validation" data-focus="${esc(validationFocus(n.need))}">${n.need.what === "proposal" ? "Review the proposal" : "See what failed"}</button>`
+              `<button type="button" class="btn sm accent" data-act="domain-validation" data-focus="${esc(validationFocus(n.need))}">${n.need.what === "proposal" ? "Review the proposal" : "See what failed"}</button>`
             );
   const age = n.at ? `<span class="need-age">${esc(ago(new Date(n.at).toISOString(), now))}</span>` : "";
   // Taken on as a to-do, it leaves Needs you; the to-do ticks itself once the ask is gone.
-  const toTodo = `<button type="button" class="need-todo" data-act="need-todo" title="Move it to your to-dos" aria-label="Move to your to-dos: ${esc(n.task.title)}, ${esc(who)}">${svg("checklist")}<span>To-do</span></button>`;
+  const toTodo = `<button type="button" class="need-todo" data-act="need-todo" title="Move it to your to-dos" aria-label="Move to your to-dos: ${esc(n.domain.title)}, ${esc(who)}">${svg("checklist")}<span>To-do</span></button>`;
   return `
-    <article class="need" data-key="need:${esc(n.key)}" data-need="${esc(n.task.id)}" data-task="${esc(n.task.id)}" data-source="${esc(n.source)}"${session}>
+    <article class="need" data-key="need:${esc(n.key)}" data-need="${esc(n.domain.id)}" data-domain="${esc(n.domain.id)}" data-source="${esc(n.source)}"${session}>
       <div class="need-head">
         <span class="need-icon">${svg("warning")}</span>
-        <button type="button" class="need-task" data-act="open-task" title="Open the task">${esc(n.task.title)}</button>
+        <button type="button" class="need-domain" data-act="open-domain" title="Open the domain">${esc(n.domain.title)}</button>
         <span class="need-who">${esc(who)}</span>
         <span class="need-end">${age}${toTodo}</span>
       </div>
@@ -2028,7 +2028,7 @@ function teamsNeedHtml(n: Extract<NeedItem, { kind: "teams" }>, now: number): st
     <article class="need need-teams" data-key="need:${esc(n.key)}" data-ask="${a.id}" data-source="${esc(n.source)}">
       <div class="need-head">
         <span class="need-icon">${svg("chat")}</span>
-        <button type="button" class="need-task" data-act="need-pr" title="Open ${esc(pr)}">${esc(title)}</button>
+        <button type="button" class="need-domain" data-act="need-pr" title="Open ${esc(pr)}">${esc(title)}</button>
         <span class="need-end">${toTodo}${dismiss}</span>
       </div>
       <div class="need-body">
@@ -2063,7 +2063,7 @@ function commsNeedHtml(n: Extract<NeedItem, { kind: "comms" }>, now: number): st
     <article class="need need-teams need-comms" data-key="need:${esc(n.key)}" data-comms-need="${esc(c.key)}" data-source="${esc(n.source)}">
       <div class="need-head">
         <span class="need-icon">${svg(mail ? "mail" : "chat")}</span>
-        <button type="button" class="need-task" data-act="need-comms" title="${esc(c.summary || "Show it in Communication")}">${esc(title)}</button>
+        <button type="button" class="need-domain" data-act="need-comms" title="${esc(c.summary || "Show it in Communication")}">${esc(title)}</button>
         <span class="need-end">${toTodo}${dismiss}</span>
       </div>
       <div class="need-body">
@@ -2095,7 +2095,7 @@ function s360NeedHtml(n: Extract<NeedItem, { kind: "s360" }>, now: number): stri
     <article class="need need-teams need-s360" data-key="need:${esc(n.key)}" data-s360-need="${esc(n.need.key)}" data-source="${esc(n.source)}">
       <div class="need-head">
         <span class="need-icon">${svg("shield")}</span>
-        <button type="button" class="need-task" data-act="need-s360" title="Show it in S360">${esc(item.title)}</button>
+        <button type="button" class="need-domain" data-act="need-s360" title="Show it in S360">${esc(item.title)}</button>
         <span class="need-end">${toTodo}${dismiss}</span>
       </div>
       <div class="need-body">${s360NeedBody(n.need, now, false)}</div>
@@ -2236,12 +2236,12 @@ async function dismissAsk(ask: CommsAsk): Promise<void> {
   renderToday(true);
 }
 
-// ---- Tasks: the rail's board -------------------------------------------------------
+// ---- Domains: the rail's board -------------------------------------------------------
 
-function renderTasks(force: boolean): void {
+function renderDomains(force: boolean): void {
   const now = Date.now();
-  // The service choices come from tasks and PRs, so the PR list moves them too.
-  const options = serviceOptions(data?.tasks || [], state.prs);
+  // The service choices come from domains and PRs, so the PR list moves them too.
+  const options = serviceOptions(data?.domains || [], state.prs);
   const sig = todayFingerprint(
     data,
     JSON.stringify([
@@ -2254,8 +2254,8 @@ function renderTasks(force: boolean): void {
       Math.floor(now / 60_000),
     ])
   );
-  if (!force && sig === tasksSig) return;
-  tasksSig = sig;
+  if (!force && sig === domainsSig) return;
+  domainsSig = sig;
 
   if (service !== ALL_SERVICES && !options.includes(service)) service = ALL_SERVICES;
   serviceSelect.innerHTML =
@@ -2265,13 +2265,13 @@ function renderTasks(force: boolean): void {
   serviceSelect.hidden = options.length < 2 && service === ALL_SERVICES;
 
   if (!data) {
-    tasksBody.innerHTML = loadingHtml("tasks");
+    domainsBody.innerHTML = loadingHtml("domains");
     return;
   }
 
-  const tasks = data.tasks.filter((t) => inService(t, service));
-  const groups = groupTasks(tasks, dayStart(now));
-  const needs = visibleNeeds(needsItems(tasks, teamsAsks(service), commsNeedsNow(), s360NeedsNow()), data.todos);
+  const domains = data.domains.filter((t) => inService(t, service));
+  const groups = groupDomains(domains, dayStart(now));
+  const needs = visibleNeeds(needsItems(domains, teamsAsks(service), commsNeedsNow(), s360NeedsNow()), data.todos);
   const reviewed = reviewedInService(data.reviewed);
   const counts: Partial<Record<SectionId, number>> = {
     needs: needs.length,
@@ -2279,21 +2279,21 @@ function renderTasks(force: boolean): void {
     idle: groups.idle.length,
     done: groups.done.length + reviewed.length,
   };
-  const open = tasks.filter((t) => t.status === "open").length;
-  tasksCount.textContent = open ? String(open) : "";
-  const allOpen = data.tasks.filter((t) => t.status === "open").length;
-  const working = data.tasks.flatMap((t) => t.workers).filter((w) => workerState(w) === "working").length;
-  leadWatch.textContent = allOpen ? `Watching ${allOpen} task${allOpen === 1 ? "" : "s"}${working ? ` · ${working} working` : ""}` : "";
+  const open = domains.filter((t) => t.status === "open").length;
+  domainsCount.textContent = open ? String(open) : "";
+  const allOpen = data.domains.filter((t) => t.status === "open").length;
+  const working = data.domains.flatMap((t) => t.workers).filter((w) => workerState(w) === "working").length;
+  leadWatch.textContent = allOpen ? `Watching ${allOpen} domain${allOpen === 1 ? "" : "s"}${working ? ` · ${working} working` : ""}` : "";
   statusLine.textContent = todaySummary(counts);
   root!.querySelector(".today-status")!.className = `today-status tone-${counts.needs ? "warn" : counts.running ? "run" : "ok"}`;
 
   const html: string[] = [staleNote()];
-  if (!data.tasks.length) {
+  if (!data.domains.length) {
     html.push(`
       <div class="today-start" data-key="start">
-        <p class="today-start-title">Add your first task</p>
-        <p>A task is an ADO work item, or a custom one. Start Copilot workers on it, and Devis keeps track.</p>
-        <button type="button" class="btn sm accent" data-act="new-task">${svg("add")}<span>Task</span></button>
+        <p class="today-start-title">Add your first domain</p>
+        <p>A domain is an ADO work item, or a custom one. Start Copilot workers on it, and Devis keeps track.</p>
+        <button type="button" class="btn sm accent" data-act="new-domain">${svg("add")}<span>Domain</span></button>
       </div>`);
   }
   for (const section of SECTIONS) {
@@ -2303,12 +2303,12 @@ function renderTasks(force: boolean): void {
     if (!count) continue;
     html.push(`<div class="rr-sec" data-section="${id}" data-key="sec:${id}">${subHead(section.title, count)}`);
     if (id === "done") {
-      html.push(groups.done.map((t) => taskCard(t, now, "done")).join(""));
+      html.push(groups.done.map((t) => domainCard(t, now, "done")).join(""));
       html.push(reviewed.map((e) => reviewedRow(e, now)).join(""));
-    } else html.push(groups[id].map((t) => taskCard(t, now, id)).join(""));
+    } else html.push(groups[id].map((t) => domainCard(t, now, id)).join(""));
     html.push(`</div>`);
   }
-  patchPane(tasksBody, html.join(""));
+  patchPane(domainsBody, html.join(""));
 }
 
 // ---- The day: Needs you, the overview, to-dos and the note -----------------------------
@@ -2322,7 +2322,7 @@ function renderDay(force: boolean): void {
     loadError,
     overviewCollapsed,
     overviewRefreshing,
-    data?.todos?.map((t) => [t.id, t.text, t.done, t.author, t.source?.key, t.doneNote, t.parentId, t.due, t.priority, t.taskId && data?.tasks.find((x) => x.id === t.taskId)?.title]),
+    data?.todos?.map((t) => [t.id, t.text, t.done, t.author, t.source?.key, t.doneNote, t.parentId, t.due, t.priority, t.domainId && data?.domains.find((x) => x.id === t.domainId)?.title]),
     note?.version,
     noteDraft === null,
     noteSaving,
@@ -2345,14 +2345,14 @@ function renderDay(force: boolean): void {
   paintUpdateBanner(data?.update || null);
 
   if (!data) return;
-  patchPane(overviewEl, renderOverview(data.tasks, now));
+  patchPane(overviewEl, renderOverview(data.domains, now));
   todoList.render(force);
   patchPane(noteBody, renderNote(now));
 }
 
 /**
  * The Needs you panel, with the line over Devis that opens it on a narrow window. Covers every
- * service: the filter belongs to the board in Tasks. With what needs you in Devis's chat, it's off.
+ * service: the filter belongs to the board in Domains. With what needs you in Devis's chat, it's off.
  */
 function paintNeedsPanel(now: number): void {
   const needs = needsPanelOn() ? openNotices() : [];
@@ -2435,7 +2435,7 @@ function paintUpdateBanner(b: UpdateBanner | null): void {
 }
 
 // ---- Today: to-dos ------------------------------------------------------------------
-// The list itself (subtasks, due dates, priority, selection, starting a task) is todoList.ts.
+// The list itself (subtasks, due dates, priority, selection, starting a domain) is todoList.ts.
 
 /**
  * Take an ask on as a to-do: it leaves Needs you, or Devis's thread (a receipt stays), at once, and the to-do
@@ -2443,7 +2443,7 @@ function paintUpdateBanner(b: UpdateBanner | null): void {
  */
 async function needToTodo(button: HTMLElement): Promise<void> {
   const source = button.closest<HTMLElement>("[data-source]")?.dataset.source;
-  const item = data ? needsItems(data.tasks, teamsAsks(), commsNeedsNow(), s360NeedsNow()).find((n) => n.source === source) : undefined;
+  const item = data ? needsItems(data.domains, teamsAsks(), commsNeedsNow(), s360NeedsNow()).find((n) => n.source === source) : undefined;
   if (!item || !data) return;
   const { text, source: from } = needTodo(item);
   // Where the keyboard goes once the ask is gone: the next one's To-do, else the new to-do.
@@ -2465,14 +2465,14 @@ async function needToTodo(button: HTMLElement): Promise<void> {
     parentId: null,
     due: null,
     priority: 0,
-    taskId: null,
+    domainId: null,
   };
   data.todos = [...(data.todos || []), placeholder];
   renderToday(true);
   const ok = await todoList.act("/api/jarvis/todos", { text, source: from }, () => {
     if (data?.todos) data.todos = data.todos.filter((t) => t !== placeholder);
   });
-  renderTasks(true);
+  renderDomains(true);
   if (!ok) return;
   const added = data.todos?.find((t) => !t.done && t.source?.key === from.key);
   if (next) root!.querySelector<HTMLElement>(`:is(.nt, .need)[data-source="${CSS.escape(next)}"] [data-act='need-todo']`)?.focus({ preventScroll: true });
@@ -2480,7 +2480,7 @@ async function needToTodo(button: HTMLElement): Promise<void> {
   toast(
     "Moved to your to-dos",
     "ok",
-    added ? { label: "Undo", run: () => void todoList.act("/api/jarvis/todos/delete", { id: added.id }).then(() => renderTasks(true)) } : undefined
+    added ? { label: "Undo", run: () => void todoList.act("/api/jarvis/todos/delete", { id: added.id }).then(() => renderDomains(true)) } : undefined
   );
 }
 
@@ -2506,7 +2506,7 @@ async function addSourcedTodos(picks: Array<{ text: string; source: TodoSource }
     parentId: null,
     due: null,
     priority: 0,
-    taskId: null,
+    domainId: null,
   }));
   data.todos = [...(data.todos || []), ...placeholders];
   renderToday(true);
@@ -2780,11 +2780,11 @@ function resolveConflict(choice: "both" | "mine" | "saved"): void {
 
 // ---- Today: the overview ------------------------------------------------------------
 
-/** "Today so far": a short write-up of the day across tasks. What each task is doing is on its card. */
-function renderOverview(tasks: TodayTask[], now: number): string {
+/** "Today so far": a short write-up of the day across domains. What each domain is doing is on its card. */
+function renderOverview(domains: TodayDomain[], now: number): string {
   const start = dayStart(now);
   const o = data?.overview;
-  if (!todayHasTasks(tasks, start) && !o?.text) return "";
+  if (!todayHasDomains(domains, start) && !o?.text) return "";
   const phase = overviewRefreshing ? "updating" : o?.phase || "none";
   const freshness = overviewRefreshing ? "Updating…" : overviewFreshness(o, now);
   const tone = phase === "failed" ? "warn" : phase === "updating" ? "run" : "idle";
@@ -2798,7 +2798,7 @@ function renderOverview(tasks: TodayTask[], now: number): string {
   const head = `
     <div class="ov-head">
       <span class="ov-title">${svg("sparkle")}<span>Today so far</span></span>
-      ${overviewCollapsed ? `<span class="ov-sum">${esc(overviewSummary(tasks, start))}</span>` : ""}
+      ${overviewCollapsed ? `<span class="ov-sum">${esc(overviewSummary(domains, start))}</span>` : ""}
       <span class="ov-fresh tone-${tone}"${tip ? ` title="${esc(tip)}"` : ""}>${phase === "updating" ? '<span class="spinner"></span>' : ""}<span class="ov-fresh-text">${esc(freshness)}</span></span>
       ${phase === "failed" ? `<button type="button" class="btn sm ghost ov-retry" data-act="ov-refresh" data-role="retry">Retry</button>` : ""}
       <button type="button" class="icon-btn" data-act="ov-refresh" data-role="refresh" title="Write a new overview now" aria-label="Write a new overview now"${overviewRefreshing ? " disabled" : ""}>${svg("sync")}</button>
@@ -2814,24 +2814,24 @@ function renderOverview(tasks: TodayTask[], now: number): string {
       ? `From ${written}. A newer write-up couldn't be made.`
       : "From before the latest changes. A new one is on its way.";
   const narrative = o?.text
-    ? `<ul class="ov-narrative${dim ? " stale" : ""}"${dim ? ` title="${esc(staleTip)}"` : ""}>${narrativeHtml(o.text, tasks)}</ul>`
+    ? `<ul class="ov-narrative${dim ? " stale" : ""}"${dim ? ` title="${esc(staleTip)}"` : ""}>${narrativeHtml(o.text, domains)}</ul>`
     : `<p class="ov-pending">${esc(phase === "failed" ? "No write-up yet. Retry writes one." : "The day's write-up comes once there's news. Refresh writes one now.")}</p>`;
   return `<section class="ov" data-key="ov" aria-label="Today so far">${head}${narrative}</section>`;
 }
 
-/** The narrative as list items of escaped text; task mentions become links to their cards. */
-function narrativeHtml(text: string, tasks: TodayTask[]): string {
-  return narrativeLines(text, tasks)
+/** The narrative as list items of escaped text; domain mentions become links to their cards. */
+function narrativeHtml(text: string, domains: TodayDomain[]): string {
+  return narrativeLines(text, domains)
     .map((line) => `<li>${line.map((part) => mentionHtml(part)).join("")}</li>`)
     .join("");
 }
 
 function mentionHtml(part: NarrativePart): string {
-  if (part.mention && part.taskId) {
+  if (part.mention && part.domainId) {
     // Inline, not a <button>: a button lays out as one block, so a long title would sit on a line of its own.
-    return `<span class="ov-mention" role="button" tabindex="0" data-act="ov-jump" data-role="mention" data-jump="${esc(part.taskId)}">${esc(part.text)}</span>`;
+    return `<span class="ov-mention" role="button" tabindex="0" data-act="ov-jump" data-role="mention" data-jump="${esc(part.domainId)}">${esc(part.text)}</span>`;
   }
-  // A task outside the service filter, or one gone since the write-up.
+  // A domain outside the service filter, or one gone since the write-up.
   if (part.mention) return `<strong>${esc(part.text)}</strong>`;
   return esc(part.text);
 }
@@ -2853,39 +2853,39 @@ async function refreshOverview(): Promise<void> {
   }
 }
 
-/** Show a task's row in the rail; one hidden by the service filter is brought into view first. Else open it. */
-function jumpToTask(taskId: string): void {
-  const find = (): HTMLElement | null => tasksBody.querySelector<HTMLElement>(`.rr[data-task="${CSS.escape(taskId)}"]`);
-  const task = data?.tasks.find((t) => t.id === taskId);
-  if (!task) return;
-  if (!inService(task, service)) {
+/** Show a domain's row in the rail; one hidden by the service filter is brought into view first. Else open it. */
+function jumpToDomain(domainId: string): void {
+  const find = (): HTMLElement | null => domainsBody.querySelector<HTMLElement>(`.rr[data-domain="${CSS.escape(domainId)}"]`);
+  const domain = data?.domains.find((t) => t.id === domainId);
+  if (!domain) return;
+  if (!inService(domain, service)) {
     service = ALL_SERVICES;
     writePref(SERVICE_KEY, service);
   }
-  revealRail("tasks");
+  revealRail("domains");
   renderToday(true);
   const row = find();
   if (row) return flashInView(row, row.querySelector<HTMLElement>(".rr-main"));
-  openDrawer({ kind: "task", taskId });
+  openDrawer({ kind: "domain", domainId });
 }
 
-/** Show the first thing a task waits on you for: under Needs you, or its notice in Devis's thread. */
-function jumpToNeed(taskId: string): void {
+/** Show the first thing a domain waits on you for: under Needs you, or its notice in Devis's thread. */
+function jumpToNeed(domainId: string): void {
   if (needsPanelOn()) {
     if (drawer) closeDrawer(false);
     revealRail("needs");
-    const need = needsBody.querySelector<HTMLElement>(`.need[data-need="${CSS.escape(taskId)}"]`);
+    const need = needsBody.querySelector<HTMLElement>(`.need[data-need="${CSS.escape(domainId)}"]`);
     if (need) return flashInView(need, need.querySelector<HTMLElement>(".need-body button, .need-body textarea, .need-body input"));
   } else {
-    const item = leadPane.log.querySelector<HTMLElement>(`.nt:not(.done)[data-task="${CSS.escape(taskId)}"]`);
+    const item = leadPane.log.querySelector<HTMLElement>(`.nt:not(.done)[data-domain="${CSS.escape(domainId)}"]`);
     if (item) return goToNotice(item.dataset.source || "");
     if (drawer) closeDrawer(false);
   }
-  // Taken on as a to-do: that's where it is now. Else the task itself.
+  // Taken on as a to-do: that's where it is now. Else the domain itself.
   revealRail("todos");
-  const todo = todosBody.querySelector<HTMLElement>(`.todo-src[data-src-task="${CSS.escape(taskId)}"]`)?.closest<HTMLElement>(".todo");
+  const todo = todosBody.querySelector<HTMLElement>(`.todo-src[data-src-domain="${CSS.escape(domainId)}"]`)?.closest<HTMLElement>(".todo");
   if (todo) return flashInView(todo, todo.querySelector<HTMLElement>(".todo-check, .todo-pick"));
-  openTaskById(taskId);
+  openDomainById(domainId);
 }
 
 function flashInView(el: HTMLElement, focus: HTMLElement | null): void {
@@ -2900,14 +2900,14 @@ function flashInView(el: HTMLElement, focus: HTMLElement | null): void {
 /** A stable identity for a control across repaints: its owners' ids plus its own role. */
 function focusKey(node: HTMLElement): string | null {
   if (!node.matches('button, textarea, input, a[href], [role="button"][tabindex]')) return null;
-  const owners = ["data-task", "data-pr", "data-session", "data-request", "data-todo", "data-meet", "data-s360", "data-s360-need"].map(
+  const owners = ["data-domain", "data-pr", "data-session", "data-request", "data-todo", "data-meet", "data-s360", "data-s360-need"].map(
     (attr) => node.closest<HTMLElement>(`[${attr}]`)?.getAttribute(attr) || ""
   );
   const own = ["data-draft", "data-act", "data-decide", "data-choice", "data-draft-action", "data-review-copy", "data-repos", "data-ship", "data-ship-ack", "data-jump", "data-role", "data-day", "data-group", "data-index"].map((attr) => node.getAttribute(attr) ?? "");
   return [...owners, ...own, node.tagName].join("|");
 }
 
-/** A group's quiet head inside the rail's Tasks: its name and count. */
+/** A group's quiet head inside the rail's Domains: its name and count. */
 const subHead = (title: string, count: number): string =>
   `<h4 class="rr-group" data-key="h">${esc(title)}<span>${count}</span></h4>`;
 
@@ -2923,60 +2923,60 @@ function reviewedRow(e: JarvisEvent, now: number): string {
 const SECTION_TONE: Record<BoardSection, string> = { running: "run", idle: "idle", done: "ok" };
 
 /**
- * A task in the rail: its state, title and when it last moved. It opens in the drawer;
+ * A domain in the rail: its state, title and when it last moved. It opens in the drawer;
  * ✓ marks it done, and right-click (or Shift+F10 / the Menu key) has the rest: artifacts,
  * status, pull requests, a worker, …
  */
-function taskCard(task: TodayTask, now: number, section: BoardSection): string {
-  const asks = taskNeeds([task]);
-  const done = task.status === "done";
-  const tone = asks.length ? "warn" : task.validation?.failures.length ? "bad" : SECTION_TONE[section];
-  const working = task.workers.filter((w) => workerState(w) === "working");
-  const workers = task.workers.length
-    ? `${task.workers.length} worker${task.workers.length === 1 ? "" : "s"}${working.length ? `, ${working.length} working` : ""}`
+function domainCard(domain: TodayDomain, now: number, section: BoardSection): string {
+  const asks = domainNeeds([domain]);
+  const done = domain.status === "done";
+  const tone = asks.length ? "warn" : domain.validation?.failures.length ? "bad" : SECTION_TONE[section];
+  const working = domain.workers.filter((w) => workerState(w) === "working");
+  const workers = domain.workers.length
+    ? `${domain.workers.length} worker${domain.workers.length === 1 ? "" : "s"}${working.length ? `, ${working.length} working` : ""}`
     : "No worker yet";
-  const tip = [asks.length ? `Needs you: ${asks.map(needLine).join(" · ")}` : "", taskMeta(task), done ? "" : workers].filter(Boolean).join("\n");
-  const at = done ? task.doneAt : task.updatedAt;
+  const tip = [asks.length ? `Needs you: ${asks.map(needLine).join(" · ")}` : "", domainMeta(domain), done ? "" : workers].filter(Boolean).join("\n");
+  const at = done ? domain.doneAt : domain.updatedAt;
   const doing = working.find((w) => w.activity);
-  const { shown, more } = cardPrs(task.prs);
-  const vChip = validationChip(task.validation);
-  const cChip = prCommentsChip(task.prComments);
-  const bChip = prBuildsChip(task.prBuilds);
+  const { shown, more } = cardPrs(domain.prs);
+  const vChip = validationChip(domain.validation);
+  const cChip = prCommentsChip(domain.prComments);
+  const bChip = prBuildsChip(domain.prBuilds);
   const chips = [
     ...shown.map((p) => {
       const chip = prChipText(p);
-      return `<button type="button" class="rr-chip tone-${chip.tone}" data-act="task-prs" title="${esc(p.snapshot?.title || `PR ${p.prId}`)}">${svg("pullRequest")}<span>${esc(chip.text)}</span></button>`;
+      return `<button type="button" class="rr-chip tone-${chip.tone}" data-act="domain-prs" title="${esc(p.snapshot?.title || `PR ${p.prId}`)}">${svg("pullRequest")}<span>${esc(chip.text)}</span></button>`;
     }),
-    more ? `<button type="button" class="rr-chip" data-act="task-prs" title="All of this task's pull requests">+${more}</button>` : "",
+    more ? `<button type="button" class="rr-chip" data-act="domain-prs" title="All of this domain's pull requests">+${more}</button>` : "",
     vChip
-      ? `<button type="button" class="rr-chip tone-${vChip.tone}" data-act="task-validation" title="${esc(validationChipTitle(task.validation))}">${svg("flow")}<span>${esc(vChip.text)}</span></button>`
+      ? `<button type="button" class="rr-chip tone-${vChip.tone}" data-act="domain-validation" title="${esc(validationChipTitle(domain.validation))}">${svg("flow")}<span>${esc(vChip.text)}</span></button>`
       : "",
     cChip
-      ? `<button type="button" class="rr-chip tone-${cChip.tone}" data-act="task-comments" title="Review comments on this task's PRs">${svg("chat")}<span>${esc(cChip.text)}</span></button>`
+      ? `<button type="button" class="rr-chip tone-${cChip.tone}" data-act="domain-comments" title="Review comments on this domain's PRs">${svg("chat")}<span>${esc(cChip.text)}</span></button>`
       : "",
     bChip
-      ? `<button type="button" class="rr-chip tone-${bChip.tone}" data-act="task-comments" title="Failed builds on this task's PRs">${svg("pipeline")}<span>${esc(bChip.text)}</span></button>`
+      ? `<button type="button" class="rr-chip tone-${bChip.tone}" data-act="domain-comments" title="Failed builds on this domain's PRs">${svg("pipeline")}<span>${esc(bChip.text)}</span></button>`
       : "",
   ].join("");
   const sub = doing ? `<span class="rr-doing ell">${esc(workerName(doing.label))} · ${esc(doing.activity)}</span>` : "";
   return `
-    <div class="rr${asks.length ? " needs" : ""}${done ? " is-done" : ""}" data-key="task:${esc(task.id)}" data-task="${esc(task.id)}">
-      <button type="button" class="rr-main" data-act="open-task" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" title="${esc(tip)}">
-        <span class="rdot tone-${tone}"></span>${task.kind === "devis" ? `<span class="rr-devis" title="A change to Devis itself">Devis</span>` : ""}<span class="rr-t ell">${esc(task.title)}</span><span class="rr-tm">${esc(ago(at, now))}</span>
+    <div class="rr${asks.length ? " needs" : ""}${done ? " is-done" : ""}" data-key="domain:${esc(domain.id)}" data-domain="${esc(domain.id)}">
+      <button type="button" class="rr-main" data-act="open-domain" aria-haspopup="menu" aria-keyshortcuts="Shift+F10" title="${esc(tip)}">
+        <span class="rdot tone-${tone}"></span>${domain.kind === "devis" ? `<span class="rr-devis" title="A change to Devis itself">Devis</span>` : ""}<span class="rr-t ell">${esc(domain.title)}</span><span class="rr-tm">${esc(ago(at, now))}</span>
       </button>
       <span class="rr-ha">
-        ${done ? "" : `<button type="button" class="icon-btn" data-act="done" title="Mark done" aria-label="Mark done: ${esc(task.title)}">${svg("check")}</button>`}
+        ${done ? "" : `<button type="button" class="icon-btn" data-act="done" title="Mark done" aria-label="Mark done: ${esc(domain.title)}">${svg("check")}</button>`}
       </span>
       ${sub || chips ? `<div class="rr-p">${sub}${chips}</div>` : ""}
     </div>`;
 }
 
-/** A task row's context menu: everything its old card had. `point` is where the menu opens. */
-function taskMenu(task: TodayTask, anchor: HTMLElement, point: { x: number; y: number }): void {
-  const done = task.status === "done";
-  const open = (tab?: LeftTab) => (): void => openDrawer({ kind: "task", taskId: task.id, tab });
+/** A domain row's context menu: everything its old card had. `point` is where the menu opens. */
+function domainMenu(domain: TodayDomain, anchor: HTMLElement, point: { x: number; y: number }): void {
+  const done = domain.status === "done";
+  const open = (tab?: LeftTab) => (): void => openDrawer({ kind: "domain", domainId: domain.id, tab });
   const status = (to: "done" | "open") => (): void =>
-    void act(anchor, () => postJSON("/api/jarvis/tasks/update", { id: task.id, status: to }));
+    void act(anchor, () => postJSON("/api/jarvis/domains/update", { id: domain.id, status: to }));
   const entries: ContextMenuEntry[] = [
     { label: "Open", icon: "panel", run: open() },
     { label: "Artifacts", icon: "file", run: open("artifacts") },
@@ -2984,16 +2984,16 @@ function taskMenu(task: TodayTask, anchor: HTMLElement, point: { x: number; y: n
     { label: "Pull requests", icon: "pullRequest", run: open("prs") },
     { label: "Validation", icon: "flow", run: open("validation") },
   ];
-  if (taskNeeds([task]).length) entries.unshift({ label: "Show what it needs", icon: "warning", run: () => jumpToNeed(task.id) });
+  if (domainNeeds([domain]).length) entries.unshift({ label: "Show what it needs", icon: "warning", run: () => jumpToNeed(domain.id) });
   if (done) entries.push({ label: "Reopen", icon: "sync", run: status("open") });
   else {
-    entries.push({ label: "Start a worker", icon: "play", run: () => openStartWorker(task) });
+    entries.push({ label: "Start a worker", icon: "play", run: () => openStartWorker(domain) });
     entries.push({ label: "Mark done", icon: "check", run: status("done") });
   }
-  const url = task.workItem?.url;
+  const url = domain.workItem?.url;
   if (url) entries.push({ label: "Open in Azure DevOps", icon: "external", run: () => void window.open(url, "_blank", "noopener") });
-  entries.push({ label: "Remove", icon: "trash", run: () => confirmDeleteTask(task) });
-  openContextMenu(point.x, point.y, `Task: ${task.title}`, entries, () => refocusRow(anchor, `task:${task.id}`));
+  entries.push({ label: "Remove", icon: "trash", run: () => confirmDeleteDomain(domain) });
+  openContextMenu(point.x, point.y, `Domain: ${domain.title}`, entries, () => refocusRow(anchor, `domain:${domain.id}`));
 }
 
 /** Back to the row the menu opened on; a repaint while it was open may have replaced the element. */
@@ -3071,7 +3071,7 @@ function refocusS360(anchor: HTMLElement, key: string): void {
 
 /** Right-click, or Shift+F10 / the Menu key on a focused row: the row's menu. */
 function onContextMenu(e: MouseEvent): void {
-  if (inTask(e)) return;
+  if (inDomain(e)) return;
   const target = e.target as HTMLElement;
   if (target.closest("input, textarea, select")) return;
   const s360Row = target.closest<HTMLElement>(".ld-item[data-s360], .rr2[data-s360]");
@@ -3081,7 +3081,7 @@ function onContextMenu(e: MouseEvent): void {
     e.preventDefault();
     return s360Menu(item, s360Row, menuPoint(e, s360Row));
   }
-  const rowEl = target.closest<HTMLElement>(".rr[data-pr], .rr[data-task]");
+  const rowEl = target.closest<HTMLElement>(".rr[data-pr], .rr[data-domain]");
   if (!rowEl) return;
   const anchor = rowEl.querySelector<HTMLElement>(".rr-main");
   if (!anchor) return;
@@ -3092,10 +3092,10 @@ function onContextMenu(e: MouseEvent): void {
     e.preventDefault();
     return prMenu(pr, anchor, point);
   }
-  const task = taskFor(rowEl);
-  if (!task) return;
+  const domain = domainFor(rowEl);
+  if (!domain) return;
   e.preventDefault();
-  taskMenu(task, anchor, point);
+  domainMenu(domain, anchor, point);
 }
 
 /** Queue a Copilot review for each selected PR, skipping those already being reviewed or being queued. */
@@ -3124,14 +3124,14 @@ async function bulkReview(prs: PR[]): Promise<void> {
 
 // ---- events -------------------------------------------------------------------------
 
-function taskFor(node: Element): TodayTask | undefined {
-  const id = node.closest<HTMLElement>("[data-task]")?.dataset.task;
-  return id ? data?.tasks.find((t) => t.id === id) : undefined;
+function domainFor(node: Element): TodayDomain | undefined {
+  const id = node.closest<HTMLElement>("[data-domain]")?.dataset.domain;
+  return id ? data?.domains.find((t) => t.id === id) : undefined;
 }
 
 function workerFor(node: Element): TodayWorker | undefined {
   const id = node.closest<HTMLElement>("[data-session]")?.dataset.session;
-  return id ? data?.tasks.flatMap((t) => t.workers).find((w) => w.sessionId === id) : undefined;
+  return id ? data?.domains.flatMap((t) => t.workers).find((w) => w.sessionId === id) : undefined;
 }
 
 function prFor(node: Element): PR | undefined {
@@ -3155,8 +3155,8 @@ async function act(button: HTMLElement | null, run: () => Promise<unknown>): Pro
   }
 }
 
-/** The task drawer's tab each of a task row's actions opens. */
-const TASK_TAB: Record<string, LeftTab | undefined> = { artifacts: "artifacts", "all-updates": "status", "task-prs": "prs", "task-validation": "validation", "task-comments": "prs" };
+/** The domain drawer's tab each of a domain row's actions opens. */
+const DOMAIN_TAB: Record<string, LeftTab | undefined> = { artifacts: "artifacts", "all-updates": "status", "domain-prs": "prs", "domain-validation": "validation", "domain-comments": "prs" };
 
 /** After picking a conversation or meeting, the keyboard follows it to the detail. */
 function focusDetail(): void {
@@ -3168,11 +3168,11 @@ function focusDetail(): void {
   if (ldDetail && list && !list.getClientRects().length) detail.focus({ preventScroll: true });
 }
 
-/** Inside the task drawer or the to-do list: each handles its own events. */
-const inTask = (e: Event): boolean => !!(e.target as Element).closest?.(".tm-mount, .td-mount");
+/** Inside the domain drawer or the to-do list: each handles its own events. */
+const inDomain = (e: Event): boolean => !!(e.target as Element).closest?.(".tm-mount, .td-mount");
 
 function onClick(e: MouseEvent): void {
-  if (inTask(e)) return;
+  if (inDomain(e)) return;
   const target = e.target as HTMLElement;
   if (copyReview(target)) return;
   if (target.closest("a[href]")) return;
@@ -3263,7 +3263,7 @@ function onClick(e: MouseEvent): void {
   }
   const node = target.closest<HTMLElement>("[data-act]");
   if (!node) return;
-  const task = taskFor(node);
+  const domain = domainFor(node);
   switch (node.dataset.act) {
     case "rail-open":
       return setSheet(true);
@@ -3416,7 +3416,7 @@ function onClick(e: MouseEvent): void {
         const res: { workerError?: string | null } = await postJSON("/api/jarvis/updates/bring-in", { version: node.dataset.version });
         toast(
           res.workerError
-            ? `Added a task to bring Devis ${node.dataset.version} into your source, but its worker didn't start: ${res.workerError}`
+            ? `Added a domain to bring Devis ${node.dataset.version} into your source, but its worker didn't start: ${res.workerError}`
             : `A worker is bringing Devis ${node.dataset.version} into your source. It ships like any change, after you click Ship.`,
           res.workerError ? "err" : "ok"
         );
@@ -3444,8 +3444,8 @@ function onClick(e: MouseEvent): void {
       return void act(node, () => postJSON("/api/jarvis/lead/stop", {})).then(() => loadLead());
     case "history":
       return void openHistory();
-    case "new-task":
-      return openNewTask();
+    case "new-domain":
+      return openNewDomain();
     case "open-pr": {
       const pr = prFor(node);
       if (!pr) return;
@@ -3511,45 +3511,45 @@ function onClick(e: MouseEvent): void {
       writePref(OVERVIEW_KEY, overviewCollapsed ? "1" : "0");
       return renderToday(true);
     case "ov-jump":
-      return jumpToTask(node.dataset.jump || "");
+      return jumpToDomain(node.dataset.jump || "");
     case "need-jump":
-      return void (task && jumpToNeed(task.id));
-    case "open-task":
+      return void (domain && jumpToNeed(domain.id));
+    case "open-domain":
     case "artifacts":
     case "all-updates":
-    case "task-prs":
-    case "task-validation":
-    case "task-comments": {
-      if (!task) return;
-      const tab = TASK_TAB[node.dataset.act];
-      if (node.dataset.act === "task-validation") focusValidation(task.id, node.dataset.focus || validationFocus(validationNeeds(task)[0]));
+    case "domain-prs":
+    case "domain-validation":
+    case "domain-comments": {
+      if (!domain) return;
+      const tab = DOMAIN_TAB[node.dataset.act];
+      if (node.dataset.act === "domain-validation") focusValidation(domain.id, node.dataset.focus || validationFocus(validationNeeds(domain)[0]));
       if (isFlat()) setSheet(false);
-      return openDrawer({ kind: "task", taskId: task.id, tab });
+      return openDrawer({ kind: "domain", domainId: domain.id, tab });
     }
     case "start-worker":
-      return void (task && openStartWorker(task));
+      return void (domain && openStartWorker(domain));
     case "done":
-      return void (task && act(node, () => postJSON("/api/jarvis/tasks/update", { id: task.id, status: "done" })));
+      return void (domain && act(node, () => postJSON("/api/jarvis/domains/update", { id: domain.id, status: "done" })));
     case "reopen":
-      return void (task && act(node, () => postJSON("/api/jarvis/tasks/update", { id: task.id, status: "open" })));
-    case "delete-task":
-      return void (task && confirmDeleteTask(task));
+      return void (domain && act(node, () => postJSON("/api/jarvis/domains/update", { id: domain.id, status: "open" })));
+    case "delete-domain":
+      return void (domain && confirmDeleteDomain(domain));
   }
 }
 
 function onSubmit(e: SubmitEvent): void {
-  if (inTask(e)) return;
+  if (inDomain(e)) return;
   const form = e.target as HTMLFormElement;
   e.preventDefault();
   if (form === leadPane.form) return void sendToLead(leadPane.input.value);
   if (form.dataset.form === "status") {
     const input = form.querySelector<HTMLInputElement>("input");
-    const task = taskFor(form);
+    const domain = domainFor(form);
     const text = input?.value.trim() || "";
-    if (!input || !task || !text) return;
+    if (!input || !domain || !text) return;
     const key = input.dataset.draft || "";
     void act(form.querySelector<HTMLButtonElement>("button[type=submit]"), async () => {
-      await postJSON("/api/jarvis/status", { taskId: task.id, text });
+      await postJSON("/api/jarvis/status", { domainId: domain.id, text });
       drafts.delete(key);
       input.value = "";
     });
@@ -3571,7 +3571,7 @@ function onSubmit(e: SubmitEvent): void {
 }
 
 function onInput(e: Event): void {
-  if (inTask(e)) return;
+  if (inDomain(e)) return;
   const field = e.target as HTMLElement;
   if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) return;
   if (field.dataset.role === "quick-note") onNoteInput(field as HTMLTextAreaElement);
@@ -3605,7 +3605,7 @@ function onKeydown(e: KeyboardEvent): void {
       return setSheet(false);
     }
   }
-  if (inTask(e)) return;
+  if (inDomain(e)) return;
   // Escape in the Pull Requests panel ends selecting, and the Select button takes the focus back.
   if (e.key === "Escape" && isSelecting() && !e.isComposing && target.closest('[data-rs="prs"]') && !(target instanceof HTMLInputElement && target.type === "search" && target.value)) {
     e.preventDefault();
@@ -3613,7 +3613,7 @@ function onKeydown(e: KeyboardEvent): void {
     renderPrs(true);
     return root!.querySelector<HTMLElement>('[data-act="prs-select"]')?.focus();
   }
-  // A task named in Today so far is inline text that acts as a button: Enter or Space follows it.
+  // A domain named in Today so far is inline text that acts as a button: Enter or Space follows it.
   if ((e.key === "Enter" || e.key === " ") && target.matches('span.ov-mention[role="button"]')) {
     e.preventDefault();
     target.click();
@@ -3661,7 +3661,7 @@ function onKeydown(e: KeyboardEvent): void {
 }
 
 function onFocusOut(e: FocusEvent): void {
-  if (inTask(e)) return;
+  if (inDomain(e)) return;
   const target = e.target as HTMLElement;
   // Leaving the note saves it now rather than after the pause.
   if (target.dataset.role === "quick-note" && noteDraft !== null) void flushNote();
@@ -3720,43 +3720,43 @@ function confirmNewLead(): void {
   });
 }
 
-function confirmDeleteTask(task: TodayTask): void {
-  const n = task.workers.length;
-  const title = `<strong>${esc(task.title)}</strong>`;
+function confirmDeleteDomain(domain: TodayDomain): void {
+  const n = domain.workers.length;
+  const title = `<strong>${esc(domain.title)}</strong>`;
   const flow =
     n === 1
-      ? `Its worker first writes <strong>recap.md</strong> in the task's Artifacts. Then ${title} comes off Tasks, the worker stops, and its Copilot session is deleted.`
+      ? `Its worker first writes <strong>recap.md</strong> in the domain's Artifacts. Then ${title} comes off Domains, the worker stops, and its Copilot session is deleted.`
       : n > 1
-        ? `One of its ${n} workers first writes <strong>recap.md</strong> in the task's Artifacts. Then ${title} comes off Tasks, its workers stop, and their Copilot sessions are deleted.`
-        : `${title} comes off Tasks.`;
-  const wipe = task.folder
-    ? ` The task's folder <code>${esc(task.folder)}</code> is deleted with every worker's worktrees and their local branches; branches already pushed stay in Azure DevOps.`
+        ? `One of its ${n} workers first writes <strong>recap.md</strong> in the domain's Artifacts. Then ${title} comes off Domains, its workers stop, and their Copilot sessions are deleted.`
+        : `${title} comes off Domains.`;
+  const wipe = domain.folder
+    ? ` The domain's folder <code>${esc(domain.folder)}</code> is deleted with every worker's worktrees and their local branches; branches already pushed stay in Azure DevOps.`
     : "";
   const dialog = openActionDialog({
-    title: "Remove task",
-    loc: task.workItem ? `#${task.workItem.id}` : "Custom task",
+    title: "Remove domain",
+    loc: domain.workItem ? `#${domain.workItem.id}` : "Custom domain",
     body: `<p class="pa-note">${flow}${wipe} Its Artifacts folder (note.md, recap.md and the rest) stays on disk${
-      task.workItem ? ", and the work item in Azure DevOps is not touched" : ""
-    }. History keeps a record.</p>${task.folder ? `<p class="pa-note jt-changes" hidden></p>` : ""}`,
+      domain.workItem ? ", and the work item in Azure DevOps is not touched" : ""
+    }. History keeps a record.</p>${domain.folder ? `<p class="pa-note jt-changes" hidden></p>` : ""}`,
     confirmLabel: "Remove",
     danger: true,
     onConfirm: async () => {
-      const res = await postJSON("/api/jarvis/tasks/delete", { id: task.id });
-      toast(res.recap ? `Writing the recap, then removing ${task.title}` : `Removed ${task.title}`, "ok");
+      const res = await postJSON("/api/jarvis/domains/delete", { id: domain.id });
+      toast(res.recap ? `Writing the recap, then removing ${domain.title}` : `Removed ${domain.title}`, "ok");
       await loadToday();
     },
   });
-  if (task.folder) void warnUnsaved(dialog, `id=${encodeURIComponent(task.id)}`);
+  if (domain.folder) void warnUnsaved(dialog, `id=${encodeURIComponent(domain.id)}`);
 }
 
 function serviceChoices(): string[] {
   const projects = state.config.projects || {};
-  const keys = new Set<string>(serviceOptions(data?.tasks || [], state.prs));
+  const keys = new Set<string>(serviceOptions(data?.domains || [], state.prs));
   for (const [org, list] of Object.entries(projects)) for (const p of list || []) keys.add(`${org}/${p}`);
   return [...keys].sort((a, b) => a.localeCompare(b));
 }
 
-function openNewTask(): void {
+function openNewDomain(): void {
   const orgs = data?.organizations?.length ? data.organizations : state.config.organizations || [];
   const orgField =
     orgs.length > 1
@@ -3764,18 +3764,18 @@ function openNewTask(): void {
          <select id="jt-org" class="filter-select jv-field">${orgs.map((o) => `<option>${esc(o)}</option>`).join("")}</select>`
       : "";
   const services = serviceChoices();
-  const root = state.config.taskRoot || "";
+  const root = state.config.domainRoot || "";
   let picker: WorkItemPicker | null = null;
   const dialog = openActionDialog({
-    title: "New task",
+    title: "New domain",
     loc: "Today",
     body: `
       <fieldset class="pa-fieldset">
-        <legend class="rp-label">Task</legend>
+        <legend class="rp-label">Domain</legend>
         <label class="pa-radio"><input type="radio" name="jt-kind" value="wi" checked>
           <span><span class="pa-radio-label">From an ADO work item</span><span class="pa-radio-hint">User Story, Task, Bug… Devis reads its title, description, state and parent.</span></span></label>
         <label class="pa-radio"><input type="radio" name="jt-kind" value="custom">
-          <span><span class="pa-radio-label">Custom task</span><span class="pa-radio-hint">No work item behind it.</span></span></label>
+          <span><span class="pa-radio-label">Custom domain</span><span class="pa-radio-hint">No work item behind it.</span></span></label>
       </fieldset>
       <div class="jv-fields jt-wi">
         <label class="rp-label" for="jt-ref">Work item</label>
@@ -3787,7 +3787,7 @@ function openNewTask(): void {
       </div>
       <div class="jv-fields jt-custom" hidden>
         <label class="rp-label" for="jt-title">Title</label>
-        <input id="jt-title" class="ask-q jv-field" maxlength="200" autocomplete="off" placeholder="What is this task?">
+        <input id="jt-title" class="ask-q jv-field" maxlength="200" autocomplete="off" placeholder="What is this domain?">
         <label class="rp-label" for="jt-service">Service</label>
         <select id="jt-service" class="filter-select jv-field"><option value="">None</option>${services
           .map((s) => `<option value="${esc(s)}"${s === service ? " selected" : ""}>${esc(s.replace("/", " / "))}</option>`)
@@ -3797,16 +3797,16 @@ function openNewTask(): void {
         <label class="rp-label" for="jt-desc">Description</label>
         <textarea id="jt-desc" class="ask-q jt-desc" rows="4" maxlength="8000" placeholder="What it's for, what done looks like, anything the worker should know."></textarea>
         <label class="rp-label" for="jt-root">Folder</label>
-        <input id="jt-root" class="ask-q jv-field" spellcheck="false" autocomplete="off" placeholder="C:\\work\\tasks" value="${esc(root)}">
+        <input id="jt-root" class="ask-q jv-field" spellcheck="false" autocomplete="off" placeholder="C:\\work\\domains" value="${esc(root)}">
         <p class="pa-note jt-root-note"></p>
       </div>
-      <p class="pa-note">A worker starts right away in the task's folder. It proposes the repositories it needs for you to confirm, gets a worktree of each, and settles the goal with you before it starts.</p>`,
-    confirmLabel: "Add task",
+      <p class="pa-note">A worker starts right away in the domain's folder. It proposes the repositories it needs for you to confirm, gets a worktree of each, and settles the goal with you before it starts.</p>`,
+    confirmLabel: "Add domain",
     onConfirm: async (node) => {
       const kind = node.querySelector<HTMLInputElement>('input[name="jt-kind"]:checked')?.value;
       const description = node.querySelector<HTMLTextAreaElement>("#jt-desc")!.value;
       const folderRoot = node.querySelector<HTMLInputElement>("#jt-root")!.value.trim();
-      if (!folderRoot) throw new Error("Choose the folder the task's own folder goes in, or set it in Settings.");
+      if (!folderRoot) throw new Error("Choose the folder the domain's own folder goes in, or set it in Settings.");
       let body: Record<string, unknown>;
       if (kind === "custom") {
         const [org, project] = (node.querySelector<HTMLSelectElement>("#jt-service")!.value || "/").split("/");
@@ -3817,13 +3817,13 @@ function openNewTask(): void {
         if (classifyQuery(ref) !== "ref") throw new Error("Pick a work item from the list, or enter its number or link.");
         body = { workItem: ref, org: node.querySelector<HTMLSelectElement>("#jt-org")?.value || orgs[0], description, folderRoot };
       }
-      const res = await postJSON("/api/jarvis/tasks", body);
-      if (!res.created) toast(`${res.task.title} is already in Tasks`, "ok");
-      else if (res.workerError) toast(`Added ${res.task.title}, but its worker didn't start: ${res.workerError}`, "err");
-      else toast(res.worker ? `Added ${res.task.title}. ${workerName(res.worker.label)} is setting it up.` : `Added ${res.task.title}`, "ok");
+      const res = await postJSON("/api/jarvis/domains", body);
+      if (!res.created) toast(`${res.domain.title} is already in Domains`, "ok");
+      else if (res.workerError) toast(`Added ${res.domain.title}, but its worker didn't start: ${res.workerError}`, "err");
+      else toast(res.worker ? `Added ${res.domain.title}. ${workerName(res.worker.label)} is setting it up.` : `Added ${res.domain.title}`, "ok");
       await loadToday();
-      // Show the new task's chat, where its worker asks about the repositories.
-      if (res.created && res.worker && data?.tasks.some((t) => t.id === res.task.id)) openDrawer({ kind: "task", taskId: res.task.id });
+      // Show the new domain's chat, where its worker asks about the repositories.
+      if (res.created && res.worker && data?.domains.some((t) => t.id === res.domain.id)) openDrawer({ kind: "domain", domainId: res.domain.id });
     },
     onClose: () => picker?.destroy(),
   });
@@ -3837,10 +3837,10 @@ function openNewTask(): void {
   let itemTitle = "";
   const paintRoot = (): void => {
     const title = custom() ? field<HTMLInputElement>("#jt-title").value : itemTitle;
-    const where = taskFolderPreview(field<HTMLInputElement>("#jt-root").value, title || "task title");
+    const where = domainFolderPreview(field<HTMLInputElement>("#jt-root").value, title || "domain title");
     rootNote.textContent = where
       ? `Makes ${where}${title ? "" : " (named after the title)"}. Each worker gets a folder there with its worktrees.`
-      : "Where the task's own folder goes. Set a default in Settings.";
+      : "Where the domain's own folder goes. Set a default in Settings.";
   };
   let lookup = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -3896,7 +3896,7 @@ function openNewTask(): void {
     field<HTMLElement>(".jt-wi").hidden = isCustom;
     field<HTMLElement>(".jt-custom").hidden = !isCustom;
     if (isCustom) picker?.close();
-    // A work item's description doesn't carry over to a custom task.
+    // A work item's description doesn't carry over to a custom domain.
     if (isCustom && descFromItem) desc.value = "";
     paintRoot();
     (dialog.querySelector<HTMLInputElement>(isCustom ? "#jt-title" : "#jt-ref") || dialog).focus();
@@ -3906,12 +3906,12 @@ function openNewTask(): void {
   requestAnimationFrame(() => dialog.querySelector<HTMLInputElement>("#jt-ref")?.focus());
 }
 
-function openStartWorker(task: TodayTask): void {
-  if (task.folder) return openStartTaskWorker(task, task.folder);
+function openStartWorker(domain: TodayDomain): void {
+  if (domain.folder) return openStartDomainWorker(domain, domain.folder);
   const folders = data?.folders || [];
   const dialog = openActionDialog({
     title: "Start a worker",
-    loc: task.title,
+    loc: domain.title,
     body: `
       <div class="jv-fields">
         <label class="rp-label" for="jw-folder">Folder</label>
@@ -3926,7 +3926,7 @@ function openStartWorker(task: TodayTask): void {
     confirmLabel: "Start worker",
     onConfirm: async (node) => {
       const res = await postJSON("/api/jarvis/workers/start", {
-        taskId: task.id,
+        domainId: domain.id,
         cwd: node.querySelector<HTMLInputElement>("#jw-folder")!.value,
         prompt: node.querySelector<HTMLTextAreaElement>("#jw-prompt")!.value,
         ...chosenModel(node),
@@ -3939,22 +3939,22 @@ function openStartWorker(task: TodayTask): void {
   requestAnimationFrame(() => dialog.querySelector<HTMLElement>(folders.length ? "#jw-prompt" : "#jw-folder")?.focus());
 }
 
-/** A worker on a task with its own folder: it gets a folder there and sets up its repositories itself. */
-function openStartTaskWorker(task: TodayTask, folder: string): void {
+/** A worker on a domain with its own folder: it gets a folder there and sets up its repositories itself. */
+function openStartDomainWorker(domain: TodayDomain, folder: string): void {
   const dialog = openActionDialog({
     title: "Start a worker",
-    loc: task.title,
+    loc: domain.title,
     body: `
       <div class="jv-fields">
         <label class="rp-label" for="jw-prompt">Instructions <span class="rp-optional">(optional)</span></label>
-        <textarea id="jw-prompt" class="ask-q" rows="5" placeholder="What should this worker take on? Leave it empty to have it work from the task's description."></textarea>
+        <textarea id="jw-prompt" class="ask-q" rows="5" placeholder="What should this worker take on? Leave it empty to have it work from the domain's description."></textarea>
         ${MODEL_FIELDS}
       </div>
-      <p class="pa-note">The worker gets its own folder in <code>${esc(folder)}</code>. Like the task's other workers, it proposes the repositories it needs for you to confirm, gets a worktree of each on its own branch, and settles the goal with you before it starts. Asking before edits, shell commands, file edits and other tools ${toolsWait()}.</p>`,
+      <p class="pa-note">The worker gets its own folder in <code>${esc(folder)}</code>. Like the domain's other workers, it proposes the repositories it needs for you to confirm, gets a worktree of each on its own branch, and settles the goal with you before it starts. Asking before edits, shell commands, file edits and other tools ${toolsWait()}.</p>`,
     confirmLabel: "Start worker",
     onConfirm: async (node) => {
       const res = await postJSON("/api/jarvis/workers/start", {
-        taskId: task.id,
+        domainId: domain.id,
         prompt: node.querySelector<HTMLTextAreaElement>("#jw-prompt")!.value,
         ...chosenModel(node),
       });
@@ -3995,7 +3995,7 @@ async function openHistory(): Promise<void> {
             .join("")}</ul>`
         )
         .join("")
-    : `<p class="pa-note">Nothing yet. Tasks, workers and PR reviews show up here as they happen.</p>`;
+    : `<p class="pa-note">Nothing yet. Domains, workers and PR reviews show up here as they happen.</p>`;
   const history = openActionDialog({
     title: "History",
     loc: "Last 14 days",

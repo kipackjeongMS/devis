@@ -1,4 +1,4 @@
-// The task sheet's Validation tab: the task's validation chains, shared by its workers.
+// The domain sheet's Validation tab: the domain's validation chains, shared by its workers.
 //
 // Master and detail. The list holds each chain (how it last went, who used it last), the
 // proposals waiting for review, and "New chain". The detail shows the selected chain's
@@ -29,7 +29,7 @@ import {
   type RunTarget,
   type RunTrigger,
   type RunView,
-  type TodayTask,
+  type TodayDomain,
   type ValidationChainView,
   type ValidationEvidence,
   type ValidationNode,
@@ -38,22 +38,22 @@ import {
 } from "./jarvisModel.js";
 
 export interface ValidationHost {
-  taskId: string;
+  domainId: string;
   panel: HTMLElement;
   /** The tab's badge. */
   badge: HTMLElement;
   /** Reload Today now. */
   refresh(): Promise<void>;
-  /** Close the task sheet (before going to Pipelines). */
+  /** Close the domain sheet (before going to Pipelines). */
   close(): void;
   askRun(chain: ValidationChainView, run: RunView): void;
   visible(): boolean;
 }
 
 export interface ValidationPanel {
-  sync(task: TodayTask): void;
+  sync(domain: TodayDomain): void;
   /** The tab was just selected. */
-  shown(task: TodayTask): void;
+  shown(domain: TodayDomain): void;
   /** Escape inside the panel: true when it closed something of its own. */
   escape(target: HTMLElement): boolean;
 }
@@ -96,13 +96,13 @@ export function openChainInPipelines(chainId: string): void {
   window.dispatchEvent(new CustomEvent("ado-open-chain", { detail: { chainId } }));
 }
 
-// Where a task's Validation tab opens next: "proposal:<id>" or "chain:<chainId>[:<runId>]".
-// Needs you sets it just before opening the task, so its button lands on what it's about.
+// Where a domain's Validation tab opens next: "proposal:<id>" or "chain:<chainId>[:<runId>]".
+// Needs you sets it just before opening the domain, so its button lands on what it's about.
 const focusHints = new Map<string, string>();
 
-export function focusValidation(taskId: string, focus: string | undefined): void {
-  if (focus) focusHints.set(taskId, focus);
-  else focusHints.delete(taskId);
+export function focusValidation(domainId: string, focus: string | undefined): void {
+  if (focus) focusHints.set(domainId, focus);
+  else focusHints.delete(domainId);
 }
 
 /** How a run went, as a glyph, a word and a tone (the glyph is never the only signal). */
@@ -162,8 +162,8 @@ function workerMark(label: string): string {
   return n ? `W${n[1]}` : label.replace(/[^a-z0-9]/gi, "").slice(0, 1).toUpperCase() || "?";
 }
 
-/** A list option's DOM id, from the task and its selection key. */
-const optionId = (taskId: string, key: string): string => `tvo-${taskId}-${key}`.replace(/[^a-z0-9_-]/gi, "_");
+/** A list option's DOM id, from the domain and its selection key. */
+const optionId = (domainId: string, key: string): string => `tvo-${domainId}-${key}`.replace(/[^a-z0-9_-]/gi, "_");
 
 export function createValidationPanel(host: ValidationHost): ValidationPanel {
   let view: ValidationView | null = null;
@@ -173,11 +173,11 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
   let todaySig = "";
   let paintedSig = "";
   let workers = 0;
-  /** The task's workers now, to mark runs by a removed one. */
+  /** The domain's workers now, to mark runs by a removed one. */
   let workerIds = new Set<string>();
   let workerLabels = new Set<string>();
-  /** The task's project: a pipeline from another project names its own. */
-  let taskProject = "";
+  /** The domain's project: a pipeline from another project names its own. */
+  let domainProject = "";
   /** The selected list item: "chain:<id>", "proposal:<id>" or "new". */
   let sel = "";
   let pendingFocus = "";
@@ -209,7 +209,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     const mine = ++token;
     loadedAt = Date.now();
     try {
-      const next: ValidationView = await getJSON(`/api/jarvis/validation?id=${encodeURIComponent(host.taskId)}`);
+      const next: ValidationView = await getJSON(`/api/jarvis/validation?id=${encodeURIComponent(host.domainId)}`);
       if (mine !== token) return;
       announce(next);
       view = next;
@@ -240,23 +240,23 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     if (said.length) live = said.join(" ");
   }
 
-  function sync(task: TodayTask): void {
-    workers = task.workers.length;
-    workerIds = new Set(task.workers.map((w) => w.sessionId));
-    workerLabels = new Set(task.workers.map((w) => w.label));
-    taskProject = (task.project || "").toLowerCase();
-    const v = task.validation;
+  function sync(domain: TodayDomain): void {
+    workers = domain.workers.length;
+    workerIds = new Set(domain.workers.map((w) => w.sessionId));
+    workerLabels = new Set(domain.workers.map((w) => w.label));
+    domainProject = (domain.project || "").toLowerCase();
+    const v = domain.validation;
     const chip = validationChip(v);
     host.badge.className = `tm-ltab-dot tm-val-dot${chip ? ` tone-${chip.tone}` : ""}`;
     host.badge.hidden = !chip;
     host.badge.title = chip?.text || "";
-    const hint = focusHints.get(host.taskId);
+    const hint = focusHints.get(host.domainId);
     if (hint && host.visible()) {
-      focusHints.delete(host.taskId);
+      focusHints.delete(host.domainId);
       pendingFocus = hint;
     }
     if (!host.visible()) return;
-    const sig = JSON.stringify([v, task.status, workers]);
+    const sig = JSON.stringify([v, domain.status, workers]);
     const age = Date.now() - loadedAt;
     const busy = !!view && (view.running > 0 || view.chains.some((c) => c.queue.length));
     if (!loadedAt || sig !== todaySig || age > 60_000 || (busy && age > 5_000)) {
@@ -265,9 +265,9 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     } else paint();
   }
 
-  function shown(task: TodayTask): void {
+  function shown(domain: TodayDomain): void {
     loadedAt = 0;
-    sync(task);
+    sync(domain);
   }
 
   function escape(target: HTMLElement): boolean {
@@ -335,7 +335,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     paintedSig = "";
     paint();
     if (focusList) host.panel.querySelector<HTMLElement>(".tv-list")?.focus();
-    host.panel.querySelector(`#${optionId(host.taskId, key)}`)?.scrollIntoView({ block: "nearest" });
+    host.panel.querySelector(`#${optionId(host.domainId, key)}`)?.scrollIntoView({ block: "nearest" });
   }
 
   const selectedChain = (v: ValidationView): ValidationChainView | undefined => (sel.startsWith("chain:") ? v.chains.find((c) => c.chain.id === sel.slice(6)) : undefined);
@@ -366,7 +366,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       templatePick,
       workers,
       [...workerIds],
-      taskProject,
+      domainProject,
       live,
       minute,
     ]);
@@ -379,7 +379,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     const v = view;
     const parts: string[] = [];
     if (error) parts.push(`<p class="tm-muted err" data-key="err">${esc(error)}</p>`);
-    if (v.taskStatus === "done") parts.push(`<p class="tv-note" data-key="done">${svg("warning")}<span>The task is done, so its validation can't run. Reopen the task to run it.</span></p>`);
+    if (v.domainStatus === "done") parts.push(`<p class="tv-note" data-key="done">${svg("warning")}<span>The domain is done, so its validation can't run. Reopen the domain to run it.</span></p>`);
     parts.push(
       v.chains.length + v.proposals.length
         ? `<div class="tv-wrap has-list" data-key="wrap">${listHtml(v)}${detailHtml(v)}</div>`
@@ -422,7 +422,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
 
   /**
    * Who started a run, or whose code it built: a mark in the worker's own hue and its name. A
-   * worker no longer on the task is struck through, and says so to screen readers. As a run's
+   * worker no longer on the domain is struck through, and says so to screen readers. As a run's
    * target it is the mark alone, named "for X" on hover and to screen readers.
    */
   function whoHtml(label: string, kind: string, sessionId?: string, asTarget = false): string {
@@ -431,10 +431,10 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       kind === "you" ? svg("person") : kind === "auto" ? svg("sync") : kind === "pr" ? svg("pullRequest") : kind === "lead" ? "L" : esc(workerMark(label));
     const name = asTarget ? `For ${label}` : label;
     return `<span class="tv-who is-${esc(kind)}${removed ? " is-removed" : ""}${asTarget ? " is-mark" : ""}" style="--who-h:${hue(label)}" title="${esc(
-      removed ? `${name}, no longer on the task` : name
+      removed ? `${name}, no longer on the domain` : name
     )}"><span class="tv-who-mark" aria-hidden="true">${mark}</span>${
       asTarget ? `<span class="visually-hidden">for ${esc(label)}</span>` : `<span class="tv-who-name">${esc(kind === "worker" ? workerName(label) : label)}</span>`
-    }${removed ? `<span class="visually-hidden"> (no longer on the task)</span>` : ""}</span>`;
+    }${removed ? `<span class="visually-hidden"> (no longer on the domain)</span>` : ""}</span>`;
   }
 
   /** A run target's kind, for its mark. */
@@ -446,7 +446,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     const now = Date.now();
     const option = (key: string, cls: string, glyph: string, tone: string, name: string, meta: string, state: string, title: string, stateShown = true): string => {
       const on = key === sel;
-      return `<li role="option" id="${optionId(host.taskId, key)}" class="tv-item${cls}${on ? " is-sel" : ""}" aria-selected="${on}" data-vsel="${esc(key)}" data-key="o:${esc(
+      return `<li role="option" id="${optionId(host.domainId, key)}" class="tv-item${cls}${on ? " is-sel" : ""}" aria-selected="${on}" data-vsel="${esc(key)}" data-key="o:${esc(
         key
       )}"${title ? ` title="${esc(title)}"` : ""}>
           <span class="tv-item-glyph tone-${tone}" aria-hidden="true">${glyph}</span>
@@ -476,9 +476,9 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       return option(`proposal:${p.id}`, `${i === 0 ? " sep-before" : ""} is-proposal`, svg("sparkle"), "warn", name, agoPhrase(p.at, now), "Review", title);
     });
     const full = v.chains.length >= v.limits.chains;
-    const add = option("new", " sep-before is-new", svg("add"), "idle", "New chain", "", "", full ? `The most a task can have is ${v.limits.chains}` : "Ask a worker, or build one");
+    const add = option("new", " sep-before is-new", svg("add"), "idle", "New chain", "", "", full ? `The most a domain can have is ${v.limits.chains}` : "Ask a worker, or build one");
     return `<nav class="tv-master" data-key="master" aria-label="Validation chains">
-        <ul class="tv-list" role="listbox" tabindex="0" aria-label="Chains and proposals" aria-activedescendant="${optionId(host.taskId, sel)}">${[
+        <ul class="tv-list" role="listbox" tabindex="0" aria-label="Chains and proposals" aria-activedescendant="${optionId(host.domainId, sel)}">${[
           ...chains,
           ...proposals,
           add,
@@ -500,9 +500,9 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     const id = c.chain.id;
     const nodes = c.chain.graph.nodes;
     const now = Date.now();
-    const open = v.taskStatus === "open";
+    const open = v.domainStatus === "open";
     const run = shownRun(c);
-    const runOff = !open ? ` disabled title="The task is done"` : !nodes.length ? ` disabled title="Add pipelines to it first"` : "";
+    const runOff = !open ? ` disabled title="The domain is done"` : !nodes.length ? ` disabled title="Add pipelines to it first"` : "";
 
     const proposedBy =
       c.acceptedBy && c.acceptedBy.toLowerCase() !== "you" ? `Proposed by ${c.acceptedBy}${c.acceptedAt ? `, accepted ${agoPhrase(c.acceptedAt, now)}` : ""}` : "";
@@ -557,11 +557,11 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
                   )} is in the chain">${svg("info")}</button>`
                 : ""
             }
-            <button type="button" class="icon-btn tv-block-btn tv-block-repos" data-vact="repos" data-node="${esc(n.id)}" title="${open ? "Repository branches" : "The task is done"}" aria-label="Repository branches of ${esc(
+            <button type="button" class="icon-btn tv-block-btn tv-block-repos" data-vact="repos" data-node="${esc(n.id)}" title="${open ? "Repository branches" : "The domain is done"}" aria-label="Repository branches of ${esc(
               n.name
             )}"${open ? "" : " disabled"}>${svg("branch")}</button>
           </div>
-          ${taskProject && n.project.toLowerCase() === taskProject ? "" : `<p class="tv-block-meta">${esc(n.project)}</p>`}
+          ${domainProject && n.project.toLowerCase() === domainProject ? "" : `<p class="tv-block-meta">${esc(n.project)}</p>`}
           ${branch ? `<p class="tv-block-meta tv-block-branch">${svg("branch")}<span>${esc(branch)}</span></p>` : ""}
           ${st?.error ? `<p class="tv-block-err">${esc(st.error)}</p>` : ""}
           ${whyShown ? `<p class="tv-block-why">${esc(why.reason)}</p>${evidenceHtml(why.evidence)}` : ""}
@@ -638,7 +638,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
             )}${took ? `<span class="tv-run-took"> · ${esc(took)}</span>` : ""}</time>
           </button>
           <span class="tv-run-acts">
-            <button type="button" class="icon-btn" data-vact="ask-run" data-validation-run="${esc(r.runId)}" title="${open && workers ? "Ask agent about this run" : open ? "Start a worker to ask about this run" : "Reopen the task to ask about this run"}" aria-label="Ask agent about this run"${open && workers ? "" : " disabled"}>${svg("ask")}</button>
+            <button type="button" class="icon-btn" data-vact="ask-run" data-validation-run="${esc(r.runId)}" title="${open && workers ? "Ask agent about this run" : open ? "Start a worker to ask about this run" : "Reopen the domain to ask about this run"}" aria-label="Ask agent about this run"${open && workers ? "" : " disabled"}>${svg("ask")}</button>
             ${r.status !== "running" ? `<button type="button" class="icon-btn" data-vact="remove-run" data-validation-run="${esc(r.runId)}" title="Remove run record" aria-label="Remove run record">${svg("trash")}</button>` : ""}${
             r.status === "running"
               ? `<button type="button" class="btn sm ghost" data-vact="stop" data-validation-run="${esc(r.runId)}"${r.cancelRequested ? " disabled" : ""} aria-label="Stop ${esc(
@@ -734,7 +734,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
 
   function proposalHtml(v: ValidationView, p: ValidationProposal): string {
     const now = Date.now();
-    const open = v.taskStatus === "open";
+    const open = v.domainStatus === "open";
     const revises = p.chainId ? v.chains.find((c) => c.chain.id === p.chainId) : undefined;
     const had = new Set((revises?.chain.graph.nodes ?? []).map(nodeKey));
     const keys = new Set(p.blocks.map((b) => b.key.toLowerCase()));
@@ -778,7 +778,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     }
     const gone = !!p.chainId && !revises;
     const busy = chainBusy(revises);
-    const off = !open ? ` disabled title="The task is done"` : busy ? ` disabled title="${esc(`${revises!.chain.name} is running`)}"` : "";
+    const off = !open ? ` disabled title="The domain is done"` : busy ? ` disabled title="${esc(`${revises!.chain.name} is running`)}"` : "";
     const actions =
       dismissing === p.id
         ? `<form class="tv-dismiss" data-form="v-dismiss" data-proposal="${esc(p.id)}">
@@ -839,7 +839,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
   // ---- a new chain ----------------------------------------------------------------------------
 
   function newHtml(v: ValidationView): string {
-    const open = v.taskStatus === "open";
+    const open = v.domainStatus === "open";
     const listed = v.chains.length + v.proposals.length > 0;
     const full = v.chains.length >= v.limits.chains;
     const can = open && !full;
@@ -847,24 +847,24 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
       ? `<select class="filter-select tv-template" aria-label="Saved chain to copy"${can ? "" : " disabled"}>${v.templates
           .map((t) => `<option value="${esc(t.id)}"${t.id === templatePick ? " selected" : ""}>${esc(t.name)} (${t.nodeCount})</option>`)
           .join("")}</select>
-         <button type="button" class="btn sm" data-vact="copy"${can ? "" : " disabled"}>${svg("copy")}<span>Copy into this task</span></button>`
+         <button type="button" class="btn sm" data-vact="copy"${can ? "" : " disabled"}>${svg("copy")}<span>Copy into this domain</span></button>`
       : "";
     return `<section class="tv-detail tv-card tv-empty" data-key="d:new" aria-label="New validation chain">
         ${listed ? `<h4 class="tv-d-name" tabindex="-1" data-vfocus>New chain</h4>` : ""}
         ${
           v.chains.length
             ? ""
-            : `<p class="tv-lead">A validation chain runs Azure DevOps pipelines in order to prove this task's change works: build the branch, deploy it to a test environment, run the tests.</p>`
+            : `<p class="tv-lead">A validation chain runs Azure DevOps pipelines in order to prove this domain's change works: build the branch, deploy it to a test environment, run the tests.</p>`
         }
-        <p class="tm-muted">A task can have several chains, each with its own purpose: a quick build check and a full deploy-and-test, for example. The task's workers share them and pick the one that fits.</p>
-        ${full ? `<p class="tv-note">${svg("warning")}<span>This task has ${v.limits.chains} chains, the most it can have. Remove one to add another.</span></p>` : ""}
+        <p class="tm-muted">A domain can have several chains, each with its own purpose: a quick build check and a full deploy-and-test, for example. The domain's workers share them and pick the one that fits.</p>
+        ${full ? `<p class="tv-note">${svg("warning")}<span>This domain has ${v.limits.chains} chains, the most it can have. Remove one to add another.</span></p>` : ""}
         <div class="tv-way">
           <p class="tv-sub">Let a worker find them</p>
-          <p class="tm-muted">It looks at the builds the task's PRs must pass, the pipelines that use those builds, and chains you ran before, and proposes a chain with a reason for each pipeline${
+          <p class="tm-muted">It looks at the builds the domain's PRs must pass, the pipelines that use those builds, and chains you ran before, and proposes a chain with a reason for each pipeline${
             v.chains.length ? ", or a change to one of the chains here" : ""
           }. You review it here.</p>
           <div class="tv-actions"><button type="button" class="btn sm accent" data-vact="ask"${open && workers ? "" : " disabled"}>${svg("sparkle")}<span>Ask a worker to propose</span></button>${
-            open && !workers ? `<span class="tm-muted">Start a worker on this task first.</span>` : ""
+            open && !workers ? `<span class="tm-muted">Start a worker on this domain first.</span>` : ""
           }</div>
         </div>
         <div class="tv-way">
@@ -880,7 +880,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
             <button type="button" class="btn sm ghost" data-vact="blank"${can ? "" : " disabled"}>${svg("add")}<span>Empty chain in Pipelines</span></button>
           </div>
         </div>
-        <label class="tv-opt tv-auto"><input type="checkbox" data-vopt="auto"${v.autoPropose ? " checked" : ""}><span>For every task: when it gets a pull request, ask its worker to propose validation</span></label>
+        <label class="tv-opt tv-auto"><input type="checkbox" data-vopt="auto"${v.autoPropose ? " checked" : ""}><span>For every domain: when it gets a pull request, ask its worker to propose validation</span></label>
       </section>`;
   }
 
@@ -900,7 +900,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     }
   }
 
-  const post = (action: string, body: Record<string, unknown> = {}) => postJSON(`/api/jarvis/validation/${action}`, { id: host.taskId, ...body });
+  const post = (action: string, body: Record<string, unknown> = {}) => postJSON(`/api/jarvis/validation/${action}`, { id: host.domainId, ...body });
 
   async function after(message?: string): Promise<void> {
     if (message) toast(message, "ok");
@@ -932,7 +932,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
   function targetPickHtml(v: ValidationView, pre?: string): string {
     const ready = v.targets.filter((t) => t.ready);
     const pick = pre && ready.some((t) => t.id === pre) ? pre : ready[0]?.id;
-    if (!v.targets.length) return `<p class="pa-note">${svg("warning")} No worker has a branch yet and the task has no open PR, so there's nothing for it to build.</p>`;
+    if (!v.targets.length) return `<p class="pa-note">${svg("warning")} No worker has a branch yet and the domain has no open PR, so there's nothing for it to build.</p>`;
     const group = (kind: "worker" | "pr", label: string): string => {
       const list = v.targets.filter((t) => t.kind === kind);
       return list.length
@@ -958,7 +958,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     const notes = chains
       .filter((c) => c.summary.running >= c.maxActive)
       .map((c) => `${c.chain.name} has ${plural(c.summary.running, "run")} going, so this one waits its turn.`);
-    if (v.running >= v.limits.perTask) notes.push(`The task has ${v.running} runs going, the most at once. New runs wait their turn.`);
+    if (v.running >= v.limits.perDomain) notes.push(`The domain has ${v.running} runs going, the most at once. New runs wait their turn.`);
     return notes.map((n) => `<p class="pa-note">${svg("queue")} ${esc(n)}</p>`).join("");
   }
 
@@ -1000,7 +1000,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     openActionDialog({
       title: "Accept and run",
       loc: p.name || "New chain",
-      body: `<p class="pa-note">Saves the chain to the task, then queues these pipelines in Azure DevOps, each after the ones it depends on. They run as you, and may deploy to the environments they target.</p>
+      body: `<p class="pa-note">Saves the chain to the domain, then queues these pipelines in Azure DevOps, each after the ones it depends on. They run as you, and may deploy to the environments they target.</p>
         <ol class="tv-confirm-list">${p.blocks.map((b) => `<li><strong>${esc(b.name)}</strong> · ${esc(branchText(b))}</li>`).join("")}</ol>${follows ? targetPickHtml(v) : ""}`,
       confirmLabel: "Accept and run",
       onConfirm: async (dialog) => {
@@ -1090,7 +1090,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
     openActionDialog({
       title: "Remove chain",
       loc: c.chain.name,
-      body: `<p class="pa-note">Deletes this chain and its run history from the task, and its workers can't run it anymore. Pipelines already queued in Azure DevOps aren't affected.</p>`,
+      body: `<p class="pa-note">Deletes this chain and its run history from the domain, and its workers can't run it anymore. Pipelines already queued in Azure DevOps aren't affected.</p>`,
       confirmLabel: "Remove",
       danger: true,
       onConfirm: async () => {
@@ -1183,7 +1183,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
         if (run.status === "running") return;
         openActionDialog({
           title: "Remove run record?", loc: c.chain.name,
-          body: `<p class="pa-note">Removes the ${esc(runState(run.status).text.toLowerCase())} run from ${esc(new Date(run.startedAt).toLocaleString())} from this task's validation history. Its builds in Azure DevOps are unchanged.</p>`,
+          body: `<p class="pa-note">Removes the ${esc(runState(run.status).text.toLowerCase())} run from ${esc(new Date(run.startedAt).toLocaleString())} from this domain's validation history. Its builds in Azure DevOps are unchanged.</p>`,
           confirmLabel: "Remove record", danger: true,
           onConfirm: async () => {
             await post("remove-run", { chainId: c.chain.id, runId: run.runId });
@@ -1236,7 +1236,7 @@ export function createValidationPanel(host: ValidationHost): ValidationPanel {
           const res: { chain: { id: string } } = await post("attach", { from, ...newChainFields() });
           clearNewDrafts();
           sel = `chain:${res.chain.id}`;
-          await after("Chain copied into this task");
+          await after("Chain copied into this domain");
         });
       }
       case "blank":

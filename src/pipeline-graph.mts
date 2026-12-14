@@ -28,7 +28,7 @@ export interface ChainNode {
     branchFrom?: PrRef;
     /**
      * Build the branch of whoever runs the chain (a worker's branch, or the PR it was run
-     * for), read when the block queues. Only a task's validation chain has a runner.
+     * for), read when the block queues. Only a domain's validation chain has a runner.
      */
     followRunner?: true;
 }

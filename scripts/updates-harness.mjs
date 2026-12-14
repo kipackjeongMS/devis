@@ -2,7 +2,7 @@
 // and channels, a signed-out, missing or uninvited gh, the download and its SHA-512, installing on
 // its own once ready (or waiting to be asked), the updater's results settling the install, a
 // failed version not installing again on its own (unless it only met a busy Devis), a build from
-// source or with your ships in it pausing releases, the banner, and the bring-it-in task.
+// source or with your ships in it pausing releases, the banner, and the bring-it-in domain.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -316,14 +316,14 @@ assert.equal(launched.length, 1, "Install anyway goes back to releases");
 assert.deepEqual(downloads().map((a) => a[a.indexOf("-p") + 1]), ["latest.json", "Devis-Setup-1.1.0.exe"], "downloaded when asked");
 
 // ---- bring the release into your source ---------------------------------------------------
-const task = updates.releaseTask("1.1.0");
-assert.equal(task.title, "Bring Devis 1.1.0 into your source");
-assert.match(task.description, /git fetch <remote> refs\/tags\/v1\.1\.0:refs\/tags\/v1\.1\.0/);
-assert.match(task.description, /git merge --no-ff v1\.1\.0/);
-assert.match(task.description, /devis_ready_to_ship/);
-assert.throws(() => updates.releaseTask("1.0.5"), /isn't the newest release any more: 1\.1\.0 is/);
+const domain = updates.releaseDomain("1.1.0");
+assert.equal(domain.title, "Bring Devis 1.1.0 into your source");
+assert.match(domain.description, /git fetch <remote> refs\/tags\/v1\.1\.0:refs\/tags\/v1\.1\.0/);
+assert.match(domain.description, /git merge --no-ff v1\.1\.0/);
+assert.match(domain.description, /devis_ready_to_ship/);
+assert.throws(() => updates.releaseDomain("1.0.5"), /isn't the newest release any more: 1\.1\.0 is/);
 await reset();
-assert.throws(() => updates.releaseTask("1.1.0"), /There's no release to bring in/);
+assert.throws(() => updates.releaseDomain("1.1.0"), /There's no release to bring in/);
 
 // ---- settings ----------------------------------------------------------------------------
 s = await updates.saveUpdateSettings({ channel: "nonsense", install: "whenever" });

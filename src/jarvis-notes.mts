@@ -1,12 +1,12 @@
 // The user's own notes in the Workspace: a to-do list and a quick note. They
-// belong to no day and no task, and last until the user changes them. A to-do
+// belong to no day and no domain, and last until the user changes them. A to-do
 // can have subtasks, to any depth, and a due date; a top-level one can have a
-// priority, and a task can be started from it. The Lead and every worker can
+// priority, and a domain can be started from it. The Lead and every worker can
 // read them when the user asks; the Lead can also add and check off to-dos and
 // add to the quick note, and workers can add to-dos. Both can add subtasks and
 // set due dates.
 
-import { JarvisError, asJarvisId, getTask, jarvisDb, onTaskDone } from "./jarvis-store.mjs";
+import { JarvisError, asJarvisId, getDomain, jarvisDb, onDomainDone } from "./jarvis-store.mjs";
 import { NEED_KEY, type NeedKind } from "./jarvis-needs.mjs";
 import { openableOutlookLink } from "./outlook-link.mjs";
 import { s360Link } from "./s360-link.mjs";
@@ -30,8 +30,8 @@ export interface Todo {
     due: string | null;
     /** 3 high, 2 medium, 1 low, 0 none. Only a top-level to-do has one. */
     priority: number;
-    /** The task last started from it. */
-    taskId: string | null;
+    /** The domain last started from it. */
+    domainId: string | null;
 }
 
 /**
@@ -40,10 +40,10 @@ export interface Todo {
  */
 export interface TodoSource {
     key: string;
-    /** The task it's about; empty for a Teams ask, an S360 item or a PR. */
-    taskId: string;
-    /** The task's title, the PR's for a Teams ask or a PR, or the S360 item's. */
-    taskTitle: string;
+    /** The domain it's about; empty for a Teams ask, an S360 item or a PR. */
+    domainId: string;
+    /** The domain's title, the PR's for a Teams ask or a PR, or the S360 item's. */
+    domainTitle: string;
     /** Who asked: a worker's label, who proposed a validation chain, or who asked in Teams. */
     who: string;
     /** Where it is: the message or chat in Teams, the email in Outlook on the web, the item in S360, or the PR in Azure DevOps. */
@@ -144,7 +144,7 @@ function parseSource(r: Row): TodoSource | null {
     const key = r.source_key;
     try {
         const s = JSON.parse(String(r.source_json || "{}")) as Partial<TodoSource>;
-        const base = { key, taskId: String(s.taskId || ""), taskTitle: String(s.taskTitle || ""), who: String(s.who || "") };
+        const base = { key, domainId: String(s.domainId || ""), domainTitle: String(s.domainTitle || ""), who: String(s.who || "") };
         if (PR_KEY.test(key)) {
             const pr = cleanPr(s.pr, key);
             const link = pr ? adoPrLink(s.link, pr) : "";
@@ -153,7 +153,7 @@ function parseSource(r: Row): TodoSource | null {
         const link = askLink(s.link);
         return { ...base, ...(link ? { link } : {}) };
     } catch {
-        return { key, taskId: "", taskTitle: "", who: "" };
+        return { key, domainId: "", domainTitle: "", who: "" };
     }
 }
 
@@ -170,14 +170,14 @@ const toTodo = (r: Row): Todo => ({
     parentId: r.parent_id == null ? null : Number(r.parent_id),
     due: typeof r.due === "string" && r.due ? r.due : null,
     priority: Number(r.priority) || 0,
-    taskId: typeof r.task_id === "string" && r.task_id ? r.task_id : null,
+    domainId: typeof r.domain_id === "string" && r.domain_id ? r.domain_id : null,
 });
 
 const clipField = (value: unknown, max = 200): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
 
 /**
- * A Needs you item, as a request names it: its key must be one Needs you gives, and its task a real
- * id. A Teams ask has no task; it can name the message in Teams instead. A chat or email thread
+ * A Needs you item, as a request names it: its key must be one Needs you gives, and its domain a real
+ * id. A Teams ask has no domain; it can name the message in Teams instead. A chat or email thread
  * waiting on the user names the chat in Teams or the email in Outlook; a meeting's action item
  * (meet:…) the meeting's chat; an S360 item the item in the S360 portal. A PR (pr:…) isn't a Needs you
  * item: it names the PR, which must be the one its key names, and its page in Azure DevOps.
@@ -190,24 +190,24 @@ function cleanSource(value: unknown): TodoSource | null {
         const pr = cleanPr(s.pr, key);
         if (!pr) throw new JarvisError("That PR isn't the one its key names.");
         const link = adoPrLink(s.link, pr);
-        return { key, taskId: "", taskTitle: clipField(s.taskTitle), who: clipField(s.who, 80), ...(link ? { link } : {}), pr };
+        return { key, domainId: "", domainTitle: clipField(s.domainTitle), who: clipField(s.who, 80), ...(link ? { link } : {}), pr };
     }
     if (!NEED_KEY.test(key) && !MEET_KEY.test(key)) throw new JarvisError("That isn't a Needs you item.");
     if (key.startsWith("need:teams:") || key.startsWith("need:chat:") || key.startsWith("meet:")) {
         const link = typeof s.link === "string" && TEAMS_LINK.test(s.link) ? s.link : "";
-        return { key, taskId: "", taskTitle: clipField(s.taskTitle), who: clipField(s.who, 80), ...(link ? { link } : {}) };
+        return { key, domainId: "", domainTitle: clipField(s.domainTitle), who: clipField(s.who, 80), ...(link ? { link } : {}) };
     }
     if (key.startsWith("need:mail:")) {
         const link = openableOutlookLink(s.link);
-        return { key, taskId: "", taskTitle: clipField(s.taskTitle), who: clipField(s.who, 80), ...(link ? { link } : {}) };
+        return { key, domainId: "", domainTitle: clipField(s.domainTitle), who: clipField(s.who, 80), ...(link ? { link } : {}) };
     }
     if (key.startsWith("need:s360:")) {
         const link = s360Link(s.link);
-        return { key, taskId: "", taskTitle: clipField(s.taskTitle), who: clipField(s.who, 80), ...(link ? { link } : {}) };
+        return { key, domainId: "", domainTitle: clipField(s.domainTitle), who: clipField(s.who, 80), ...(link ? { link } : {}) };
     }
-    const taskId = asJarvisId(s.taskId);
-    if (!taskId) throw new JarvisError("That Needs you item has no task.");
-    return { key, taskId, taskTitle: clipField(s.taskTitle), who: clipField(s.who, 80) };
+    const domainId = asJarvisId(s.domainId);
+    if (!domainId) throw new JarvisError("That Needs you item has no domain.");
+    return { key, domainId, domainTitle: clipField(s.domainTitle), who: clipField(s.who, 80) };
 }
 
 function cleanText(value: unknown): string {
@@ -410,8 +410,8 @@ export async function addTodo(
             source?.key ?? null,
             source
                 ? JSON.stringify({
-                      taskId: source.taskId,
-                      taskTitle: source.taskTitle,
+                      domainId: source.domainId,
+                      domainTitle: source.domainTitle,
                       who: source.who,
                       ...(source.link ? { link: source.link } : {}),
                       ...(source.pr ? { pr: source.pr } : {}),
@@ -425,7 +425,7 @@ export async function addTodo(
 
 /**
  * Tick off the open to-dos made from Needs you items that are gone (`active` holds the keys still
- * there): the ask was answered, the worker moved on, the task closed. Each ticks itself once, with
+ * there): the ask was answered, the worker moved on, the domain closed. Each ticks itself once, with
  * its subtasks; reopened, it stays open. Keys of the `skip` kinds are left alone, for when what
  * decides them couldn't be read. Returns how many were ticked.
  */
@@ -600,38 +600,38 @@ export async function clearDoneTodos(): Promise<number> {
     return Number(info.changes ?? 0);
 }
 
-// ---- starting a task from to-dos -----------------------------------------------------------
+// ---- starting a domain from to-dos -----------------------------------------------------------
 
 /** Workers one start makes, at most. */
 export const TODO_START_MAX_WORKERS = 8;
 
 const PRIORITY_NAME: Record<number, string> = { 3: "high", 2: "medium", 1: "low" };
 
-/** A to-do's line for an agent: its id, text, and priority, due date and task if it has them. */
-function agentLine(t: Todo, depth: number, taskTitle?: (id: string) => string | null): string {
+/** A to-do's line for an agent: its id, text, and priority, due date and domain if it has them. */
+function agentLine(t: Todo, depth: number, domainTitle?: (id: string) => string | null): string {
     const bits: string[] = [];
     if (t.done) bits.push("done");
     if (PRIORITY_NAME[t.priority]) bits.push(`${PRIORITY_NAME[t.priority]} priority`);
     if (t.due) bits.push(`due ${t.due}`);
-    const task = t.taskId ? taskTitle?.(t.taskId) : null;
-    if (task) bits.push(`task: ${task}`);
+    const domain = t.domainId ? domainTitle?.(t.domainId) : null;
+    if (domain) bits.push(`domain: ${domain}`);
     if (t.author !== "you") bits.push(`added by ${t.author}`);
     const src = t.source;
-    const from = !src?.taskTitle
+    const from = !src?.domainTitle
         ? ""
         : src.key.startsWith("meet:")
-          ? `from the meeting: ${src.taskTitle}`
+          ? `from the meeting: ${src.domainTitle}`
           : src.pr
-            ? `from ${src.taskTitle}`
+            ? `from ${src.domainTitle}`
             : src.key.startsWith("need:s360:")
-              ? `from S360: ${src.taskTitle}`
-              : `from Needs you: ${src.taskTitle}`;
+              ? `from S360: ${src.domainTitle}`
+              : `from Needs you: ${src.domainTitle}`;
     if (from) bits.push(from);
     return `${"  ".repeat(depth)}- [${t.id}] ${t.text}${bits.length ? ` (${bits.join(", ")})` : ""}`;
 }
 
 /** `ids` and everything under each of them, as indented lines in the list's order. */
-function subtreeLines(all: Todo[], ids: number[], taskTitle?: (id: string) => string | null): string[] {
+function subtreeLines(all: Todo[], ids: number[], domainTitle?: (id: string) => string | null): string[] {
     const byId = new Map(all.map((t) => [t.id, t]));
     const lines: string[] = [];
     for (const id of ids) {
@@ -639,14 +639,14 @@ function subtreeLines(all: Todo[], ids: number[], taskTitle?: (id: string) => st
         if (!top) continue;
         const depthOf = new Map([[top.id, 0]]);
         const start = all.indexOf(top);
-        lines.push(agentLine(top, 0, taskTitle));
+        lines.push(agentLine(top, 0, domainTitle));
         // Its subtasks follow it in the list until the next to-do that isn't under it.
         for (let i = start + 1; i < all.length; i++) {
             const t = all[i];
             const parentDepth = t.parentId != null ? depthOf.get(t.parentId) : undefined;
             if (parentDepth === undefined) break;
             depthOf.set(t.id, parentDepth + 1);
-            lines.push(agentLine(t, parentDepth + 1, taskTitle));
+            lines.push(agentLine(t, parentDepth + 1, domainTitle));
         }
     }
     return lines;
@@ -657,14 +657,14 @@ export interface TodoStartPlan {
     groups: number[][];
     /** Every picked to-do, in the list's order. */
     todos: Todo[];
-    /** The to-dos as indented lines, for the task's description. */
+    /** The to-dos as indented lines, for the domain's description. */
     outline: string;
     /** Each group's to-dos as indented lines, for that worker's prompt. */
     groupOutlines: string[];
 }
 
 /**
- * Check the to-dos a task is started from, split into one group per worker. Each must be open.
+ * Check the to-dos a domain is started from, split into one group per worker. Each must be open.
  * A to-do picked twice counts once, in its first group; one under another picked to-do goes
  * with it, so a whole subtree always goes to one worker.
  */
@@ -715,28 +715,28 @@ export async function planTodoStart(value: unknown): Promise<TodoStartPlan> {
     };
 }
 
-/** Note on each to-do which task was started from it, so it shows the task and ticks when the task is done. */
-export async function linkTodosToTask(ids: number[], taskId: string): Promise<void> {
+/** Note on each to-do which domain was started from it, so it shows the domain and ticks when the domain is done. */
+export async function linkTodosToDomain(ids: number[], domainId: string): Promise<void> {
     const db = await jarvisDb();
     const at = now();
     inTransaction(db, () => {
-        const link = db.prepare("UPDATE jarvis_todos SET task_id = ?, updated_at = ? WHERE id = ?");
-        for (const id of ids) link.run(taskId, at, id);
+        const link = db.prepare("UPDATE jarvis_todos SET domain_id = ?, updated_at = ? WHERE id = ?");
+        for (const id of ids) link.run(domainId, at, id);
     });
 }
 
-/** What a to-do says when its task being done ticked it. */
-export const TASK_DONE_NOTE = "its task is done";
+/** What a to-do says when its domain being done ticked it. */
+export const DOMAIN_DONE_NOTE = "its domain is done";
 
-/** Tick the open to-dos a task was started from, with their subtasks. Returns how many were ticked. */
-export async function tickTaskTodos(taskId: string): Promise<number> {
+/** Tick the open to-dos a domain was started from, with their subtasks. Returns how many were ticked. */
+export async function tickDomainTodos(domainId: string): Promise<number> {
     const db = await jarvisDb();
-    const rows = db.prepare("SELECT id, source_key FROM jarvis_todos WHERE task_id = ? AND done = 0").all(taskId) as Array<{ id: number; source_key: string | null }>;
+    const rows = db.prepare("SELECT id, source_key FROM jarvis_todos WHERE domain_id = ? AND done = 0").all(domainId) as Array<{ id: number; source_key: string | null }>;
     if (!rows.length) return 0;
     const at = now();
     inTransaction(db, () => {
         for (const r of rows) {
-            tickSubtree(db, Number(r.id), at, TASK_DONE_NOTE);
+            tickSubtree(db, Number(r.id), at, DOMAIN_DONE_NOTE);
             if (r.source_key) db.prepare("UPDATE jarvis_todos SET source_settled = 1 WHERE id = ?").run(r.id);
         }
         pruneDone(db);
@@ -744,8 +744,8 @@ export async function tickTaskTodos(taskId: string): Promise<number> {
     return rows.length;
 }
 
-onTaskDone((task) => {
-    void tickTaskTodos(task.id).catch((error) => console.warn(`[jarvis] task's to-dos not ticked: ${(error as Error).message}`));
+onDomainDone((domain) => {
+    void tickDomainTodos(domain.id).catch((error) => console.warn(`[jarvis] domain's to-dos not ticked: ${(error as Error).message}`));
 });
 
 // ---- the quick note -------------------------------------------------------------------
@@ -813,12 +813,12 @@ export async function appendQuickNote(text: unknown, author: string): Promise<Qu
 export async function notesForAgent(): Promise<string> {
     const [todos, note] = await Promise.all([listTodos(), getQuickNote()]);
     const titles = new Map<string, string | null>();
-    for (const id of new Set(todos.flatMap((t) => (t.taskId ? [t.taskId] : [])))) titles.set(id, (await getTask(id))?.title ?? null);
-    const taskTitle = (id: string) => titles.get(id) ?? null;
+    for (const id of new Set(todos.flatMap((t) => (t.domainId ? [t.domainId] : [])))) titles.set(id, (await getDomain(id))?.title ?? null);
+    const domainTitle = (id: string) => titles.get(id) ?? null;
     const openRoots = todos.filter((t) => !t.done && t.parentId == null).map((t) => t.id);
     const doneRoots = todos.filter((t) => t.done && t.parentId == null).slice(0, 10);
     const lines = ["To-dos (open, in the user's order, highest priority first; subtasks indented under their to-do):"];
-    lines.push(...(openRoots.length ? subtreeLines(todos, openRoots, taskTitle) : ["- none"]));
+    lines.push(...(openRoots.length ? subtreeLines(todos, openRoots, domainTitle) : ["- none"]));
     if (doneRoots.length) lines.push("", "Recently done:", ...doneRoots.map((t) => `- [${t.id}] ${t.text}`));
     lines.push("", "Quick note:", note.text.trim() ? note.text : "(empty)");
     return lines.join("\n");

@@ -42,7 +42,7 @@ export interface RepoChanges {
 export interface WorkerChanges {
   mode: ChangesMode;
   at: string;
-  worker: { name: string; task: string; busy: boolean; state: string; taskId?: string };
+  worker: { name: string; domain: string; busy: boolean; state: string; domainId?: string };
   repos: RepoChanges[];
 }
 
@@ -88,8 +88,8 @@ export interface ChangesOptions {
   /** The worker's session id. */
   worker: string;
   intervals?: Partial<Intervals>;
-  /** Called when the worker's name or task title changes, for the window title. */
-  onTitle?: (name: string, task: string) => void;
+  /** Called when the worker's name or domain title changes, for the window title. */
+  onTitle?: (name: string, domain: string) => void;
 }
 
 export interface ChangesView {
@@ -956,7 +956,7 @@ export function mountWorkerChanges(root: HTMLElement, options: ChangesOptions): 
         stateHtml({
           icon: "folder",
           title: "No repos to compare",
-          text: `${name}'s task folder doesn't have any repo worktrees yet.`,
+          text: `${name}'s domain folder doesn't have any repo worktrees yet.`,
         }),
       );
       return;
@@ -1121,10 +1121,10 @@ export function mountWorkerChanges(root: HTMLElement, options: ChangesOptions): 
     fileByKey = new Map(files.map((f) => [f.key, f]));
     root.classList.remove("cw-stale");
 
-    const title = `${next.worker.name}\u0000${next.worker.task}`;
+    const title = `${next.worker.name}\u0000${next.worker.domain}`;
     if (title !== lastTitle) {
       lastTitle = title;
-      options.onTitle?.(next.worker.name, next.worker.task);
+      options.onTitle?.(next.worker.name, next.worker.domain);
     }
 
     let f = current();
@@ -1472,7 +1472,7 @@ export function mountWorkerChanges(root: HTMLElement, options: ChangesOptions): 
     sessionId: worker,
     name: () => data?.worker.name ?? "",
     busy: () => !!data?.worker.busy,
-    taskId: () => data?.worker.taskId,
+    domainId: () => data?.worker.domainId,
     modeLabel: () => MODES.find((m) => m.id === mode)?.label ?? "",
     multiRepo: () => repoNodes.length > 1,
     alive: () => !removed && !destroyed,

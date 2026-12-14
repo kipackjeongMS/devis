@@ -1,4 +1,4 @@
-// Jarvis workers: one Copilot session per worker, hosted by a task. A worker
+// Jarvis workers: one Copilot session per worker, hosted by a domain. A worker
 // runs in a repository folder with the user's own Copilot setup, through Agency.
 // Reads, the app's tools and MCP tools run freely; anything else (shell, edits,
 // URLs) and every ask_user question waits under "Needs you" in the Workspace's
@@ -52,32 +52,32 @@ import {
     asJarvisId,
     beginRemoval,
     clip,
-    createTask,
-    deleteTask,
+    createDomain,
+    deleteDomain,
     deleteWorker,
-    describeTask,
-    getTask,
+    describeDomain,
+    getDomain,
     getWorker,
     insertWorker,
     isRemoving,
     listArtifacts,
     listStatuses,
-    listTaskPrs,
+    listDomainPrs,
     listWorkers,
     listWorktrees,
     insertWorktree,
     nextWorkerName,
-    onTaskDone,
+    onDomainDone,
     pendingRemovals,
     readArtifact,
     recordEvent,
     releaseWorkerName,
     updateWorker,
     writeArtifact,
-    type JarvisTask,
+    type JarvisDomain,
     type JarvisWorker,
     type StatusUpdate,
-    type TaskPr,
+    type DomainPr,
     type WorkerMode,
     type Worktree,
 } from "./jarvis-store.mjs";
@@ -98,10 +98,11 @@ import { sideInvocation, endParentAsides } from "./side-sessions.mjs";
 import { REVIEW_RESULT, REVIEW_TOOL, readReview, teamsMessageBody, type Review } from "./worker-review.mjs";
 import { openMcp, type McpClient } from "./mcp-stdio.mjs";
 import { runNotesAction } from "./jarvis-notes.mjs";
-import { taskValidationTool } from "./jarvis-validation-agent.mjs";
-import { taskPrBuildsTool } from "./jarvis-pr-builds.mjs";
-import { taskPrCommentsTool } from "./jarvis-pr-comments.mjs";
+import { domainValidationTool } from "./jarvis-validation-agent.mjs";
+import { domainPrBuildsTool } from "./jarvis-pr-builds.mjs";
+import { domainPrCommentsTool } from "./jarvis-pr-comments.mjs";
 import { openWorkspaceIde } from "./workspace-ide.mjs";
+import { outsideEnv } from "./outside-env.mjs";
 import { APP_NAME, LEAD_NAME } from "./brand.mjs";
 import {
     MAIN,
@@ -154,7 +155,7 @@ export function setWorkerRuntime(next: WorkerRuntime | null): void {
 type UserInputRequest = Parameters<NonNullable<SessionConfig["onUserInputRequest"]>>[0];
 type UserInputResponse = Awaited<ReturnType<NonNullable<SessionConfig["onUserInputRequest"]>>>;
 
-/** What a worker on a Devis task asks the user to ship. */
+/** What a worker on a Devis domain asks the user to ship. */
 export interface ShipRequest {
     branch: string;
     /** The commit the checks ran on: a queued ship merges this one. */
@@ -172,7 +173,7 @@ export interface WorkerRequest {
     side?: boolean;
     /**
      * repos: the worker proposes repositories; the user confirms which it gets worktrees of.
-     * ship: a worker on a Devis task asks to ship its change to Devis itself.
+     * ship: a worker on a Devis domain asks to ship its change to Devis itself.
      */
     kind: "question" | "permission" | "repos" | "ship" | "draft";
     title: string;
@@ -219,7 +220,7 @@ interface Live {
     runMode: WorkerMode | null;
     /** The worker posted its own status during the current turn. */
     postedStatus: boolean;
-    /** The current turn writes the task's recap: it only reads, and asks nothing. */
+    /** The current turn writes the domain's recap: it only reads, and asks nothing. */
     recapping: boolean;
     /** The current turn reviews PR comments: it only reads, asks nothing, and ends with a proposal. */
     auditing: boolean;
@@ -298,12 +299,12 @@ function live(sessionId: string): Live {
 //
 // An attached worker session holds memory in the Copilot runtime. One that sits
 // idle is released and resumed the next time it's used, and state for workers or
-// tasks that are gone is dropped.
+// domains that are gone is dropped.
 
 export const WORKER_IDLE = {
     releaseAfterMs: 20 * 60_000,
     sweepMs: 60_000,
-    /** A failed recap's reason stays on the task this long. */
+    /** A failed recap's reason stays on the domain this long. */
     failedRecapKeepMs: 24 * 60 * 60_000,
 };
 
@@ -315,7 +316,7 @@ function ensureJanitor(): void {
     janitor.unref?.();
 }
 
-/** Release idle worker sessions and forget state for workers and tasks that are gone. */
+/** Release idle worker sessions and forget state for workers and domains that are gone. */
 export async function sweepWorkers(now = Date.now()): Promise<{ released: string[] }> {
     const released: string[] = [];
     for (const [id, entry] of [...lives]) {
@@ -326,10 +327,10 @@ export async function sweepWorkers(now = Date.now()): Promise<{ released: string
     }
     for (const id of [...inTerminal]) if (!(await getWorker(id))) inTerminal.delete(id);
     for (const id of [...queues.keys()]) if (!(await getWorker(id))) queues.delete(id);
-    for (const [taskId, state] of [...recapStates]) {
-        if (recapJobs.has(taskId)) continue;
+    for (const [domainId, state] of [...recapStates]) {
+        if (recapJobs.has(domainId)) continue;
         const old = state.state === "failed" && now - Date.parse(state.at) > WORKER_IDLE.failedRecapKeepMs;
-        if (old || !(await getTask(taskId))) recapStates.delete(taskId);
+        if (old || !(await getDomain(domainId))) recapStates.delete(domainId);
     }
     return { released };
 }
@@ -339,7 +340,7 @@ export function attachedWorkerCount(): number {
     return lives.size;
 }
 
-/** Worker turns, recaps and task removals in flight: what keeps the background service up with no window. */
+/** Worker turns, recaps and domain removals in flight: what keeps the background service up with no window. */
 export async function workerActivity(): Promise<WorkItem[]> {
     const items: WorkItem[] = [];
     for (const [id, entry] of [...lives]) {
@@ -348,9 +349,9 @@ export async function workerActivity(): Promise<WorkItem[]> {
         const label = worker?.label || id.slice(0, 8);
         items.push({ kind: "worker", label: entry.requests.size ? `${label} (waiting for you)` : label });
     }
-    for (const taskId of new Set([...recapJobs.keys(), ...removals.keys()])) {
-        const task = await getTask(taskId).catch(() => null);
-        items.push({ kind: "recap", label: `${removals.has(taskId) ? "Removing" : "Recap for"} ${task?.title || taskId.slice(0, 8)}` });
+    for (const domainId of new Set([...recapJobs.keys(), ...removals.keys()])) {
+        const domain = await getDomain(domainId).catch(() => null);
+        items.push({ kind: "recap", label: `${removals.has(domainId) ? "Removing" : "Recap for"} ${domain?.title || domainId.slice(0, 8)}` });
     }
     for (const repo of clonesInFlight()) items.push({ kind: "other", label: `Cloning ${repo}` });
     return items;
@@ -468,54 +469,54 @@ export function describePermission(request: PermissionRequest): { title: string;
 
 // ---- session plumbing ---------------------------------------------------------------
 
-function workerBrief(task: JarvisTask, worker: { label: string; cwd: string }, worktrees: Worktree[] = []): string {
-    const service = task.org && task.project ? `${task.org} / ${task.project}` : "no ADO project";
-    const parent = task.workItem?.parent
-        ? ` It sits under ${task.workItem.parent.type} #${task.workItem.parent.id} ${task.workItem.parent.title}.`
+function workerBrief(domain: JarvisDomain, worker: { label: string; cwd: string }, worktrees: Worktree[] = []): string {
+    const service = domain.org && domain.project ? `${domain.org} / ${domain.project}` : "no ADO project";
+    const parent = domain.workItem?.parent
+        ? ` It sits under ${domain.workItem.parent.type} #${domain.workItem.parent.id} ${domain.workItem.parent.title}.`
         : "";
-    const devis = task.kind === "devis";
+    const devis = domain.kind === "devis";
     const where = devis
-        ? devisBrief(task, worker, worktrees)
-        : task.folder
+        ? devisBrief(domain, worker, worktrees)
+        : domain.folder
         ? [
-              `You work in ${worker.cwd}, your own folder inside the task's folder (${task.folder}). Other workers on this task have their own folders beside yours; leave them alone.`,
+              `You work in ${worker.cwd}, your own folder inside the domain's folder (${domain.folder}). Other workers on this domain have their own folders beside yours; leave them alone.`,
               worktrees.length
                   ? `Your repositories are git worktrees in your folder, each on your own branch:\n${worktrees
                         .map((w) => `- ${w.org}/${w.project}/${w.repo}: ${w.path} (branch ${w.branch}, from ${w.base})`)
                         .join("\n")}`
                   : "You have no repositories yet.",
-              "Get repositories with task_workspace: action repos lists what you can use, action propose asks the user to confirm the ones you need, and the app then makes a worktree of each in your folder. Never clone repositories or make worktrees yourself, and don't work outside your folder.",
+              "Get repositories with domain_workspace: action repos lists what you can use, action propose asks the user to confirm the ones you need, and the app then makes a worktree of each in your folder. Never clone repositories or make worktrees yourself, and don't work outside your folder.",
               "Have a clear goal, scope and definition of done before you change anything: confirm your understanding with the user through ask_user, and ask about anything the title and description leave open.",
           ]
         : [`You work in ${worker.cwd}.`];
     const delivery = devis
         ? []
         : [
-              `Pull requests you open for this task are linked to it on their own when you use az repos pr create or the Azure DevOps tools.${
-                  task.workItem ? ` Also link work item #${task.workItem.id} when you create one (for example, az repos pr create --work-items ${task.workItem.id}).` : ""
-              } If you open one another way, link it with task_link_pr.`,
+              `Pull requests you open for this domain are linked to it on their own when you use az repos pr create or the Azure DevOps tools.${
+                  domain.workItem ? ` Also link work item #${domain.workItem.id} when you create one (for example, az repos pr create --work-items ${domain.workItem.id}).` : ""
+              } If you open one another way, link it with domain_link_pr.`,
           ];
     const reviews = devis
         ? []
         : [
-              "The task can have validation chains: Azure DevOps pipelines that prove the change works, run in order, shared by all the task's workers; each chain's purpose says when to use it. When your change is ready to prove, read them with task_validation status and run the one that fits; the user approves each run unless they allowed it for that chain. Find and propose a new chain or a change to one (candidates, then propose) when the user asks or the app does; the user accepts it before it changes.",
-              "When reviewers comment on your pull requests, the app asks you to review them and propose a response per thread with task_pr_comments. The user accepts the proposal before anything changes; then make only the accepted changes and report with task_pr_comments done.",
-              "When blocking builds fail on your pull requests, the app asks you to read the failures and propose, per build, a fix or a rerun with task_pr_builds. The user accepts before anything changes; then make only the accepted fixes, push, and report with task_pr_builds done. Don't queue builds yourself.",
+              "The domain can have validation chains: Azure DevOps pipelines that prove the change works, run in order, shared by all the domain's workers; each chain's purpose says when to use it. When your change is ready to prove, read them with domain_validation status and run the one that fits; the user approves each run unless they allowed it for that chain. Find and propose a new chain or a change to one (candidates, then propose) when the user asks or the app does; the user accepts it before it changes.",
+              "When reviewers comment on your pull requests, the app asks you to review them and propose a response per thread with domain_pr_comments. The user accepts the proposal before anything changes; then make only the accepted changes and report with domain_pr_comments done.",
+              "When blocking builds fail on your pull requests, the app asks you to read the failures and propose, per build, a fix or a rerun with domain_pr_builds. The user accepts before anything changes; then make only the accepted fixes, push, and report with domain_pr_builds done. Don't queue builds yourself.",
           ];
     return [
         `You are "${worker.label}", a Copilot worker in the user's Workspace in ${APP_NAME}, working with the lead agent ${LEAD_NAME}.`,
-        `Your task: ${describeTask(task)}${devis ? "" : ` (service: ${service})`}.${parent}`,
-        ...(task.description
-            ? [`The task's description:\n${task.description.length > 6_000 ? `${task.description.slice(0, 5_999).trimEnd()}…` : task.description}`]
+        `Your domain: ${describeDomain(domain)}${devis ? "" : ` (service: ${service})`}.${parent}`,
+        ...(domain.description
+            ? [`The domain's description:\n${domain.description.length > 6_000 ? `${domain.description.slice(0, 5_999).trimEnd()}…` : domain.description}`]
             : []),
         ...where,
-        `The task has an Artifacts folder that you, the task's other workers and the user share (${artifactsDir(task.id)}); use the task_artifacts tool for it.`,
-        "note.md there is the shared note: read it before you start. Add to it only what others need to know, like decisions, findings and open questions, not progress: task_status is the progress record. Save longer work, like a design or plan, as its own .md artifact.",
-        "Before you end each turn, post one status line with task_status: where the task stands now and what is next, in under 160 characters (for example, \"API change done, tests next\"). It shows on the task's card in the user's Workspace and builds the task's timeline.",
+        `The domain has an Artifacts folder that you, the domain's other workers and the user share (${artifactsDir(domain.id)}); use the domain_artifacts tool for it.`,
+        "note.md there is the shared note: read it before you start. Add to it only what others need to know, like decisions, findings and open questions, not progress: domain_status is the progress record. Save longer work, like a design or plan, as its own .md artifact.",
+        "Before you end each turn, post one status line with domain_status: where the domain stands now and what is next, in under 160 characters (for example, \"API change done, tests next\"). It shows on the domain's card in the user's Workspace and builds the domain's timeline.",
         ...delivery,
         "Use ask_user for simple questions. When asking the user to decide on a draft, proposed change, or other prepared content, use review_with_user with the full text, never just choices or a reference to an earlier reply.",
         "For a Teams direct message use review_with_user kind teams with the exact plain-text body and one resolved UPN or GUID. The app sends only when the user clicks Send. Never send the draft yourself, use a different tool to send it, or repeat a send. On Revise, ask what to change if needed; changed text or recipient requires another review. If the recipient is unknown, resolve or ask; never guess.",
-        "Start another worker on this task with task_start_worker only when the user explicitly asks for one, never on your own to split up the work; pass on what the user asked in its instructions.",
+        "Start another worker on this domain with domain_start_worker only when the user explicitly asks for one, never on your own to split up the work; pass on what the user asked in its instructions.",
         WEB_BRIEF,
         "The user keeps a to-do list and a quick note in the Workspace that every agent can read with user_notes: check them when the user mentions their notes or to-dos.",
         ...reviews,
@@ -523,11 +524,11 @@ function workerBrief(task: JarvisTask, worker: { label: string; cwd: string }, w
     ].join("\n");
 }
 
-/** Where a worker on a Devis task works, and the rules for changing the app that runs it. */
-function devisBrief(task: JarvisTask, worker: { label: string; cwd: string }, worktrees: Worktree[]): string[] {
+/** Where a worker on a Devis domain works, and the rules for changing the app that runs it. */
+function devisBrief(domain: JarvisDomain, worker: { label: string; cwd: string }, worktrees: Worktree[]): string[] {
     const tree = worktrees.find((w) => w.repo === "devis");
     return [
-        `This task changes ${APP_NAME} itself: the app you run in. You work in ${worker.cwd}, your own folder inside the task's folder (${task.folder}).`,
+        `This domain changes ${APP_NAME} itself: the app you run in. You work in ${worker.cwd}, your own folder inside the domain's folder (${domain.folder}).`,
         tree
             ? `Your worktree of ${APP_NAME}' source is ${tree.path}, on your own branch ${tree.branch}, off ${MAIN}. Make every change there, and nowhere else.`
             : `Your worktree of ${APP_NAME}' source is missing. Tell the user, and don't change anything.`,
@@ -540,10 +541,10 @@ function devisBrief(task: JarvisTask, worker: { label: string; cwd: string }, wo
     ];
 }
 
-function taskStatusTool(): Tool<unknown> {
-    return defineTool("task_status", {
+function domainStatusTool(): Tool<unknown> {
+    return defineTool("domain_status", {
         description:
-            "Post one status line for this task: where it stands now and what is next, under 160 characters. Call it once before you end each turn. This updates the task card and timeline; still answer the user in chat.",
+            "Post one status line for this domain: where it stands now and what is next, under 160 characters. Call it once before you end each turn. This updates the domain card and timeline; still answer the user in chat.",
         parameters: {
             type: "object",
             properties: {
@@ -554,13 +555,13 @@ function taskStatusTool(): Tool<unknown> {
         },
         skipPermission: true,
         defer: "never",
-        // The task and author come from the invoking session, never from the input.
+        // The domain and author come from the invoking session, never from the input.
         handler: async (args, invocation) => {
             const worker = await getWorker(invocation.sessionId);
             if (!worker) return "This session is not one of the Workspace's workers.";
             try {
                 const { created } = await postStatus({
-                    taskId: worker.taskId,
+                    domainId: worker.domainId,
                     text: (args as { text?: unknown })?.text,
                     author: worker.label,
                     sessionId: worker.sessionId,
@@ -582,11 +583,11 @@ function formatSize(bytes: number): string {
 }
 
 /**
- * One call on a task's Artifacts, for a worker's or the Lead's tool. note.md
+ * One call on a domain's Artifacts, for a worker's or the Lead's tool. note.md
  * takes appends only, so nobody wipes the shared note, and recap.md is the
- * app's to write when the task ends.
+ * app's to write when the domain ends.
  */
-export async function runArtifactAction(taskId: string, author: string, args: unknown, creatorSessionId?: string): Promise<string> {
+export async function runArtifactAction(domainId: string, author: string, args: unknown, creatorSessionId?: string): Promise<string> {
     const a = (args || {}) as { action?: unknown; name?: unknown; content?: unknown };
     const named = typeof a.name === "string" && a.name.trim() ? a.name.trim() : "";
     const name = named || NOTE_NAME;
@@ -594,12 +595,12 @@ export async function runArtifactAction(taskId: string, author: string, args: un
     try {
         switch (a.action) {
             case "list": {
-                const items = await listArtifacts(taskId);
+                const items = await listArtifacts(domainId);
                 const lines = items.map((i) => `${i.name} · ${formatSize(i.size)} · changed ${new Date(i.modifiedAt).toLocaleString()}`);
-                return [...(lines.length ? lines : ["No artifacts yet."]), `Folder: ${artifactsDir(taskId)}`].join("\n");
+                return [...(lines.length ? lines : ["No artifacts yet."]), `Folder: ${artifactsDir(domainId)}`].join("\n");
             }
             case "read": {
-                const artifact = await readArtifact(taskId, name);
+                const artifact = await readArtifact(domainId, name);
                 // Only text comes back; anything else says what it is and where, for the worker's own tools.
                 if (artifact.kind === "image") return `${artifact.name} is an image (${formatSize(artifact.size)}). It's at ${artifact.path}.`;
                 if (artifact.kind === "binary") return `${artifact.name} isn't a text file (${formatSize(artifact.size)}). It's at ${artifact.path}.`;
@@ -608,15 +609,15 @@ export async function runArtifactAction(taskId: string, author: string, args: un
             }
             case "append":
                 if (!content.trim()) return "Put the text to add in content.";
-                await appendArtifact(taskId, name, content.slice(0, 20_000), author, creatorSessionId);
+                await appendArtifact(domainId, name, content.slice(0, 20_000), author, creatorSessionId);
                 return `Added to ${name}.`;
             case "write": {
                 if (!named) return "Name the artifact to write, like design.md.";
                 const lower = named.toLowerCase();
                 if (lower === NOTE_NAME) return "note.md is shared: add to it with append instead of replacing it.";
-                if (lower === RECAP_NAME) return "recap.md is written when the task ends.";
+                if (lower === RECAP_NAME) return "recap.md is written when the domain ends.";
                 if (!content.trim()) return "Put the artifact's text in content.";
-                await writeArtifact(taskId, named, content, { creatorSessionId });
+                await writeArtifact(domainId, named, content, { creatorSessionId });
                 return `Saved ${named}.`;
             }
             default:
@@ -627,10 +628,10 @@ export async function runArtifactAction(taskId: string, author: string, args: un
     }
 }
 
-function taskArtifactsTool(): Tool<unknown> {
-    return defineTool("task_artifacts", {
+function domainArtifactsTool(): Tool<unknown> {
+    return defineTool("domain_artifacts", {
         description:
-            "The task's Artifacts folder, shared with the user and the task's other workers. action list: name the artifacts. read: one artifact (note.md by default). append: add a dated entry signed with your name (note.md by default). write: create or replace another artifact, like design.md. note.md takes appends only; recap.md is written when the task ends.",
+            "The domain's Artifacts folder, shared with the user and the domain's other workers. action list: name the artifacts. read: one artifact (note.md by default). append: add a dated entry signed with your name (note.md by default). write: create or replace another artifact, like design.md. note.md takes appends only; recap.md is written when the domain ends.",
         parameters: {
             type: "object",
             properties: {
@@ -643,11 +644,11 @@ function taskArtifactsTool(): Tool<unknown> {
         },
         skipPermission: true,
         defer: "never",
-        // The task and author come from the invoking session, never from the input.
+        // The domain and author come from the invoking session, never from the input.
         handler: async (args, invocation) => {
             const worker = await getWorker(invocation.sessionId);
             if (!worker) return "This session is not one of the Workspace's workers.";
-            return runArtifactAction(worker.taskId, worker.label, args, worker.sessionId);
+            return runArtifactAction(worker.domainId, worker.label, args, worker.sessionId);
         },
     });
 }
@@ -682,10 +683,10 @@ function userNotesTool(): Tool<unknown> {
     });
 }
 
-function taskLinkPrTool(): Tool<unknown> {
-    return defineTool("task_link_pr", {
+function domainLinkPrTool(): Tool<unknown> {
+    return defineTool("domain_link_pr", {
         description:
-            "Link a pull request you opened for this task, so it shows on the task. PRs created with az repos pr create or the Azure DevOps tools are linked on their own; use this for one opened another way. Pass its link, or its number when it's in this folder's repository. Only PRs you opened after the task started can be linked.",
+            "Link a pull request you opened for this domain, so it shows on the domain. PRs created with az repos pr create or the Azure DevOps tools are linked on their own; use this for one opened another way. Pass its link, or its number when it's in this folder's repository. Only PRs you opened after the domain started can be linked.",
         parameters: {
             type: "object",
             properties: {
@@ -696,16 +697,16 @@ function taskLinkPrTool(): Tool<unknown> {
         },
         skipPermission: true,
         defer: "never",
-        // The task comes from the invoking session, never from the input.
+        // The domain comes from the invoking session, never from the input.
         handler: async (args, invocation) => linkFromWorker(invocation.sessionId, (args as { pr?: unknown })?.pr),
     });
 }
 
-/** Another worker on the invoking worker's own task, beside it: only when the user explicitly asks for one. */
-function taskStartWorkerTool(): Tool<unknown> {
-    return defineTool("task_start_worker", {
+/** Another worker on the invoking worker's own domain, beside it: only when the user explicitly asks for one. */
+function domainStartWorkerTool(): Tool<unknown> {
+    return defineTool("domain_start_worker", {
         description:
-            "Start another worker on this task, beside you, with its first instructions. Only when the user explicitly asks you to start one, never on your own to split up the work. On a task with its own folder it gets its own folder beside yours, sets up its own repositories (or its own worktree, on a task that changes the app), and confirms its goal with the user before it changes anything. On an older task without a folder it works in your folder. Returns its name and folder.",
+            "Start another worker on this domain, beside you, with its first instructions. Only when the user explicitly asks you to start one, never on your own to split up the work. On a domain with its own folder it gets its own folder beside yours, sets up its own repositories (or its own worktree, on a domain that changes the app), and confirms its goal with the user before it changes anything. On an older domain without a folder it works in your folder. Returns its name and folder.",
         parameters: {
             type: "object",
             properties: {
@@ -717,7 +718,7 @@ function taskStartWorkerTool(): Tool<unknown> {
         },
         skipPermission: true,
         defer: "never",
-        // The task comes from the invoking session, never from the input.
+        // The domain comes from the invoking session, never from the input.
         handler: async (args, invocation) => {
             const worker = await getWorker(invocation.sessionId);
             if (!worker) return "This session is not one of the Workspace's workers.";
@@ -727,13 +728,13 @@ function taskStartWorkerTool(): Tool<unknown> {
             if (!instructions) return "Put what the new worker should do in instructions.";
             try {
                 const started = await startWorker({
-                    taskId: worker.taskId,
+                    domainId: worker.domainId,
                     cwd: worker.cwd,
                     prompt: instructions,
                     model: typeof a.model === "string" ? a.model : null,
                     startedBy: worker.label,
                 });
-                return `Started ${started.label} in ${started.cwd}. It works beside you on this task and reads note.md: add what it needs to know there.`;
+                return `Started ${started.label} in ${started.cwd}. It works beside you on this domain and reads note.md: add what it needs to know there.`;
             } catch (error) {
                 return `Not started: ${(error as Error).message}`;
             }
@@ -746,12 +747,12 @@ function taskStartWorkerTool(): Tool<unknown> {
  * per tool, the actions that only read. A tool not listed does nothing during a review.
  */
 const AUDIT_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
-    task_artifacts: new Set(["list", "read"]),
+    domain_artifacts: new Set(["list", "read"]),
     user_notes: new Set(["read"]),
-    task_validation: new Set(["status", "candidates", "runs"]),
-    task_pr_comments: new Set(["threads", "propose"]),
-    task_pr_builds: new Set(["builds", "propose"]),
-    task_workspace: new Set(["repos"]),
+    domain_validation: new Set(["status", "candidates", "runs"]),
+    domain_pr_comments: new Set(["threads", "propose"]),
+    domain_pr_builds: new Set(["builds", "propose"]),
+    domain_workspace: new Set(["repos"]),
 };
 
 function readOnlyWhileAuditing(tool: Tool<unknown>): Tool<unknown> {
@@ -770,11 +771,11 @@ function readOnlyWhileAuditing(tool: Tool<unknown>): Tool<unknown> {
     };
 }
 
-// ---- a worker's repositories (tasks with a folder) -----------------------------------
+// ---- a worker's repositories (domains with a folder) -----------------------------------
 
 const STATE_TEXT: Record<string, string> = { cloning: "still cloning", missing: "not cloned yet", error: "clone failed" };
 
-/** task_workspace repos: the repositories in Settings and the worker's own worktrees. */
+/** domain_workspace repos: the repositories in Settings and the worker's own worktrees. */
 async function workspaceRepos(worker: JarvisWorker): Promise<string> {
     const [entries, mine] = await Promise.all([codebaseStatus(), listWorktrees({ sessionId: worker.sessionId })]);
     const lines = entries.length
@@ -788,10 +789,10 @@ async function workspaceRepos(worker: JarvisWorker): Promise<string> {
     ].join("\n");
 }
 
-/** task_workspace propose: the user confirms the repositories; the app makes a worktree of each. */
+/** domain_workspace propose: the user confirms the repositories; the app makes a worktree of each. */
 async function proposeRepos(worker: JarvisWorker, args: { repos?: unknown; reason?: unknown }): Promise<string> {
-    const task = await getTask(worker.taskId);
-    if (!task?.folder) return "This task has no folder; work in your folder as it is.";
+    const domain = await getDomain(worker.domainId);
+    if (!domain?.folder) return "This domain has no folder; work in your folder as it is.";
     const all = (await readConfig()).codebase;
     if (!all.length) return "No repositories are set up yet. Ask the user to add them under Settings > Workspace > Codebase, then propose again.";
     const names = Array.isArray(args.repos) ? args.repos.map((r) => String(r)) : typeof args.repos === "string" ? [args.repos] : [];
@@ -807,12 +808,12 @@ async function proposeRepos(worker: JarvisWorker, args: { repos?: unknown; reaso
         else if (!have.has(codebaseKey(repo).toLowerCase())) proposed.push(codebaseKey(repo));
     }
     if (!proposed.length && unknown.length) {
-        return `Unknown repositories: ${unknown.join(", ")}. Use task_workspace with action repos for the names.`;
+        return `Unknown repositories: ${unknown.join(", ")}. Use domain_workspace with action repos for the names.`;
     }
     const reason = typeof args.reason === "string" ? clip(args.reason, 2_000) : "";
     const answer = await waitForUser(worker.sessionId, {
         kind: "repos",
-        title: reason || `${worker.label} proposes the repositories for this task.`,
+        title: reason || `${worker.label} proposes the repositories for this domain.`,
         detail: unknown.length ? `Not in Settings, so left out: ${unknown.join(", ")}` : "",
         choices: open.map(codebaseKey),
         selected: [...new Set(proposed)],
@@ -838,11 +839,11 @@ async function proposeRepos(worker: JarvisWorker, args: { repos?: unknown; reaso
             const wt = await addWorktree({
                 repo,
                 workerFolder: worker.cwd,
-                taskName: basename(task.folder),
+                domainName: basename(domain.folder),
                 workerName: worker.label,
                 taken,
             });
-            await insertWorktree({ sessionId: worker.sessionId, taskId: task.id, ...repo, ...wt });
+            await insertWorktree({ sessionId: worker.sessionId, domainId: domain.id, ...repo, ...wt });
             lines.push(`- ${codebaseKey(repo)}: ${wt.path} (branch ${wt.branch}, from ${wt.base})`);
             made.push(repo.repo);
         } catch (error) {
@@ -850,7 +851,7 @@ async function proposeRepos(worker: JarvisWorker, args: { repos?: unknown; reaso
         }
     }
     if (made.length) {
-        await recordEvent("worker.worktrees", `${worker.label} got worktrees of ${made.join(", ")}`, { taskId: task.id, sessionId: worker.sessionId });
+        await recordEvent("worker.worktrees", `${worker.label} got worktrees of ${made.join(", ")}`, { domainId: domain.id, sessionId: worker.sessionId });
     }
     return [
         `The user confirmed. ${made.length ? "Your worktrees:" : "No worktree was made:"}`,
@@ -859,23 +860,23 @@ async function proposeRepos(worker: JarvisWorker, args: { repos?: unknown; reaso
     ].join("\n");
 }
 
-function taskWorkspaceTool(): Tool<unknown> {
-    return defineTool("task_workspace", {
+function domainWorkspaceTool(): Tool<unknown> {
+    return defineTool("domain_workspace", {
         description:
-            "Your repositories for this task. action repos: the repositories you can use and your worktrees. action propose: ask the user to confirm the repositories this task needs (`repos`, by the names from repos, and `reason`: why each one, briefly); it waits for the user, then the app makes a git worktree of each confirmed one in your folder, on your own branch off the repo's default branch, and returns their paths. Propose again later to add more.",
+            "Your repositories for this domain. action repos: the repositories you can use and your worktrees. action propose: ask the user to confirm the repositories this domain needs (`repos`, by the names from repos, and `reason`: why each one, briefly); it waits for the user, then the app makes a git worktree of each confirmed one in your folder, on your own branch off the repo's default branch, and returns their paths. Propose again later to add more.",
         parameters: {
             type: "object",
             properties: {
                 action: { type: "string", enum: ["repos", "propose"] },
                 repos: { type: "array", items: { type: "string" }, description: "For propose: repository names, like org/project/repo." },
-                reason: { type: "string", description: "For propose: why the task needs them, in a sentence or a short list." },
+                reason: { type: "string", description: "For propose: why the domain needs them, in a sentence or a short list." },
             },
             required: ["action"],
             additionalProperties: false,
         },
         skipPermission: true,
         defer: "never",
-        // The worker and task come from the invoking session, never from the input.
+        // The worker and domain come from the invoking session, never from the input.
         handler: async (args, invocation) => {
             const worker = await getWorker(invocation.sessionId);
             if (!worker) return "This session is not one of the Workspace's workers.";
@@ -892,7 +893,7 @@ function taskWorkspaceTool(): Tool<unknown> {
     });
 }
 
-// ---- shipping a change to Devis itself (tasks of kind devis) --------------------------
+// ---- shipping a change to Devis itself (domains of kind devis) --------------------------
 
 interface ShipAnswer {
     decision: "idle" | "now" | "back";
@@ -921,8 +922,8 @@ function shipAnswer(answer: string): ShipAnswer | null {
  * doesn't hold that ship up.
  */
 async function readyToShip(worker: JarvisWorker, args: { title?: unknown; summary?: unknown }): Promise<string> {
-    const task = await getTask(worker.taskId);
-    if (task?.kind !== "devis") return `Only a worker on a task that changes ${APP_NAME} itself can ship.`;
+    const domain = await getDomain(worker.domainId);
+    if (domain?.kind !== "devis") return `Only a worker on a domain that changes ${APP_NAME} itself can ship.`;
     const entry = lives.get(worker.sessionId);
     if (entry?.recapping || entry?.auditing) return "Not while writing the recap or reviewing feedback.";
     const title = typeof args.title === "string" ? clip(args.title.trim(), 200) : "";
@@ -975,7 +976,7 @@ async function readyToShip(worker: JarvisWorker, args: { title?: unknown; summar
         let queued = decided.queued;
         // A ship got under way between the click and now: queue behind it all the same.
         if (!queued && shipBusy()) {
-            const q = await queueShip({ sessionId: worker.sessionId, taskId: task.id, worker: worker.label, branch: tree.branch, commit, title, summary, mode, checks: shipChecks(checks) });
+            const q = await queueShip({ sessionId: worker.sessionId, domainId: domain.id, worker: worker.label, branch: tree.branch, commit, title, summary, mode, checks: shipChecks(checks) });
             queued = { after: q.after };
         }
         if (queued) {
@@ -1002,7 +1003,7 @@ async function readyToShip(worker: JarvisWorker, args: { title?: unknown; summar
             return completeShip({
                 source,
                 branch: tree.branch,
-                taskId: task.id,
+                domainId: domain.id,
                 sessionId: worker.sessionId,
                 worker: worker.label,
                 title,
@@ -1038,7 +1039,7 @@ function devisShipTool(): Tool<unknown> {
         },
         skipPermission: true,
         defer: "never",
-        // The worker and task come from the invoking session, never from the input.
+        // The worker and domain come from the invoking session, never from the input.
         handler: async (args, invocation) => {
             const worker = await getWorker(invocation.sessionId);
             if (!worker) return "This session is not one of the Workspace's workers.";
@@ -1087,17 +1088,17 @@ export function workerSkillDirectories(cwd: string, home = homedir()): string[] 
 }
 
 function sessionConfig(
-    task: JarvisTask,
+    domain: JarvisDomain,
     worker: { label: string; cwd: string; model: string | null; effort?: string | null },
     worktrees: Worktree[] = [],
 ): ResumeSessionConfig {
     const model = worker.model?.trim();
     const effort = worker.effort?.trim();
-    const devis = task.kind === "devis";
+    const devis = domain.kind === "devis";
     const tools = devis
-        ? [taskArtifactsTool(), taskStatusTool(), userNotesTool(), taskStartWorkerTool(), devisShipTool()]
-        : [taskArtifactsTool(), taskStatusTool(), taskLinkPrTool(), userNotesTool(), taskStartWorkerTool(), taskValidationTool(), taskPrCommentsTool(), taskPrBuildsTool()];
-    if (task.folder && !devis) tools.push(taskWorkspaceTool());
+        ? [domainArtifactsTool(), domainStatusTool(), userNotesTool(), domainStartWorkerTool(), devisShipTool()]
+        : [domainArtifactsTool(), domainStatusTool(), domainLinkPrTool(), userNotesTool(), domainStartWorkerTool(), domainValidationTool(), domainPrCommentsTool(), domainPrBuildsTool()];
+    if (domain.folder && !devis) tools.push(domainWorkspaceTool());
     tools.push(reviewTool());
     // Skills come from each repository first, then the worker's folder, then the user's own and plugins'.
     const roots = [...worktrees.map((w) => w.path), worker.cwd];
@@ -1113,7 +1114,7 @@ function sessionConfig(
         skillDirectories: skills,
         mcpServers: sharedMcpServers(),
         tools: tools.map(readOnlyWhileAuditing),
-        systemMessage: { mode: "append", content: workerBrief(task, worker, worktrees) },
+        systemMessage: { mode: "append", content: workerBrief(domain, worker, worktrees) },
         onPermissionRequest: (request, invocation) => onPermission(invocation.sessionId, request),
         onUserInputRequest: (request, invocation) => onUserInput(invocation.sessionId, request),
         onExitPlanModeRequest: (request, invocation) => onExitPlan(invocation.sessionId, request),
@@ -1155,7 +1156,7 @@ function wire(sessionId: string, entry: Live, session: CopilotSession): void {
             if (isPrCreateCall(call)) entry.prCalls.set(event.data.toolCallId, call);
         }),
         session.on("session.task_complete", event => { entry.turn.add(event as unknown as EventLike); }),
-        // A PR the worker just created is linked to the task, whichever way it made it.
+        // A PR the worker just created is linked to the domain, whichever way it made it.
         session.on("tool.execution_complete", (event) => {
             // "Using <tool>…" lasts as long as that call, not until the turn ends.
             if (event.data.toolCallId === entry.activityCall) {
@@ -1200,10 +1201,10 @@ async function attach(sessionId: string): Promise<CopilotSession> {
         entry.attaching = (async () => {
             const worker = await getWorker(sessionId);
             if (!worker) throw new JarvisError("Worker not found.", 404);
-            const task = await getTask(worker.taskId);
-            if (!task) throw new JarvisError("The worker's task no longer exists.", 404);
-            const worktrees = task.folder ? await listWorktrees({ sessionId }) : [];
-            const session = await runtime.resume(sessionId, sessionConfig(task, worker, worktrees));
+            const domain = await getDomain(worker.domainId);
+            if (!domain) throw new JarvisError("The worker's domain no longer exists.", 404);
+            const worktrees = domain.folder ? await listWorktrees({ sessionId }) : [];
+            const session = await runtime.resume(sessionId, sessionConfig(domain, worker, worktrees));
             wire(sessionId, entry, session);
             return session;
         })().finally(() => {
@@ -1320,14 +1321,14 @@ async function waitForUser(
             : request.kind === "ship"
               ? `${worker?.label || "A worker"} is ready to ship: ${request.title}`
               : `${worker?.label || "A worker"} ${request.kind === "question" ? "asked" : "needs approval"}: ${request.title}`,
-        { taskId: worker?.taskId, sessionId },
+        { domainId: worker?.domainId, sessionId },
     );
     return answer;
 }
 
 /**
  * Ask the user to approve something one of the app's tools wants to do for a worker (like
- * running the task's validation). It waits under Needs you like any approval; true when allowed.
+ * running the domain's validation). It waits under Needs you like any approval; true when allowed.
  * Allow all for this worker counts once and doesn't turn on approving everything.
  */
 export async function askWorkerApproval(sessionId: string, title: string, detail: string): Promise<boolean> {
@@ -1548,13 +1549,13 @@ function runTurn(sessionId: string, prompt: string, displayPrompt?: string, imag
             const summary = entry.turn.completedSummary || said || "Finished the turn.";
             await updateWorker(sessionId, { state: "turnDone", summary });
             await recordEvent("worker.turnDone", `${worker?.label} finished a turn: ${clip(summary, 300)}`, {
-                taskId: worker?.taskId,
+                domainId: worker?.domainId,
                 sessionId,
             });
-            // A worker that forgot task_status still leaves a line in the task's timeline.
+            // A worker that forgot domain_status still leaves a line in the domain's timeline.
             const fallback = said && !entry.postedStatus && !opts.audit ? statusFromSummary(said) : "";
             if (fallback && worker) {
-                await postStatus({ taskId: worker.taskId, text: fallback, author: worker.label, sessionId }).catch((error: Error) =>
+                await postStatus({ domainId: worker.domainId, text: fallback, author: worker.label, sessionId }).catch((error: Error) =>
                     console.warn(`[jarvis] status from ${worker?.label}'s summary not posted: ${error.message}`),
                 );
             }
@@ -1572,7 +1573,7 @@ function runTurn(sessionId: string, prompt: string, displayPrompt?: string, imag
             await recordEvent(
                 stopped ? "worker.stopped" : "worker.error",
                 stopped ? `${worker?.label} was stopped.` : `${worker?.label} failed: ${message}`,
-                { taskId: worker?.taskId, sessionId },
+                { domainId: worker?.domainId, sessionId },
             ).catch(() => undefined);
         } finally {
             entry.busy = false;
@@ -1611,8 +1612,8 @@ export async function auditTurn(sessionId: string, prompt: string, display: stri
     const worker = await getWorker(sessionId);
     if (!worker) throw new JarvisError("That worker is gone.", 404);
     if (inTerminal.has(sessionId)) throw new JarvisError(`${worker.label} is open in a terminal.`, 409);
-    const task = await getTask(worker.taskId);
-    if (!task || task.status !== "open" || (await isRemoving(task.id))) throw new JarvisError("The task isn't open.", 409);
+    const domain = await getDomain(worker.domainId);
+    if (!domain || domain.status !== "open" || (await isRemoving(domain.id))) throw new JarvisError("The domain isn't open.", 409);
     if (lives.get(sessionId)?.busy) throw new JarvisError(`${worker.label} is busy.`, 409);
     return new Promise((resolve) => runTurn(sessionId, prompt, display, [], { audit: true, onEnd: resolve }));
 }
@@ -1626,8 +1627,8 @@ async function drainQueue(sessionId: string): Promise<void> {
         queues.delete(sessionId);
         return;
     }
-    const task = await getTask(worker.taskId);
-    if (!task || task.status !== "open" || (await isRemoving(task.id))) {
+    const domain = await getDomain(worker.domainId);
+    if (!domain || domain.status !== "open" || (await isRemoving(domain.id))) {
         queue.hold();
         return;
     }
@@ -1666,31 +1667,31 @@ function cleanFolder(value: unknown): string {
 }
 
 export interface StartWorker {
-    taskId: string;
-    /** The folder to run in, for a task without a folder of its own. */
+    domainId: string;
+    /** The folder to run in, for a domain without a folder of its own. */
     cwd?: string | null;
-    /** First instructions. Optional on a task with a folder: the worker sets up first either way. */
+    /** First instructions. Optional on a domain with a folder: the worker sets up first either way. */
     prompt?: string | null;
     model?: string | null;
     /** Reasoning effort for `model`; "" or null for its default. */
     effort?: string | null;
     /** How freely it works (see APPROVAL_LEVELS); asks before edits when not given. */
     approvals?: string | null;
-    /** The worker on the same task that started this one, at the user's request. */
+    /** The worker on the same domain that started this one, at the user's request. */
     startedBy?: string | null;
 }
 
 /** How a new worker's first instructions are introduced: the user's own, or passed on by another worker. */
 function instructionsFrom(instructions: string, from: string | null | undefined): string {
     if (!instructions) return "";
-    return from ? `Instructions from ${from}, another worker on this task, passing on what the user asked:\n${instructions}` : `The user's instructions:\n${instructions}`;
+    return from ? `Instructions from ${from}, another worker on this domain, passing on what the user asked:\n${instructions}` : `The user's instructions:\n${instructions}`;
 }
 
-/** The first turn of a worker on a task with a folder: get its repositories, settle the goal, then start. */
+/** The first turn of a worker on a domain with a folder: get its repositories, settle the goal, then start. */
 export function setupPrompt(instructions: string, from?: string | null): string {
     return [
-        "Set up your workspace for this task, then start on it.",
-        "1. Call task_workspace with action repos to see the repositories you can use. From the task's title and description (and the instructions below, if any), pick the ones this work needs and call task_workspace with action propose, saying briefly why each. The user confirms or changes the list, and the app makes a git worktree of each in your folder, on your own branch.",
+        "Set up your workspace for this domain, then start on it.",
+        "1. Call domain_workspace with action repos to see the repositories you can use. From the domain's title and description (and the instructions below, if any), pick the ones this work needs and call domain_workspace with action propose, saying briefly why each. The user confirms or changes the list, and the app makes a git worktree of each in your folder, on your own branch.",
         "2. Before you change anything, make sure the goal, the scope and what done means are clear: state your understanding to the user with ask_user and ask them to confirm or correct it, along with anything the title and description leave open. One question at a time.",
         "3. Then start the work right away.",
         instructionsFrom(instructions, from),
@@ -1699,7 +1700,7 @@ export function setupPrompt(instructions: string, from?: string | null): string 
         .join("\n\n");
 }
 
-/** The first turn of a worker on a task that changes Devis itself: read up, settle the goal, then start. */
+/** The first turn of a worker on a domain that changes Devis itself: read up, settle the goal, then start. */
 export function devisSetupPrompt(instructions: string, from?: string | null): string {
     return [
         `Get ready to change ${APP_NAME}, then start.`,
@@ -1712,13 +1713,13 @@ export function devisSetupPrompt(instructions: string, from?: string | null): st
         .join("\n\n");
 }
 
-/** Start a worker on a task and send it its first instructions. */
+/** Start a worker on a domain and send it its first instructions. */
 export async function startWorker(input: StartWorker): Promise<JarvisWorker> {
-    const taskId = asJarvisId(input.taskId);
-    const task = taskId ? await getTask(taskId) : null;
-    if (!task) throw new JarvisError("Task not found.", 404);
-    if (task.status === "done") throw new JarvisError("Reopen the task before starting a worker on it.", 409);
-    if (await isRemoving(task.id)) throw new JarvisError("That task is being removed.", 409);
+    const domainId = asJarvisId(input.domainId);
+    const domain = domainId ? await getDomain(domainId) : null;
+    if (!domain) throw new JarvisError("Domain not found.", 404);
+    if (domain.status === "done") throw new JarvisError("Reopen the domain before starting a worker on it.", 409);
+    if (await isRemoving(domain.id)) throw new JarvisError("That domain is being removed.", 409);
     const model = typeof input.model === "string" && input.model.trim() ? input.model.trim().slice(0, 100) : null;
     const effort = typeof input.effort === "string" ? input.effort.trim() : "";
     if (model && !MODEL_ID.test(model)) throw new JarvisError("Unknown model.");
@@ -1732,73 +1733,73 @@ export async function startWorker(input: StartWorker): Promise<JarvisWorker> {
     let prompt: string;
     let display: string | undefined;
     const startedBy = typeof input.startedBy === "string" && input.startedBy.trim() ? input.startedBy.trim().slice(0, 60) : null;
-    const devis = task.kind === "devis";
-    if (devis && !task.folder) throw new JarvisError(`A task that changes ${APP_NAME} needs a folder: set the task folder under Settings > Workspace.`, 409);
+    const devis = domain.kind === "devis";
+    if (devis && !domain.folder) throw new JarvisError(`A domain that changes ${APP_NAME} needs a folder: set the domain folder under Settings > Workspace.`, 409);
     const source = devis ? await requireDevis() : null;
-    // A worker is named for its task: the folder's name, or the title of a task without one.
-    const alias = task.folder ? basename(task.folder) : task.title;
-    if (task.folder) {
-        // The worker gets its own folder in the task's folder, named for it; its worktrees go there.
+    // A worker is named for its domain: the folder's name, or the title of a domain without one.
+    const alias = domain.folder ? basename(domain.folder) : domain.title;
+    if (domain.folder) {
+        // The worker gets its own folder in the domain's folder, named for it; its worktrees go there.
         const instructions = typeof input.prompt === "string" ? input.prompt.trim() : "";
         if (instructions.length > PROMPT_MAX) throw new JarvisError("The message is too long.");
-        const root = task.folder;
+        const root = domain.folder;
         try {
             mkdirSync(root, { recursive: true });
         } catch (error) {
-            throw new JarvisError(`The task's folder ${root} can't be made: ${(error as Error).message}`, 409);
+            throw new JarvisError(`The domain's folder ${root} can't be made: ${(error as Error).message}`, 409);
         }
-        label = await nextWorkerName(task.id, alias, (name) => !existsSync(join(root, name)));
+        label = await nextWorkerName(domain.id, alias, (name) => !existsSync(join(root, name)));
         cwd = join(root, label);
         mkdirSync(cwd, { recursive: true });
         prompt = devis ? devisSetupPrompt(instructions, startedBy) : setupPrompt(instructions, startedBy);
-        display = instructions || (devis ? "Get ready and start on this change." : "Set up your workspace and start on this task.");
+        display = instructions || (devis ? "Get ready and start on this change." : "Set up your workspace and start on this domain.");
     } else {
         cwd = cleanFolder(input.cwd);
         const instructions = cleanPrompt(input.prompt);
         prompt = startedBy ? instructionsFrom(instructions, startedBy) : instructions;
         if (startedBy) display = instructions;
-        label = await nextWorkerName(task.id, alias);
+        label = await nextWorkerName(domain.id, alias);
     }
     const sessionId = randomUUID();
-    const worker = await insertWorker({ sessionId, taskId: task.id, label, cwd, model, effort: effort || null, ...LEVEL_SETTINGS[approvals], state: "working", summary: "" });
+    const worker = await insertWorker({ sessionId, domainId: domain.id, label, cwd, model, effort: effort || null, ...LEVEL_SETTINGS[approvals], state: "working", summary: "" });
     const entry = live(sessionId);
     const worktrees: Worktree[] = [];
     try {
         if (source) {
             entry.activity = `Making a worktree of ${APP_NAME}' source`;
-            const wt = await addDevisWorktree({ source, workerFolder: cwd, title: task.title });
-            worktrees.push(await insertWorktree({ sessionId, taskId: task.id, org: "", project: "", repo: "devis", ...wt }));
+            const wt = await addDevisWorktree({ source, workerFolder: cwd, title: domain.title });
+            worktrees.push(await insertWorktree({ sessionId, domainId: domain.id, org: "", project: "", repo: "devis", ...wt }));
             entry.activity = "";
         }
-        const session = await runtime.create({ ...sessionConfig(task, worker, worktrees), sessionId } as SessionConfig);
+        const session = await runtime.create({ ...sessionConfig(domain, worker, worktrees), sessionId } as SessionConfig);
         wire(sessionId, entry, session);
     } catch (error) {
         lives.delete(sessionId);
         await deleteWorker(sessionId);
-        await releaseWorkerName(task.id, label);
+        await releaseWorkerName(domain.id, label);
         for (const w of worktrees) await removeWorktree(w).catch(() => undefined);
-        if (task.folder && isInside(cwd, task.folder)) removeFolder(cwd);
+        if (domain.folder && isInside(cwd, domain.folder)) removeFolder(cwd);
         throw new JarvisError(`Could not start the worker: ${(error as Error).message}`, 502);
     }
-    await recordEvent("worker.started", `${label} started on ${describeTask(task)} in ${cwd}${startedBy ? `, by ${startedBy}` : ""}`, { taskId: task.id, sessionId });
+    await recordEvent("worker.started", `${label} started on ${describeDomain(domain)} in ${cwd}${startedBy ? `, by ${startedBy}` : ""}`, { domainId: domain.id, sessionId });
     runTurn(sessionId, prompt, display);
     return (await getWorker(sessionId))!;
 }
 
-/** A task that changes Devis itself, with a worker started on it. The task stays when its worker can't start. */
-export async function startDevisTask(input: { title: unknown; description: unknown }): Promise<{ task: JarvisTask; worker: JarvisWorker | null; workerError: string | null }> {
+/** A domain that changes Devis itself, with a worker started on it. The domain stays when its worker can't start. */
+export async function startDevisDomain(input: { title: unknown; description: unknown }): Promise<{ domain: JarvisDomain; worker: JarvisWorker | null; workerError: string | null }> {
     await requireDevis();
     const title = typeof input.title === "string" ? input.title.trim() : "";
     const description = typeof input.description === "string" ? input.description : "";
     if (!title) throw new JarvisError("Give the change a title.");
     if (!description.trim()) throw new JarvisError("Describe the change: what to do, and why.");
     const cfg = await readConfig();
-    if (!cfg.taskRoot) throw new JarvisError(`Set the task folder under Settings > Workspace first: a change to ${APP_NAME} works in a folder there.`, 409);
-    const { task } = await createTask({ title, description, folderRoot: cfg.taskRoot, kind: "devis" });
+    if (!cfg.domainRoot) throw new JarvisError(`Set the domain folder under Settings > Workspace first: a change to ${APP_NAME} works in a folder there.`, 409);
+    const { domain } = await createDomain({ title, description, folderRoot: cfg.domainRoot, kind: "devis" });
     try {
-        return { task, worker: await startWorker({ taskId: task.id }), workerError: null };
+        return { domain, worker: await startWorker({ domainId: domain.id }), workerError: null };
     } catch (error) {
-        return { task, worker: null, workerError: (error as Error).message };
+        return { domain, worker: null, workerError: (error as Error).message };
     }
 }
 
@@ -1836,7 +1837,7 @@ export async function messageWorker(
         if (!answer) throw new JarvisError("Type an answer.");
         pending.settle(answer.slice(0, PROMPT_MAX));
         await recordEvent("worker.answered", `You answered ${worker.label}: ${clip(answer, 200)}`, {
-            taskId: worker.taskId,
+            domainId: worker.domainId,
             sessionId: worker.sessionId,
         });
         return "answered";
@@ -1845,16 +1846,16 @@ export async function messageWorker(
     const typed = cleanMessage(text, images);
     const mode = sendMode(modeValue);
     if (entry?.busy && !mode) throw new JarvisError(`${worker.label} is still working. Wait for its turn to end, or stop it.`, 409);
-    const task = await getTask(worker.taskId);
-    if (task?.status === "done") throw new JarvisError("Reopen the task before sending its workers more work.", 409);
-    if (await isRemoving(worker.taskId)) throw new JarvisError("That task is being removed.", 409);
-    // The turn may have ended while the task was read.
+    const domain = await getDomain(worker.domainId);
+    if (domain?.status === "done") throw new JarvisError("Reopen the domain before sending its workers more work.", 409);
+    if (await isRemoving(worker.domainId)) throw new JarvisError("That domain is being removed.", 409);
+    // The turn may have ended while the domain was read.
     const now = lives.get(worker.sessionId);
     if (!now?.busy) {
         runTurn(worker.sessionId, promptFor(typed, images), undefined, images);
         return "sent";
     }
-    if (now.recapping) throw new JarvisError(`${worker.label} is writing the task's recap. Send it when that's done.`, 409);
+    if (now.recapping) throw new JarvisError(`${worker.label} is writing the domain's recap. Send it when that's done.`, 409);
     // A comment review only reads; what the user sends runs after it.
     if (mode === "now" && now.live && !now.stopping && !now.auditing) {
         if (now.requests.size) throw new JarvisError(`${worker.label} is waiting on you. Answer above, or queue the message.`, 409);
@@ -1896,16 +1897,16 @@ export async function sendQueuedNow(sessionId: unknown, id: unknown): Promise<"s
     const queue = queues.get(worker.sessionId);
     const item = queue?.find(id);
     if (!queue || !item) throw new JarvisError("That message already left the queue.", 409);
-    const task = await getTask(worker.taskId);
-    if (task?.status === "done") throw new JarvisError("Reopen the task before sending its workers more work.", 409);
-    if (await isRemoving(worker.taskId)) throw new JarvisError("That task is being removed.", 409);
+    const domain = await getDomain(worker.domainId);
+    if (domain?.status === "done") throw new JarvisError("Reopen the domain before sending its workers more work.", 409);
+    if (await isRemoving(worker.domainId)) throw new JarvisError("That domain is being removed.", 409);
     const entry = lives.get(worker.sessionId);
     if (!entry?.busy) {
         queue.take(item.id);
         runTurn(worker.sessionId, promptFor(item.text, item.images ?? []), undefined, item.images);
         return "sent";
     }
-    if (entry.recapping) throw new JarvisError(`${worker.label} is writing the task's recap. Send it when that's done.`, 409);
+    if (entry.recapping) throw new JarvisError(`${worker.label} is writing the domain's recap. Send it when that's done.`, 409);
     if (entry.auditing) throw new JarvisError(`${worker.label} is reviewing PR feedback. It runs when that's done.`, 409);
     if (!entry.live || entry.stopping) throw new JarvisError(`${worker.label} is between turns. Try again in a moment.`, 409);
     if (entry.requests.size) throw new JarvisError(`${worker.label} is waiting on you. Answer above first.`, 409);
@@ -2025,7 +2026,7 @@ export async function decidePermission(sessionId: unknown, requestId: unknown, d
     pending.settle(decision);
     const verb = decision === "deny" ? "declined" : decision === "always" ? "allowed (and everything after it)" : "allowed";
     await recordEvent("worker.permission", `You ${verb} for ${worker.label}: ${pending.title}`, {
-        taskId: worker.taskId,
+        domainId: worker.domainId,
         sessionId: worker.sessionId,
     });
 }
@@ -2058,7 +2059,7 @@ export async function decideShip(
             const s = pending.ship;
             const q = await queueShip({
                 sessionId: worker.sessionId,
-                taskId: worker.taskId,
+                domainId: worker.domainId,
                 worker: worker.label,
                 branch: s.branch,
                 commit: s.commit,
@@ -2076,7 +2077,7 @@ export async function decideShip(
         decision === "back"
             ? `You sent ${worker.label}'s change back${text ? `: ${clip(text, 200)}` : "."}`
             : `You shipped ${worker.label}'s change${decision === "now" ? " now" : " for when the workers are done"}: ${pending.title}`,
-        { taskId: worker.taskId, sessionId: worker.sessionId },
+        { domainId: worker.domainId, sessionId: worker.sessionId },
     );
     if (queued && decision === "now" && ahead && ahead.mode === "idle" && !ahead.nowAt) await shipNow(ahead.n);
     return { queued: !!queued, after: queued?.after ?? null };
@@ -2094,7 +2095,7 @@ export async function confirmRepos(sessionId: unknown, requestId: unknown, repos
     await recordEvent(
         "worker.answered",
         picked.length ? `You gave ${worker.label} ${picked.join(", ")}` : `You gave ${worker.label} no repositories.`,
-        { taskId: worker.taskId, sessionId: worker.sessionId },
+        { domainId: worker.domainId, sessionId: worker.sessionId },
     );
     return picked;
 }
@@ -2112,11 +2113,11 @@ export async function stopWorker(sessionId: unknown): Promise<void> {
     await Promise.race([entry.session?.abort().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 5_000))]);
 }
 
-/** Stop the worker, delete its Copilot session and its row, and, on a task with a folder, its folder and worktrees. */
+/** Stop the worker, delete its Copilot session and its row, and, on a domain with a folder, its folder and worktrees. */
 export async function removeWorker(sessionId: unknown): Promise<void> {
     const worker = await requireWorker(sessionId);
     await endParentAsides(worker.sessionId);
-    const task = await getTask(worker.taskId);
+    const domain = await getDomain(worker.domainId);
     const worktrees = await listWorktrees({ sessionId: worker.sessionId });
     // Nothing queued may start once the turn below stops.
     queues.delete(worker.sessionId);
@@ -2126,12 +2127,12 @@ export async function removeWorker(sessionId: unknown): Promise<void> {
     await runtime.remove(worker.sessionId).catch(() => undefined);
     await deleteWorker(worker.sessionId);
     // Only a folder the app made for the worker goes; a folder the user chose is theirs.
-    const folder = task?.folder && isInside(worker.cwd, task.folder) ? worker.cwd : null;
+    const folder = domain?.folder && isInside(worker.cwd, domain.folder) ? worker.cwd : null;
     const problems = await discardWorkspace(worktrees, folder);
     await recordEvent(
         "worker.removed",
         `${worker.label} was removed.${problems.length ? ` ${problems.join(" ")}` : ""}`,
-        { taskId: worker.taskId, sessionId: worker.sessionId },
+        { domainId: worker.domainId, sessionId: worker.sessionId },
     );
 }
 
@@ -2148,7 +2149,7 @@ export async function discardWorkspace(worktrees: Worktree[], folder: string | n
     return problems;
 }
 
-/** Release and delete the sessions of a deleted task's workers. */
+/** Release and delete the sessions of a deleted domain's workers. */
 export async function discardWorkerSessions(sessionIds: string[]): Promise<void> {
     for (const id of sessionIds) {
         await endParentAsides(id);
@@ -2170,16 +2171,16 @@ export function isWorkerBusy(sessionId: string): boolean {
 
 // ---- recaps -------------------------------------------------------------------------
 //
-// When a task is done or removed, one of its workers writes recap.md: the goal,
+// When a domain is done or removed, one of its workers writes recap.md: the goal,
 // design, decisions and outcome, for whoever picks it up later. The recap turn
 // only reads; it can't ask the user anything or wait on an approval.
 
 export const RECAP_LIMITS = {
     /** A recap turn gets this long. */
     turnMs: 5 * 60_000,
-    /** A task marked done mid-turn: the recap waits this long for a worker to finish. */
+    /** A domain marked done mid-turn: the recap waits this long for a worker to finish. */
     waitMs: 20 * 60_000,
-    /** A task being removed: its workers are stopped, and get this long to wind down. */
+    /** A domain being removed: its workers are stopped, and get this long to wind down. */
     stopWaitMs: 30_000,
     pollMs: 2_000,
     maxChars: 20_000,
@@ -2198,48 +2199,48 @@ export interface RecapState {
 const recapStates = new Map<string, RecapState>();
 const recapJobs = new Map<string, Promise<boolean>>();
 
-/** Where the task's recap stands, if one is on its way or failed. */
-export function recapState(taskId: string): RecapState | null {
-    return recapStates.get(taskId) || null;
+/** Where the domain's recap stands, if one is on its way or failed. */
+export function recapState(domainId: string): RecapState | null {
+    return recapStates.get(domainId) || null;
 }
 
-/** Resolves once no recap is being written (for this task, or any). */
-export async function recapIdle(taskId?: string): Promise<void> {
-    const jobs = taskId ? [recapJobs.get(taskId)] : [...recapJobs.values()];
+/** Resolves once no recap is being written (for this domain, or any). */
+export async function recapIdle(domainId?: string): Promise<void> {
+    const jobs = domainId ? [recapJobs.get(domainId)] : [...recapJobs.values()];
     await Promise.all(jobs.map((job) => job?.catch(() => false)));
 }
 
 /**
- * Ask one of the task's workers to write recap.md. One recap at a time per
- * task; a second call joins the first. Resolves true when it was written.
+ * Ask one of the domain's workers to write recap.md. One recap at a time per
+ * domain; a second call joins the first. Resolves true when it was written.
  */
-export function writeRecap(taskId: string, reason: RecapReason): Promise<boolean> {
-    const running = recapJobs.get(taskId);
+export function writeRecap(domainId: string, reason: RecapReason): Promise<boolean> {
+    const running = recapJobs.get(domainId);
     if (running) return running;
-    const job = recapJob(taskId, reason)
+    const job = recapJob(domainId, reason)
         .catch((error: Error) => {
-            recapStates.set(taskId, { state: "failed", by: null, error: error.message, at: new Date().toISOString() });
+            recapStates.set(domainId, { state: "failed", by: null, error: error.message, at: new Date().toISOString() });
             return false;
         })
-        .finally(() => recapJobs.delete(taskId));
-    recapJobs.set(taskId, job);
+        .finally(() => recapJobs.delete(domainId));
+    recapJobs.set(domainId, job);
     return job;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function recapJob(taskId: string, reason: RecapReason): Promise<boolean> {
+async function recapJob(domainId: string, reason: RecapReason): Promise<boolean> {
     const set = (state: RecapState["state"], by: string | null = null, error: string | null = null) =>
-        recapStates.set(taskId, { state, by, error, at: new Date().toISOString() });
+        recapStates.set(domainId, { state, by, error, at: new Date().toISOString() });
     const fail = async (error: string, by: string | null = null): Promise<boolean> => {
         set("failed", by, error);
-        await recordEvent("task.recap", `No recap written: ${error}`, { taskId }).catch(() => undefined);
+        await recordEvent("domain.recap", `No recap written: ${error}`, { domainId }).catch(() => undefined);
         return false;
     };
-    if (!(await getTask(taskId))) return false;
-    let workers = await listWorkers(taskId);
+    if (!(await getDomain(domainId))) return false;
+    let workers = await listWorkers(domainId);
     if (!workers.length) {
-        recapStates.delete(taskId);
+        recapStates.delete(domainId);
         return false;
     }
     set("waiting");
@@ -2255,13 +2256,13 @@ async function recapJob(taskId: string, reason: RecapReason): Promise<boolean> {
     // A session open in a terminal isn't the app's to prompt.
     const free = (w: JarvisWorker) => !inTerminal.has(w.sessionId) && !lives.get(w.sessionId)?.busy;
     for (;;) {
-        const task = await getTask(taskId);
+        const domain = await getDomain(domainId);
         // Reopened while waiting: the work isn't over, so no recap yet.
-        if (!task || (reason === "done" && task.status !== "done")) {
-            recapStates.delete(taskId);
+        if (!domain || (reason === "done" && domain.status !== "done")) {
+            recapStates.delete(domainId);
             return false;
         }
-        workers = await listWorkers(taskId);
+        workers = await listWorkers(domainId);
         if (!workers.length) return fail("its workers were removed.");
         if (workers.every((w) => inTerminal.has(w.sessionId))) return fail("its worker is open in a terminal. Close it, then Try again.");
         if (workers.some(free)) break;
@@ -2277,8 +2278,8 @@ async function recapJob(taskId: string, reason: RecapReason): Promise<boolean> {
         set("writing", worker.label);
         try {
             await recapTurn(worker, reason);
-            recapStates.delete(taskId);
-            await recordEvent("task.recap", `${worker.label} wrote the recap (recap.md).`, { taskId, sessionId: worker.sessionId });
+            recapStates.delete(domainId);
+            await recordEvent("domain.recap", `${worker.label} wrote the recap (recap.md).`, { domainId, sessionId: worker.sessionId });
             return true;
         } catch (error) {
             lastError = `${worker.label}: ${(error as Error).message}`;
@@ -2295,14 +2296,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** The recap sees the task's whole life: all of its updates, or the first and latest with a gap noted. */
+/** The recap sees the domain's whole life: all of its updates, or the first and latest with a gap noted. */
 export const RECAP_TIMELINE = { first: 50, latest: 150 };
 
 export function recapPrompt(
-    task: Pick<JarvisTask, "title">,
+    domain: Pick<JarvisDomain, "title">,
     reason: RecapReason,
     statuses: StatusUpdate[],
-    prs: TaskPr[] = [],
+    prs: DomainPr[] = [],
     validation: string[] = [],
 ): string {
     const line = (s: StatusUpdate) => `- ${new Date(s.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })} · ${s.author}: ${s.text}`;
@@ -2318,28 +2319,28 @@ export function recapPrompt(
               ];
     const opening =
         reason === "removed"
-            ? `The user is removing the task "${task.title}". Before it goes, write its recap.`
+            ? `The user is removing the domain "${domain.title}". Before it goes, write its recap.`
             : reason === "done"
-              ? `The task "${task.title}" is done. Write its recap.`
-              : `Write a recap of the task "${task.title}" so far.`;
+              ? `The domain "${domain.title}" is done. Write its recap.`
+              : `Write a recap of the domain "${domain.title}" so far.`;
     return [
         opening,
-        "It is saved as recap.md in the task's Artifacts, for whoever picks this work up later.",
+        "It is saved as recap.md in the domain's Artifacts, for whoever picks this work up later.",
         "",
         "Rules:",
-        `- Start with the line "# Recap: ${task.title}".`,
+        `- Start with the line "# Recap: ${domain.title}".`,
         "- Brief and clear. Cover the goal, the approach and design, the key decisions and why, the outcome, and anything left open.",
         "- High-level context only. Leave out step-by-step progress, commands and file-by-file changes.",
         "- Short sections or bullets, under 300 words.",
-        "- Draw on this session, note.md and the other artifacts (read them with task_artifacts), and the status timeline below. Don't invent anything.",
+        "- Draw on this session, note.md and the other artifacts (read them with domain_artifacts), and the status timeline below. Don't invent anything.",
         "- Don't edit files, run commands or post a status. Reply with the recap Markdown only.",
         "",
-        "Status timeline over the task's life, oldest first:",
+        "Status timeline over the domain's life, oldest first:",
         ...(timeline.length ? timeline : ["(no status updates)"]),
         ...(prs.length
             ? [
                   "",
-                  "Pull requests linked to the task:",
+                  "Pull requests linked to the domain:",
                   ...prs.map((p) => {
                       const s = p.snapshot;
                       const state = s ? (s.isDraft && s.status === "active" ? "draft" : s.status) : "unknown";
@@ -2383,21 +2384,21 @@ async function recapTurn(worker: JarvisWorker, reason: RecapReason): Promise<voi
     entry.stopTurn = stopTurn;
     try {
         await updateWorker(worker.sessionId, { state: "working" });
-        const task = await getTask(worker.taskId);
-        if (!task) throw new Error("the task is gone.");
+        const domain = await getDomain(worker.domainId);
+        if (!domain) throw new Error("the domain is gone.");
         const session = await attach(worker.sessionId);
         if (entry.stopping) throw new Error("stopped.");
         await syncMode(entry, session, "interactive", worker.label);
-        const statuses = await listStatuses({ taskId: task.id, limit: 2000 });
-        const prs = await listTaskPrs(task.id);
+        const statuses = await listStatuses({ domainId: domain.id, limit: 2000 });
+        const prs = await listDomainPrs(domain.id);
         const validation = await import("./jarvis-validation.mjs")
-            .then((v) => v.validationHistory(task.id))
+            .then((v) => v.validationHistory(domain.id))
             .catch(() => [] as string[]);
         const minutes = Math.round(RECAP_LIMITS.turnMs / 60_000);
         const result = await withTimeout(
             sendAndSettle(
                 session,
-                { prompt: recapPrompt(task, reason, statuses, prs, validation), displayPrompt: "Write the task's recap (recap.md)." },
+                { prompt: recapPrompt(domain, reason, statuses, prs, validation), displayPrompt: "Write the domain's recap (recap.md)." },
                 RECAP_LIMITS.turnMs,
                 {
                     signal: stopTurn.signal,
@@ -2410,11 +2411,11 @@ async function recapTurn(worker: JarvisWorker, reason: RecapReason): Promise<voi
         );
         if (entry.stopping) throw new Error("stopped.");
         const when = new Date().toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
-        const verb = reason === "removed" ? "Task removed" : reason === "done" ? "Task done" : "Written";
-        const text = cleanRecap(replyText(result) || entry.lastReply, task.title, `${verb} ${when} · recap by ${worker.label}`);
+        const verb = reason === "removed" ? "Domain removed" : reason === "done" ? "Domain done" : "Written";
+        const text = cleanRecap(replyText(result) || entry.lastReply, domain.title, `${verb} ${when} · recap by ${worker.label}`);
         if (!text) throw new Error("its reply had no recap.");
-        await writeArtifact(task.id, RECAP_NAME, text);
-        await updateWorker(worker.sessionId, { state: "turnDone", summary: "Wrote the task's recap (recap.md)." });
+        await writeArtifact(domain.id, RECAP_NAME, text);
+        await updateWorker(worker.sessionId, { state: "turnDone", summary: "Wrote the domain's recap (recap.md)." });
     } catch (error) {
         await entry.session?.abort().catch(() => undefined);
         const message = (error as Error).message || "the recap failed.";
@@ -2435,78 +2436,78 @@ async function recapTurn(worker: JarvisWorker, reason: RecapReason): Promise<voi
     }
 }
 
-// Any path that marks a task done (the page, the Lead) gets a recap.
-onTaskDone((task) => {
-    void writeRecap(task.id, "done");
+// Any path that marks a domain done (the page, the Lead) gets a recap.
+onDomainDone((domain) => {
+    void writeRecap(domain.id, "done");
 });
 
-// ---- removing a task ----------------------------------------------------------------
+// ---- removing a domain ----------------------------------------------------------------
 
 const removals = new Map<string, Promise<void>>();
 
 /**
- * Remove a task: it leaves Today at once, one of its workers writes recap.md,
- * then the task, its workers and their Copilot sessions are deleted, along with
- * the task's own folder and its workers' worktrees and branches. Its Artifacts
+ * Remove a domain: it leaves Today at once, one of its workers writes recap.md,
+ * then the domain, its workers and their Copilot sessions are deleted, along with
+ * the domain's own folder and its workers' worktrees and branches. Its Artifacts
  * folder (note.md, recap.md and the rest) stays on disk. Resolves once the removal has started.
  */
-export async function removeTask(taskId: unknown): Promise<{ recap: boolean }> {
-    const id = asJarvisId(taskId);
-    const task = id ? await getTask(id) : null;
-    if (!task) throw new JarvisError("Task not found.", 404);
-    const recap = (await listWorkers(task.id)).length > 0;
-    if (!removals.has(task.id)) {
-        await beginRemoval(task.id);
-        startRemoval(task.id);
+export async function removeDomain(domainId: unknown): Promise<{ recap: boolean }> {
+    const id = asJarvisId(domainId);
+    const domain = id ? await getDomain(id) : null;
+    if (!domain) throw new JarvisError("Domain not found.", 404);
+    const recap = (await listWorkers(domain.id)).length > 0;
+    if (!removals.has(domain.id)) {
+        await beginRemoval(domain.id);
+        startRemoval(domain.id);
     }
     return { recap };
 }
 
-function startRemoval(taskId: string): void {
+function startRemoval(domainId: string): void {
     removals.set(
-        taskId,
-        finishRemoval(taskId).finally(() => removals.delete(taskId)),
+        domainId,
+        finishRemoval(domainId).finally(() => removals.delete(domainId)),
     );
 }
 
-async function finishRemoval(taskId: string): Promise<void> {
+async function finishRemoval(domainId: string): Promise<void> {
     try {
-        const workers = await listWorkers(taskId);
-        // A recap already waiting on a busy worker (the task was just marked done) can go now.
+        const workers = await listWorkers(domainId);
+        // A recap already waiting on a busy worker (the domain was just marked done) can go now.
         // The worker writing a recap keeps going: stopping it would lose the recap.
         for (const w of workers) {
             await endParentAsides(w.sessionId);
             const entry = lives.get(w.sessionId);
             if (entry?.busy && !entry.recapping) await stopWorker(w.sessionId).catch(() => undefined);
         }
-        if (workers.length) await writeRecap(taskId, "removed");
+        if (workers.length) await writeRecap(domainId, "removed");
     } catch (error) {
-        console.warn(`[jarvis] recap before removing ${taskId} failed: ${(error as Error).message}`);
+        console.warn(`[jarvis] recap before removing ${domainId} failed: ${(error as Error).message}`);
     }
     try {
-        // The task's validation chain goes with it; task.json keeps what it was and how it last ran.
+        // The domain's validation chain goes with it; domain.json keeps what it was and how it last ran.
         const { retireValidation } = await import("./jarvis-validation.mjs");
-        const validation = await retireValidation(taskId).catch((error: Error) => {
-            console.warn(`[jarvis] validation of ${taskId} not retired: ${error.message}`);
+        const validation = await retireValidation(domainId).catch((error: Error) => {
+            console.warn(`[jarvis] validation of ${domainId} not retired: ${error.message}`);
             return null;
         });
         const { retirePrComments } = await import("./jarvis-pr-comments.mjs");
-        await retirePrComments(taskId).catch((error: Error) => console.warn(`[jarvis] PR comment reviews of ${taskId} not retired: ${error.message}`));
+        await retirePrComments(domainId).catch((error: Error) => console.warn(`[jarvis] PR comment reviews of ${domainId} not retired: ${error.message}`));
         const { retirePrBuilds } = await import("./jarvis-pr-builds.mjs");
-        await retirePrBuilds(taskId).catch((error: Error) => console.warn(`[jarvis] PR build reviews of ${taskId} not retired: ${error.message}`));
-        // The task's folder and its workers' worktrees go too; read them before the rows go.
-        const task = await getTask(taskId);
-        const worktrees = await listWorktrees({ taskId });
+        await retirePrBuilds(domainId).catch((error: Error) => console.warn(`[jarvis] PR build reviews of ${domainId} not retired: ${error.message}`));
+        // The domain's folder and its workers' worktrees go too; read them before the rows go.
+        const domain = await getDomain(domainId);
+        const worktrees = await listWorktrees({ domainId });
         const record: Record<string, unknown> = {};
         if (validation) record.validation = validation;
         if (worktrees.length) record.worktrees = worktrees.map((w) => ({ repo: `${w.org}/${w.project}/${w.repo}`, path: w.path, branch: w.branch, base: w.base }));
-        await discardWorkerSessions(await deleteTask(taskId, Object.keys(record).length ? record : undefined));
-        const problems = await discardWorkspace(worktrees, task?.folder || null);
-        if (problems.length) await recordEvent("task.cleanup", `Left behind after removing ${task?.title || taskId}: ${problems.join(" ")}`, { taskId });
+        await discardWorkerSessions(await deleteDomain(domainId, Object.keys(record).length ? record : undefined));
+        const problems = await discardWorkspace(worktrees, domain?.folder || null);
+        if (problems.length) await recordEvent("domain.cleanup", `Left behind after removing ${domain?.title || domainId}: ${problems.join(" ")}`, { domainId });
     } catch (error) {
-        console.warn(`[jarvis] removing task ${taskId} failed: ${(error as Error).message}`);
+        console.warn(`[jarvis] removing domain ${domainId} failed: ${(error as Error).message}`);
     }
-    recapStates.delete(taskId);
+    recapStates.delete(domainId);
 }
 
 let removalsResumed = false;
@@ -2541,6 +2542,7 @@ export async function spawnResumeTerminal(sessionId: string, cwd: string, title:
     await new Promise<void>((resolve, reject) => {
         const child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/c", "start", `"${safeTitle}"`, `"${command}"`, ...args], {
             cwd,
+            env: outsideEnv(),
             detached: true,
             stdio: "ignore",
             windowsVerbatimArguments: true,
@@ -2572,7 +2574,7 @@ export async function openWorkerTerminal(sessionId: unknown): Promise<void> {
     inTerminal.add(worker.sessionId);
     await updateWorker(worker.sessionId, { state: "idle", summary: "Opened in a terminal." });
     await recordEvent("worker.terminal", `${worker.label} was opened in a terminal.`, {
-        taskId: worker.taskId,
+        domainId: worker.domainId,
         sessionId: worker.sessionId,
     });
 }
@@ -2649,8 +2651,8 @@ function workerHooks(worker: JarvisWorker): CommandHooks {
         chat: WORKER_CHAT,
         switchModel: (value) => switchWorkerModel(worker, value),
         async startTurn(prompt, display) {
-            const task = await getTask(worker.taskId);
-            if (task?.status === "done") throw new JarvisError("Reopen the task before sending its workers more work.", 409);
+            const domain = await getDomain(worker.domainId);
+            if (domain?.status === "done") throw new JarvisError("Reopen the domain before sending its workers more work.", 409);
             if (isWorkerBusy(worker.sessionId)) {
                 throw new JarvisError(`${worker.label} is still working. Wait for its turn to end, or stop it.`, 409);
             }
@@ -2671,9 +2673,9 @@ export async function askWorkerAside(sessionId: unknown, question: unknown, hist
     if (!asked && !images.length) throw new JarvisError("/btw needs a question.");
     try {
         return await asideReply(await chatSelection(selection, runtime.catalog), async (settings) => askAside(await attach(worker.sessionId), asked, async () => {
-            const task = await getTask(worker.taskId);
-            if (!task) throw new JarvisError("The worker's task no longer exists.", 404);
-            return sessionConfig(task, worker, task.folder ? await listWorktrees({ sessionId: worker.sessionId }) : []);
+            const domain = await getDomain(worker.domainId);
+            if (!domain) throw new JarvisError("The worker's domain no longer exists.", 404);
+            return sessionConfig(domain, worker, domain.folder ? await listWorktrees({ sessionId: worker.sessionId }) : []);
         }, thread, asideHistory(history), { ...settings, signal }, images));
     } catch (error) {
         throw failure(worker, "answer /btw", error);

@@ -46,7 +46,7 @@ export function shipRowHtml(s: DevisShip, d: Pick<DevisOverview, "commit" | "ena
   const meta = [ago(s.settledAt || s.shippedAt, now), s.commit ? s.commit.slice(0, 8) : "", files, s.worker].filter(Boolean).join(" · ");
   let action = "";
   if (s.state === "live" && !s.revertedBy) {
-    action = s.undoTaskId
+    action = s.undoDomainId
       ? `<span class="dv-undoing">Undo under way</span>`
       : `<button type="button" class="btn sm ghost" data-dv-undo="${s.n}"${d.enabled ? "" : " disabled title=\"Turn on changing Devis itself first\""}>Undo</button>`;
   }
@@ -206,7 +206,7 @@ export function devisCard(card: CardFactory): HTMLElement {
       const res: { workerError?: string | null; devis: DevisOverview } = await postJSON("/api/jarvis/devis/undo", { n });
       paint(res.devis);
       toast(
-        res.workerError ? `Added a task to undo ship ${n}, but its worker didn't start: ${res.workerError}` : `A worker is undoing ship ${n}. It ships like any change, after you click Ship.`,
+        res.workerError ? `Added a domain to undo ship ${n}, but its worker didn't start: ${res.workerError}` : `A worker is undoing ship ${n}. It ships like any change, after you click Ship.`,
         res.workerError ? "err" : "ok"
       );
     } catch (err) {

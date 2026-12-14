@@ -42,17 +42,17 @@ async function inPage() {
     };
     const at = new Date(Date.now() - 5 * 60_000).toISOString();
     const worker = {
-        sessionId: "atlas-id", label: "atlas", taskId: "task", cwd: "C:\\Tasks\\Needs\\atlas",
+        sessionId: "atlas-id", label: "atlas", domainId: "domain", cwd: "C:\\Domains\\Needs\\atlas",
         model: null, state: "turnDone", summary: "", autoApprove: false,
         createdAt: at, updatedAt: at, busy: false, partial: "", activity: "", worktrees: [],
         requests: [{ id: "q1", kind: "question", title: "Which branch should I use?", detail: "", choices: ["main", "dev"], allowFreeform: true, at }],
     };
-    const task = {
-        id: "task", title: "Needs mode", folder: "C:\\Tasks\\Needs",
+    const domain = {
+        id: "domain", title: "Needs mode", folder: "C:\\Domains\\Needs",
         org: null, project: null, workItem: null, status: "open", createdAt: at, updatedAt: at,
         doneAt: null, workers: [worker], updates: { latest: null, today: [] }, prs: [],
     };
-    const today = { tasks: [task], reviewed: [], folders: [], organizations: [], todos: [] };
+    const today = { domains: [domain], reviewed: [], folders: [], organizations: [], todos: [] };
     const body = "Here is the draft:\r\n\n" + "Keep this full paragraph. ".repeat(120) + "<literal>";
     const review = { kind: "teams", recipient: "atlas@example.test", body };
     const draft = id => ({ id, kind: "draft", title: "Review Teams draft", detail: "", choices: [], allowFreeform: false, review, at });

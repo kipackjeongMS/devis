@@ -18,8 +18,8 @@ import { startInboxWatch, refreshInbox } from "./inboxWatch.js";
 import { initReadingPane, closePane, setSoloPane } from "./readingPane.js";
 import { initUiZoom } from "./uiZoom.js";
 import { showPipelines, hidePipelines, reloadPipelines, showChainById } from "./pipelines.js";
-import { showJarvis, hideJarvis, reloadJarvis, resumeNoteDraft, openTaskById, openS360Item } from "./jarvis.js";
-import { preferWorker } from "./jarvisTask.js";
+import { showJarvis, hideJarvis, reloadJarvis, resumeNoteDraft, openDomainById, openS360Item } from "./jarvis.js";
+import { preferWorker } from "./jarvisDomain.js";
 import { jarvisSettings } from "./settingsJarvis.js";
 import { setupCard } from "./settingsSetup.js";
 import { updatesCard } from "./settingsUpdates.js";
@@ -504,7 +504,7 @@ function renderSettings(): void {
   dirCard.querySelector<HTMLElement>(".settings-card-control")!.appendChild(dirInput);
   review.appendChild(dirCard);
 
-  // ---- Jarvis: task folders and the codebase ----
+  // ---- Jarvis: domain folders and the codebase ----
   const jarvis = jarvisSettings(state.config, () => [...orgs], settingsCard);
   wrap.appendChild(jarvis.section);
 
@@ -619,31 +619,31 @@ onPrUpdatedElsewhere(() => {
     if ((state.config.organizations || []).length) void loadPRs(false);
   }, 250);
 });
-// A task's validation chain, opened from the task: Pipelines shows it once its chains load.
+// A domain's validation chain, opened from the domain: Pipelines shows it once its chains load.
 window.addEventListener("ado-open-chain", (e) => {
   const id = (e as CustomEvent).detail?.chainId;
   if (typeof id !== "string" || !id) return;
   showChainById(id);
   setFeature("pipelines");
 });
-// …and back: a task chain's banner opens its task in the Workspace.
-window.addEventListener("ado-open-task", (e) => {
+// …and back: a domain chain's banner opens its domain in the Workspace.
+window.addEventListener("ado-open-domain", (e) => {
   const detail = (e as CustomEvent).detail;
-  if (typeof detail?.taskId !== "string") return;
+  if (typeof detail?.domainId !== "string") return;
   setFeature("jarvis");
-  openTaskById(detail.taskId, detail.tab);
+  openDomainById(detail.domainId, detail.tab);
 });
 // A worker's code window asks to continue in that worker's chat ("Open in chat" on a sent batch).
 if (typeof BroadcastChannel === "function") {
   new BroadcastChannel("devis-code").addEventListener("message", (e: MessageEvent) => {
     const d = e.data;
-    if (d?.type !== "open-worker" || typeof d.taskId !== "string" || typeof d.sessionId !== "string") return;
-    preferWorker(d.taskId, d.sessionId);
+    if (d?.type !== "open-worker" || typeof d.domainId !== "string" || typeof d.sessionId !== "string") return;
+    preferWorker(d.domainId, d.sessionId);
     setFeature("jarvis");
-    openTaskById(d.taskId);
+    openDomainById(d.domainId);
     window.focus();
   });
-  // The full To-dos window opens a task here: the one started from a to-do, or the one it came from;
+  // The full To-dos window opens a domain here: the one started from a to-do, or the one it came from;
   // or the S360 item a to-do came from.
   new BroadcastChannel("devis-todos").addEventListener("message", (e: MessageEvent) => {
     const d = e.data;
@@ -654,9 +654,9 @@ if (typeof BroadcastChannel === "function") {
       window.focus();
       return;
     }
-    if (d?.type !== "open-task" || typeof d.taskId !== "string" || !d.taskId) return;
+    if (d?.type !== "open-domain" || typeof d.domainId !== "string" || !d.domainId) return;
     setFeature("jarvis");
-    openTaskById(d.taskId);
+    openDomainById(d.domainId);
     window.focus();
   });
 }

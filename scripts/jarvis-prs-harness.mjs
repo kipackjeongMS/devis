@@ -79,7 +79,7 @@ prs.setPrsRuntime({
     orgs: async () => ["msazure"],
 });
 const webUrl = (id) => `https://dev.azure.com/msazure/Azure%20AppConfig/_git/${REPO.name}/pullrequest/${id}`;
-const eventsOf = async (taskId) => (await store.listEvents({ taskId, kinds: ["task.pr"] })).map((e) => e.text);
+const eventsOf = async (domainId) => (await store.listEvents({ domainId, kinds: ["domain.pr"] })).map((e) => e.text);
 
 try {
     // ---- reading links ----
@@ -143,34 +143,34 @@ try {
     assert.deepEqual(prs.refsFromCreateOutput('{"pullRequestId": 77}', {}), [], "no repo to read it in, no link");
 
     // ---- the user links any PR they can see ----
-    const { task } = await store.createTask({ title: "Geneva Actions Infra SDP", org: "msazure", project: "Azure AppConfig" });
+    const { domain } = await store.createDomain({ title: "Geneva Actions Infra SDP", org: "msazure", project: "Azure AppConfig" });
     addPr(100, { createdBy: OTHER, creationDate: iso(30 * 86_400_000), title: "Someone's older PR" });
-    const linked = await prs.linkFromUser(task.id, `Please link ${webUrl(100)}`);
+    const linked = await prs.linkFromUser(domain.id, `Please link ${webUrl(100)}`);
     assert.equal(linked.source, "user");
     assert.equal(linked.snapshot.title, "Someone's older PR");
     assert.equal(linked.snapshot.url, webUrl(100));
     assert.equal(linked.snapshot.projectId, "proj-guid");
-    assert.deepEqual(await eventsOf(task.id), ["PR 100 linked to Geneva Actions Infra SDP: Someone's older PR"]);
-    await assert.rejects(prs.linkFromUser(task.id, "100"), /Paste the pull request's link/);
-    await assert.rejects(prs.linkFromUser(task.id, webUrl(999)), /wasn't found in msazure\/Azure AppConfig/);
-    await assert.rejects(prs.linkFromUser("nope", webUrl(100)), /Task not found/);
+    assert.deepEqual(await eventsOf(domain.id), ["PR 100 linked to Geneva Actions Infra SDP: Someone's older PR"]);
+    await assert.rejects(prs.linkFromUser(domain.id, "100"), /Paste the pull request's link/);
+    await assert.rejects(prs.linkFromUser(domain.id, webUrl(999)), /wasn't found in msazure\/Azure AppConfig/);
+    await assert.rejects(prs.linkFromUser("nope", webUrl(100)), /Domain not found/);
 
-    // ---- a worker links only PRs you opened since the task started ----
+    // ---- a worker links only PRs you opened since the domain started ----
     const repoDir = join(root, "geneva");
     folders.set(repoDir, { branch: "kjeong/feature", remote: "https://msazure@dev.azure.com/msazure/Azure%20AppConfig/_git/Azconfig.GenevaActions" });
-    await store.insertWorker({ sessionId: "11111111-1111-4111-8111-111111111111", taskId: task.id, label: "geneva", cwd: repoDir, model: null, state: "idle", summary: "" });
+    await store.insertWorker({ sessionId: "11111111-1111-4111-8111-111111111111", domainId: domain.id, label: "geneva", cwd: repoDir, model: null, state: "idle", summary: "" });
     const W = "11111111-1111-4111-8111-111111111111";
     addPr(201);
     addPr(202, { createdBy: OTHER });
     addPr(203, { creationDate: iso(2 * 86_400_000) });
-    assert.equal(await prs.linkFromWorker(W, webUrl(201)), "Linked PR 201 to the task.");
-    assert.equal(await prs.linkFromWorker(W, "!201"), "PR 201 is already linked to the task.", "a number works in the folder's repo");
+    assert.equal(await prs.linkFromWorker(W, webUrl(201)), "Linked PR 201 to the domain.");
+    assert.equal(await prs.linkFromWorker(W, "!201"), "PR 201 is already linked to the domain.", "a number works in the folder's repo");
     assert.match(await prs.linkFromWorker(W, webUrl(202)), /^PR 202 not linked: .*opened by Someone Else, not you/);
-    assert.match(await prs.linkFromWorker(W, webUrl(203)), /^PR 203 not linked: .*opened before this task started/);
+    assert.match(await prs.linkFromWorker(W, webUrl(203)), /^PR 203 not linked: .*opened before this domain started/);
     assert.equal(await prs.linkFromWorker(W, "soon"), "Pass the pull request's link, or its number.");
     assert.equal(await prs.linkFromWorker("not-a-worker", "1"), "This session is not one of the Workspace's workers.");
     folders.set(join(root, "plain"), { branch: null, remote: null });
-    await store.insertWorker({ sessionId: "22222222-2222-4222-8222-222222222222", taskId: task.id, label: "plain", cwd: join(root, "plain"), model: null, state: "idle", summary: "" });
+    await store.insertWorker({ sessionId: "22222222-2222-4222-8222-222222222222", domainId: domain.id, label: "plain", cwd: join(root, "plain"), model: null, state: "idle", summary: "" });
     assert.match(await prs.linkFromWorker("22222222-2222-4222-8222-222222222222", "201"), /isn't an Azure DevOps git repository/);
 
     // ---- what a create call made is linked ----
@@ -182,7 +182,7 @@ try {
     await prs.notePrCreated(W, '{"pullRequestId": 303}', shell("az repos pr create"));
     addPr(304, { createdBy: OTHER });
     await prs.notePrCreated(W, webUrl(304), shell("az repos pr create"));
-    let rows = await store.listTaskPrs(task.id);
+    let rows = await store.listDomainPrs(domain.id);
     const sourceOf = (id) => rows.find((r) => r.prId === id)?.source;
     assert.equal(sourceOf(301), "created", "from az's own API link");
     assert.equal(sourceOf(302), "created", "an ADO tool's id, in the repo its arguments name");
@@ -195,32 +195,32 @@ try {
     addPr(403, { sourceRefName: "refs/heads/kjeong/feature-2", creationDate: iso(3 * 86_400_000) });
     folders.get(repoDir).branch = "kjeong/feature-2";
     await prs.noteWorkerTurn(W);
-    rows = await store.listTaskPrs(task.id);
+    rows = await store.listDomainPrs(domain.id);
     assert.equal(sourceOf(401), "branch");
     assert.equal(sourceOf(402), undefined, "not yours");
-    assert.equal(sourceOf(403), undefined, "opened before the task");
-    assert.deepEqual((await store.listTaskBranches(task.id)).map((b) => [b.org, b.project, b.repo, b.branch]), [["msazure", "Azure AppConfig", REPO.name, "kjeong/feature-2"]]);
+    assert.equal(sourceOf(403), undefined, "opened before the domain");
+    assert.deepEqual((await store.listDomainBranches(domain.id)).map((b) => [b.org, b.project, b.repo, b.branch]), [["msazure", "Azure AppConfig", REPO.name, "kjeong/feature-2"]]);
     folders.get(repoDir).branch = "dev";
     await prs.noteWorkerTurn(W);
     folders.get(repoDir).branch = "HEAD";
     await prs.noteWorkerTurn(W);
-    assert.equal((await store.listTaskBranches(task.id)).length, 1, "shared and detached branches aren't the task's");
-    assert.ok((await store.listTaskBranches(task.id)).every((b) => b.branch !== "kjeong/feature"), "201's branch was never seen after a turn");
+    assert.equal((await store.listDomainBranches(domain.id)).length, 1, "shared and detached branches aren't the domain's");
+    assert.ok((await store.listDomainBranches(domain.id)).every((b) => b.branch !== "kjeong/feature"), "201's branch was never seen after a turn");
 
     // ---- the strongest source wins; an unlinked PR stays unlinked until you link it ----
-    await prs.linkFromUser(task.id, webUrl(401));
-    rows = await store.listTaskPrs(task.id);
+    await prs.linkFromUser(domain.id, webUrl(401));
+    rows = await store.listDomainPrs(domain.id);
     assert.equal(sourceOf(401), "user");
-    await prs.unlinkPr(task.id, "MSAzure", 303);
-    assert.ok(!(await store.listTaskPrs(task.id)).some((r) => r.prId === 303));
+    await prs.unlinkPr(domain.id, "MSAzure", 303);
+    assert.ok(!(await store.listDomainPrs(domain.id)).some((r) => r.prId === 303));
     await prs.notePrCreated(W, '{"pullRequestId": 303}', shell("az repos pr create"));
-    assert.ok(!(await store.listTaskPrs(task.id)).some((r) => r.prId === 303), "found again, still unlinked");
-    await prs.linkFromUser(task.id, webUrl(303));
-    assert.ok((await store.listTaskPrs(task.id)).some((r) => r.prId === 303), "you linking it brings it back");
-    await assert.rejects(prs.unlinkPr(task.id, "msazure", 5555), /isn't linked/);
-    assert.ok((await eventsOf(task.id)).includes("PR 303 unlinked from Geneva Actions Infra SDP."));
+    assert.ok(!(await store.listDomainPrs(domain.id)).some((r) => r.prId === 303), "found again, still unlinked");
+    await prs.linkFromUser(domain.id, webUrl(303));
+    assert.ok((await store.listDomainPrs(domain.id)).some((r) => r.prId === 303), "you linking it brings it back");
+    await assert.rejects(prs.unlinkPr(domain.id, "msazure", 5555), /isn't linked/);
+    assert.ok((await eventsOf(domain.id)).includes("PR 303 unlinked from Geneva Actions Infra SDP."));
 
-    // ---- a work item task: its PR links in ADO ----
+    // ---- a work item domain: its PR links in ADO ----
     const wi = {
         id: 2841124,
         title: "Canary test scope",
@@ -230,102 +230,102 @@ try {
         url: "https://dev.azure.com/msazure/Azure%20AppConfig/_workitems/edit/2841124",
         parent: null,
     };
-    const { task: wiTask } = await store.createTask({ org: "msazure", workItem: wi });
+    const { domain: wiDomain } = await store.createDomain({ org: "msazure", workItem: wi });
     addPr(501, { createdBy: OTHER, creationDate: iso(90 * 86_400_000), title: "Teammate's PR on the work item" });
     workItems.set(2841124, { item: { ...wi, org: "msazure", parentId: null }, prs: [{ projectId: "proj-guid", repoId: "repo-guid", prId: 501 }, { projectId: "proj-guid", repoId: "repo-guid", prId: 9999 }] });
-    await prs.syncTaskPrs(wiTask.id);
-    let wiRows = await store.listTaskPrs(wiTask.id);
+    await prs.syncDomainPrs(wiDomain.id);
+    let wiRows = await store.listDomainPrs(wiDomain.id);
     assert.deepEqual(wiRows.map((r) => [r.prId, r.source]), [[501, "workitem"]], "anyone's, any age; a missing one is skipped");
-    await assert.rejects(prs.unlinkPr(wiTask.id, "msazure", 501), /linked to the work item in Azure DevOps/);
+    await assert.rejects(prs.unlinkPr(wiDomain.id, "msazure", 501), /linked to the work item in Azure DevOps/);
 
     // ---- refreshing: state, checks and comments ----
     raws.get(501).status = "completed";
     raws.get(501).closedDate = iso(0);
     const before = { ...calls };
-    const one = prs.syncTaskPrs(task.id, { detail: true });
-    const two = prs.syncTaskPrs(task.id, { detail: true });
-    assert.equal(one, two, "one pass per task at a time");
+    const one = prs.syncDomainPrs(domain.id, { detail: true });
+    const two = prs.syncDomainPrs(domain.id, { detail: true });
+    assert.equal(one, two, "one pass per domain at a time");
     await one;
-    rows = await store.listTaskPrs(task.id);
+    rows = await store.listDomainPrs(domain.id);
     const pr201 = rows.find((r) => r.prId === 201);
     assert.deepEqual(pr201.checks, checksResult);
     assert.equal(pr201.unresolved, 3);
     assert.ok(calls.checks > before.checks);
-    await prs.syncTaskPrs(wiTask.id, { detail: true });
-    wiRows = await store.listTaskPrs(wiTask.id);
+    await prs.syncDomainPrs(wiDomain.id, { detail: true });
+    wiRows = await store.listDomainPrs(wiDomain.id);
     assert.equal(wiRows[0].snapshot.status, "completed");
     assert.equal(wiRows[0].checks, null, "checks are read for open PRs only");
     raws.delete(201);
-    await prs.syncTaskPrs(task.id);
-    assert.equal((await store.listTaskPrs(task.id)).find((r) => r.prId === 201).error, "Not found in Azure DevOps anymore.");
+    await prs.syncDomainPrs(domain.id);
+    assert.equal((await store.listDomainPrs(domain.id)).find((r) => r.prId === 201).error, "Not found in Azure DevOps anymore.");
 
     // ---- a sync also checks the branch each worker is on now (workers from before this feature) ----
-    const { task: older } = await store.createTask({ title: "Started before PR tracking" });
+    const { domain: older } = await store.createDomain({ title: "Started before PR tracking" });
     const olderDir = join(root, "older");
     folders.set(olderDir, { branch: "kjeong/backfill", remote: "https://dev.azure.com/msazure/Azure%20AppConfig/_git/Azconfig.GenevaActions" });
-    await store.insertWorker({ sessionId: "33333333-3333-4333-8333-333333333333", taskId: older.id, label: "older", cwd: olderDir, model: null, state: "idle", summary: "" });
+    await store.insertWorker({ sessionId: "33333333-3333-4333-8333-333333333333", domainId: older.id, label: "older", cwd: olderDir, model: null, state: "idle", summary: "" });
     addPr(701, { sourceRefName: "refs/heads/kjeong/backfill" });
-    await prs.syncTaskPrs(older.id);
-    assert.deepEqual((await store.listTaskPrs(older.id)).map((r) => [r.prId, r.source]), [[701, "branch"]]);
-    await store.deleteTask(older.id);
+    await prs.syncDomainPrs(older.id);
+    assert.deepEqual((await store.listDomainPrs(older.id)).map((r) => [r.prId, r.source]), [[701, "branch"]]);
+    await store.deleteDomain(older.id);
 
     // ---- the view starts a pass when it's due ----
     prs.PRS_LIMITS.freshMs = 0;
-    const view = await prs.taskPrsView(task.id);
+    const view = await prs.domainPrsView(domain.id);
     assert.equal(view.syncing, true);
     assert.ok(view.prs.length >= 5);
     await prs.prsIdle();
-    const after = await prs.taskPrsView(task.id, {});
+    const after = await prs.domainPrsView(domain.id, {});
     assert.ok(after.syncedAt);
     await prs.prsIdle();
     prs.PRS_LIMITS.freshMs = 60_000;
 
-    // ---- the background pass picks tasks that can have PRs ----
-    const { task: bare } = await store.createTask({ title: "No PRs at all" });
+    // ---- the background pass picks domains that can have PRs ----
+    const { domain: bare } = await store.createDomain({ title: "No PRs at all" });
     prs.resetPrs();
     const wiCalls = calls.workItem;
     await prs.prsTick();
-    assert.ok(calls.workItem > wiCalls, "the work item task was read");
+    assert.ok(calls.workItem > wiCalls, "the work item domain was read");
     const t1 = calls.getPr;
     await prs.prsTick();
     assert.equal(calls.getPr, t1, "and not again within the pass's interval");
-    assert.ok(!(await store.listTaskPrs(bare.id)).length);
+    assert.ok(!(await store.listDomainPrs(bare.id)).length);
 
-    // ---- Today carries each task's PRs ----
+    // ---- Today carries each domain's PRs ----
     const snap = await today.todaySnapshot();
-    assert.deepEqual(snap.tasks.find((t) => t.id === wiTask.id).prs.map((p) => p.prId), [501]);
-    assert.deepEqual(snap.tasks.find((t) => t.id === bare.id).prs, []);
+    assert.deepEqual(snap.domains.find((t) => t.id === wiDomain.id).prs.map((p) => p.prId), [501]);
+    assert.deepEqual(snap.domains.find((t) => t.id === bare.id).prs, []);
 
-    // ---- links removed in ADO come off the task, unless the app also found the PR another way ----
+    // ---- links removed in ADO come off the domain, unless the app also found the PR another way ----
     const wi2 = { ...wi, id: 2841125, title: "Pin upstream artifacts" };
-    const { task: wi2Task } = await store.createTask({ org: "msazure", workItem: wi2 });
+    const { domain: wi2Domain } = await store.createDomain({ org: "msazure", workItem: wi2 });
     addPr(601, { createdBy: OTHER });
     addPr(602, { createdBy: OTHER });
-    await prs.linkFromUser(wi2Task.id, webUrl(602));
+    await prs.linkFromUser(wi2Domain.id, webUrl(602));
     const links2 = (ids) => workItems.set(2841125, { item: { ...wi2, org: "msazure", parentId: null }, prs: ids.map((prId) => ({ projectId: "proj-guid", repoId: "repo-guid", prId })) });
     links2([601, 602]);
-    await prs.syncTaskPrs(wi2Task.id);
-    const wi2Rows = async () => (await store.listTaskPrs(wi2Task.id)).map((r) => [r.prId, r.source]);
+    await prs.syncDomainPrs(wi2Domain.id);
+    const wi2Rows = async () => (await store.listDomainPrs(wi2Domain.id)).map((r) => [r.prId, r.source]);
     assert.deepEqual(await wi2Rows(), [[602, "workitem"], [601, "workitem"]], "ADO's link outranks yours while it lasts");
-    await assert.rejects(prs.unlinkPr(wi2Task.id, "msazure", 602), /linked to the work item/);
+    await assert.rejects(prs.unlinkPr(wi2Domain.id, "msazure", 602), /linked to the work item/);
     links2([]);
-    await prs.syncTaskPrs(wi2Task.id);
+    await prs.syncDomainPrs(wi2Domain.id);
     assert.deepEqual(await wi2Rows(), [[602, "user"]], "ADO dropped both: 601 goes, 602 is yours again");
-    assert.ok((await eventsOf(wi2Task.id)).some((t) => /PR 601 is no longer linked to .*work item, so it was unlinked/.test(t)));
-    await prs.unlinkPr(wi2Task.id, "msazure", 602);
+    assert.ok((await eventsOf(wi2Domain.id)).some((t) => /PR 601 is no longer linked to .*work item, so it was unlinked/.test(t)));
+    await prs.unlinkPr(wi2Domain.id, "msazure", 602);
     links2([601]);
-    await prs.syncTaskPrs(wi2Task.id);
+    await prs.syncDomainPrs(wi2Domain.id);
     assert.deepEqual(await wi2Rows(), [[601, "workitem"]], "ADO linking it again brings it back");
-    await store.deleteTask(wi2Task.id);
+    await store.deleteDomain(wi2Domain.id);
 
-    // ---- removing a task drops its links and records its PRs in task.json ----
-    await store.deleteTask(wiTask.id);
-    assert.deepEqual(await store.listTaskPrs(wiTask.id, { includeHidden: true }), []);
-    const record = JSON.parse(readFileSync(join(store.taskDir(wiTask.id), "task.json"), "utf8"));
+    // ---- removing a domain drops its links and records its PRs in domain.json ----
+    await store.deleteDomain(wiDomain.id);
+    assert.deepEqual(await store.listDomainPrs(wiDomain.id, { includeHidden: true }), []);
+    const record = JSON.parse(readFileSync(join(store.domainDir(wiDomain.id), "domain.json"), "utf8"));
     assert.deepEqual(record.pullRequests.map((p) => [p.id, p.status]), [[501, "completed"]]);
-    await store.deleteTask(task.id);
-    assert.deepEqual(await store.listTaskBranches(task.id), []);
-    assert.ok(existsSync(store.artifactsDir(task.id)));
+    await store.deleteDomain(domain.id);
+    assert.deepEqual(await store.listDomainBranches(domain.id), []);
+    assert.ok(existsSync(store.artifactsDir(domain.id)));
 
     await prs.stopPrsRunner();
     console.log("jarvis-prs harness: ok");

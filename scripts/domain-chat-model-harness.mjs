@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-const m = await import("../web/taskChatModel.js");
+const m = await import("../web/domainChatModel.js");
 
 const cmd = (name, over = {}) => ({
     name,
@@ -156,4 +156,4 @@ assert.deepEqual(
     assert.equal(m.pendingShown(m.withTurn(transcript, seen), { text: "Go", at: sentAt }), false);
 }
 
-console.log("task-chat-model harness: ok");
+console.log("domain-chat-model harness: ok");

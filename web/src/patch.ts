@@ -1,6 +1,6 @@
 // Patch a container to new HTML, keeping every node that didn't change.
 //
-// Polling views (Today, the Lead, a task's chat) used to replace innerHTML on
+// Polling views (Today, the Lead, a domain's chat) used to replace innerHTML on
 // every change. That rebuilds the whole subtree, so the browser restyles,
 // re-lays out and repaints all of it, and hover, text selection and inner
 // scroll positions reset each time. Patching touches only what differs.

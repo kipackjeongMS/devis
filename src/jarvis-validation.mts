@@ -1,13 +1,13 @@
-// A Jarvis task's validation: the pipeline chains a task owns that prove its change works.
+// A Jarvis domain's validation: the pipeline chains a domain owns that prove its change works.
 //
-// A task keeps a flat list of chains, each with a purpose (when to use it), shared by all of
+// A domain keeps a flat list of chains, each with a purpose (when to use it), shared by all of
 // its workers. Each is an ordinary pipeline chain (same canvas, same runner) with an owner,
-// and goes when the task does. A worker or the Lead proposes a new chain or a revision of one
+// and goes when the domain does. A worker or the Lead proposes a new chain or a revision of one
 // (see jarvis-validation-agent.mts for what the app checks); nothing changes until the user
 // accepts. Chains run side by side, and one chain can run more than once at a time: every run
 // is labeled with who started it (its trigger) and whose code it builds (its target, for
 // blocks that follow whoever runs the chain). A chain that deploys runs one at a time; a run
-// asked for while it's busy waits in the chain's queue, and so does one past the task's cap.
+// asked for while it's busy waits in the chain's queue, and so does one past the domain's cap.
 // Runs report back here: a History event and a status line each, Needs you when one fails,
 // and whoever ran it (or whose code it built) hears what failed when the user allows it.
 
@@ -22,7 +22,7 @@ import {
     getChain,
     getRun,
     listChains,
-    orphanedTaskChains,
+    orphanedDomainChains,
     registerRunGuard,
     requestRunCancel,
     saveChain,
@@ -53,26 +53,26 @@ import { readConfig } from "./config.mjs";
 import {
     JarvisError,
     asJarvisId,
-    describeTask,
+    describeDomain,
     getMeta,
-    getTask,
+    getDomain,
     jarvisDb,
-    listTaskBranches,
-    listTaskPrs,
-    listTasks,
+    listDomainBranches,
+    listDomainPrs,
+    listDomains,
     listWorkers,
     recordEvent,
     setMeta,
-    type JarvisTask,
+    type JarvisDomain,
     type JarvisWorker,
-    type TaskPr,
+    type DomainPr,
 } from "./jarvis-store.mjs";
 import { postStatus } from "./jarvis-status.mjs";
 import { FORMER_LEAD_NAME, LEAD_NAME } from "./brand.mjs";
 
 // ---- runtime ---------------------------------------------------------------------------
 
-/** Azure DevOps reads and the task's workers, swappable for tests. */
+/** Azure DevOps reads and the domain's workers, swappable for tests. */
 export interface ValidationRuntime {
     buildFailures: typeof getBuildFailures;
     /** Compiles a pipeline with a block's overrides, to check repository branches before they're saved. */
@@ -82,7 +82,7 @@ export interface ValidationRuntime {
     messageWorker(sessionId: string, text: string): Promise<unknown>;
     workerBusy(sessionId: string): Promise<boolean>;
     /** The branches a worker has checked out, read when a run that builds its code is asked for. */
-    workerBranches(sessionId: string, taskId: string): Promise<RunnerBranch[]>;
+    workerBranches(sessionId: string, domainId: string): Promise<RunnerBranch[]>;
 }
 const ADO_RUNTIME: ValidationRuntime = {
     buildFailures: getBuildFailures,
@@ -90,7 +90,7 @@ const ADO_RUNTIME: ValidationRuntime = {
     branchExists,
     messageWorker: async (sessionId, text) => (await import("./jarvis-workers.mjs")).messageWorker(sessionId, text),
     workerBusy: async (sessionId) => (await import("./jarvis-workers.mjs")).workerLiveState(sessionId).busy,
-    workerBranches: async (sessionId, taskId) => (await import("./jarvis-prs.mjs")).workerBranches(sessionId, taskId),
+    workerBranches: async (sessionId, domainId) => (await import("./jarvis-prs.mjs")).workerBranches(sessionId, domainId),
 };
 let vrt: ValidationRuntime = ADO_RUNTIME;
 export function setValidationRuntime(overrides: Partial<ValidationRuntime> | null): void {
@@ -157,7 +157,7 @@ export interface Proposal {
 /** How many runs of a chain go at once: one when it deploys, else up to the cap ("auto"), or what the user set. */
 export type Concurrency = "auto" | "one" | "parallel";
 
-/** A run asked for while its chain (or the task) was busy, waiting its turn. */
+/** A run asked for while its chain (or the domain) was busy, waiting its turn. */
 export interface QueuedRun {
     id: string;
     trigger: RunTrigger;
@@ -169,7 +169,7 @@ type Evidence = Record<string, { reason: string; evidence: ValidationEvidence[];
 
 interface ChainMeta {
     chainId: string;
-    taskId: string;
+    domainId: string;
     purpose: string;
     concurrency: Concurrency;
     /** Workers may run it without asking the user (never for a chain that deploys). */
@@ -195,8 +195,8 @@ interface Notice {
     text: string;
 }
 
-interface TaskRow {
-    taskId: string;
+interface DomainRow {
+    domainId: string;
     notices: Notice[];
     autoAskedAt: string | null;
 }
@@ -236,7 +236,7 @@ export interface ValidationChainSummary {
     failures: ValidationRunSummary[];
 }
 
-/** What Today, the task card and the Lead show of a task's validation. */
+/** What Today, the domain card and the Lead show of a domain's validation. */
 export interface ValidationSummary {
     chains: ValidationChainSummary[];
     /** The run to headline: an unseen failure, else the newest running, else the newest. */
@@ -245,7 +245,7 @@ export interface ValidationSummary {
     queued: number;
     proposals: Array<{ id: string; by: string; at: string; blocks: number; name: string; chainId: string | null }>;
     failures: Array<ValidationRunSummary & { chainId: string; chain: string }>;
-    /** Why the task needs the user: proposals to review, or failed runs nobody has looked at. */
+    /** Why the domain needs the user: proposals to review, or failed runs nobody has looked at. */
     attention: "proposal" | "failed" | null;
     lastUsed: { by: string; kind: RunnerKind; at: string; chain: string } | null;
 }
@@ -258,8 +258,8 @@ const NAME_PREFIX = "Validation · ";
 const MAX_NOTICE = 6000;
 /** Runs of one chain at once, when it may run in parallel. */
 export const MAX_CHAIN_ACTIVE = 3;
-/** Runs of all a task's chains at once; more wait in their chain's queue. */
-export const MAX_TASK_ACTIVE = 6;
+/** Runs of all a domain's chains at once; more wait in their chain's queue. */
+export const MAX_DOMAIN_ACTIVE = 6;
 /** Runs waiting per chain. */
 export const MAX_QUEUE = 10;
 const MAX_CHAINS = 12;
@@ -278,8 +278,8 @@ async function db(): Promise<DatabaseSync> {
     const d = await jarvisDb();
     schemaReady ??= Promise.resolve().then(() => {
         d.exec(`
-            CREATE TABLE IF NOT EXISTS jarvis_task_validation (
-                task_id         TEXT PRIMARY KEY,
+            CREATE TABLE IF NOT EXISTS jarvis_domain_validation (
+                domain_id         TEXT PRIMARY KEY,
                 chain_id        TEXT,
                 proposal_json   TEXT,
                 evidence_json   TEXT,
@@ -295,7 +295,7 @@ async function db(): Promise<DatabaseSync> {
             );
             CREATE TABLE IF NOT EXISTS jarvis_validation_chains (
                 chain_id        TEXT PRIMARY KEY,
-                task_id         TEXT NOT NULL,
+                domain_id         TEXT NOT NULL,
                 purpose         TEXT NOT NULL DEFAULT '',
                 concurrency     TEXT NOT NULL DEFAULT 'auto',
                 workers_may_run INTEGER NOT NULL DEFAULT 0,
@@ -311,21 +311,21 @@ async function db(): Promise<DatabaseSync> {
                 created_at      TEXT NOT NULL,
                 updated_at      TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_validation_chains_task ON jarvis_validation_chains(task_id);
+            CREATE INDEX IF NOT EXISTS idx_validation_chains_domain ON jarvis_validation_chains(domain_id);
             CREATE TABLE IF NOT EXISTS jarvis_validation_proposals (
                 proposal_id     TEXT PRIMARY KEY,
-                task_id         TEXT NOT NULL,
+                domain_id         TEXT NOT NULL,
                 chain_id        TEXT,
                 proposal_json   TEXT NOT NULL,
                 created_at      TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_validation_proposals_task ON jarvis_validation_proposals(task_id);
+            CREATE INDEX IF NOT EXISTS idx_validation_proposals_domain ON jarvis_validation_proposals(domain_id);
         `);
         // The lead was called Jarvis: proposals it made then read as its name now.
         const was = `"by":${JSON.stringify(FORMER_LEAD_NAME)}`;
         const is = `"by":${JSON.stringify(LEAD_NAME)}`;
         d.prepare(
-            `UPDATE jarvis_task_validation SET
+            `UPDATE jarvis_domain_validation SET
                 accepted_by = CASE WHEN accepted_by = ? THEN ? ELSE accepted_by END,
                 proposal_json = replace(proposal_json, ?, ?),
                 evidence_json = replace(evidence_json, ?, ?)
@@ -353,26 +353,26 @@ const parse = <T,>(value: unknown, fallback: T): T => {
 };
 const str = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
-// A task used to have one chain and one proposal, kept on its task row. They move to the
-// per-chain and per-proposal tables once; the task row keeps only notices and the auto-ask.
+// A domain used to have one chain and one proposal, kept on its domain row. They move to the
+// per-chain and per-proposal tables once; the domain row keeps only notices and the auto-ask.
 function migrateSingleChain(d: DatabaseSync): void {
-    const rows = d.prepare("SELECT * FROM jarvis_task_validation WHERE chain_id IS NOT NULL OR proposal_json IS NOT NULL").all() as Raw[];
+    const rows = d.prepare("SELECT * FROM jarvis_domain_validation WHERE chain_id IS NOT NULL OR proposal_json IS NOT NULL").all() as Raw[];
     if (!rows.length) return;
     d.exec("BEGIN IMMEDIATE");
     try {
         for (const r of rows) {
-            const taskId = String(r.task_id);
-            const owned = d.prepare("SELECT id FROM pipeline_chains WHERE owner_task_id = ? ORDER BY created_at").all(taskId) as Raw[];
+            const domainId = String(r.domain_id);
+            const owned = d.prepare("SELECT id FROM pipeline_chains WHERE owner_domain_id = ? ORDER BY created_at").all(domainId) as Raw[];
             const chainId = str(owned.find((c) => c.id === r.chain_id)?.id) ?? str(owned[0]?.id);
             const at = str(r.updated_at) ?? now();
             if (chainId) {
                 d.prepare(
-                    `INSERT OR IGNORE INTO jarvis_validation_chains (chain_id, task_id, notify_worker, rerun_on_commit, evidence_json,
+                    `INSERT OR IGNORE INTO jarvis_validation_chains (chain_id, domain_id, notify_worker, rerun_on_commit, evidence_json,
                          accepted_at, accepted_by, acked_json, commits_json, position, created_at, updated_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
                 ).run(
                     chainId,
-                    taskId,
+                    domainId,
                     Number(r.notify_worker ?? 1) === 1 ? 1 : 0,
                     Number(r.rerun_on_commit ?? 0) === 1 ? 1 : 0,
                     str(r.evidence_json),
@@ -387,13 +387,13 @@ function migrateSingleChain(d: DatabaseSync): void {
             const proposal = parse<Proposal | null>(r.proposal_json, null);
             if (proposal?.id) {
                 d.prepare(
-                    "INSERT OR IGNORE INTO jarvis_validation_proposals (proposal_id, task_id, chain_id, proposal_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                ).run(proposal.id, taskId, chainId, JSON.stringify(proposal), proposal.at || at);
+                    "INSERT OR IGNORE INTO jarvis_validation_proposals (proposal_id, domain_id, chain_id, proposal_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                ).run(proposal.id, domainId, chainId, JSON.stringify(proposal), proposal.at || at);
             }
             d.prepare(
-                `UPDATE jarvis_task_validation SET chain_id = NULL, proposal_json = NULL, evidence_json = NULL, accepted_at = NULL,
-                     accepted_by = NULL, acked_run_id = NULL, commits_json = NULL WHERE task_id = ?`,
-            ).run(taskId);
+                `UPDATE jarvis_domain_validation SET chain_id = NULL, proposal_json = NULL, evidence_json = NULL, accepted_at = NULL,
+                     accepted_by = NULL, acked_run_id = NULL, commits_json = NULL WHERE domain_id = ?`,
+            ).run(domainId);
         }
         d.exec("COMMIT");
     } catch (error) {
@@ -402,38 +402,38 @@ function migrateSingleChain(d: DatabaseSync): void {
     }
 }
 
-// Every chain a task owns has a row here: one made elsewhere gets one, and a row whose chain
-// is gone (or isn't the task's) goes. A proposal revising a gone chain becomes a new one.
-function syncChains(d: DatabaseSync, taskId?: string): void {
+// Every chain a domain owns has a row here: one made elsewhere gets one, and a row whose chain
+// is gone (or isn't the domain's) goes. A proposal revising a gone chain becomes a new one.
+function syncChains(d: DatabaseSync, domainId?: string): void {
     const owned = (
-        taskId
-            ? d.prepare("SELECT id, owner_task_id, created_at FROM pipeline_chains WHERE owner_task_id = ?").all(taskId)
-            : d.prepare("SELECT id, owner_task_id, created_at FROM pipeline_chains WHERE owner_task_id IS NOT NULL").all()
+        domainId
+            ? d.prepare("SELECT id, owner_domain_id, created_at FROM pipeline_chains WHERE owner_domain_id = ?").all(domainId)
+            : d.prepare("SELECT id, owner_domain_id, created_at FROM pipeline_chains WHERE owner_domain_id IS NOT NULL").all()
     ) as Raw[];
     const insert = d.prepare(
-        `INSERT OR IGNORE INTO jarvis_validation_chains (chain_id, task_id, accepted_at, accepted_by, position, created_at, updated_at)
-         SELECT ?, ?, ?, 'you', COALESCE(MAX(position), -1) + 1, ?, ? FROM jarvis_validation_chains WHERE task_id = ?`,
+        `INSERT OR IGNORE INTO jarvis_validation_chains (chain_id, domain_id, accepted_at, accepted_by, position, created_at, updated_at)
+         SELECT ?, ?, ?, 'you', COALESCE(MAX(position), -1) + 1, ?, ? FROM jarvis_validation_chains WHERE domain_id = ?`,
     );
     for (const c of owned) {
         const at = String(c.created_at);
-        insert.run(String(c.id), String(c.owner_task_id), at, at, now(), String(c.owner_task_id));
+        insert.run(String(c.id), String(c.owner_domain_id), at, at, now(), String(c.owner_domain_id));
     }
-    const scope = taskId ? " AND jarvis_validation_chains.task_id = ?" : "";
+    const scope = domainId ? " AND jarvis_validation_chains.domain_id = ?" : "";
     d.prepare(
         `DELETE FROM jarvis_validation_chains WHERE NOT EXISTS (
-             SELECT 1 FROM pipeline_chains c WHERE c.id = jarvis_validation_chains.chain_id AND c.owner_task_id = jarvis_validation_chains.task_id
+             SELECT 1 FROM pipeline_chains c WHERE c.id = jarvis_validation_chains.chain_id AND c.owner_domain_id = jarvis_validation_chains.domain_id
          )${scope}`,
-    ).run(...(taskId ? [taskId] : []));
+    ).run(...(domainId ? [domainId] : []));
     d.prepare(
         `UPDATE jarvis_validation_proposals SET chain_id = NULL WHERE chain_id IS NOT NULL AND NOT EXISTS (
              SELECT 1 FROM jarvis_validation_chains m WHERE m.chain_id = jarvis_validation_proposals.chain_id
-         )${taskId ? " AND jarvis_validation_proposals.task_id = ?" : ""}`,
-    ).run(...(taskId ? [taskId] : []));
+         )${domainId ? " AND jarvis_validation_proposals.domain_id = ?" : ""}`,
+    ).run(...(domainId ? [domainId] : []));
 }
 
-async function ready(taskId?: string): Promise<DatabaseSync> {
+async function ready(domainId?: string): Promise<DatabaseSync> {
     const d = await db();
-    syncChains(d, taskId);
+    syncChains(d, domainId);
     return d;
 }
 
@@ -443,7 +443,7 @@ function toMeta(r: Raw): ChainMeta {
     const concurrency = String(r.concurrency) as Concurrency;
     return {
         chainId: String(r.chain_id),
-        taskId: String(r.task_id),
+        domainId: String(r.domain_id),
         purpose: String(r.purpose ?? ""),
         concurrency: CONCURRENCY.has(concurrency) ? concurrency : "auto",
         workersMayRun: Number(r.workers_may_run) === 1,
@@ -462,7 +462,7 @@ function toMeta(r: Raw): ChainMeta {
 
 function putMeta(d: DatabaseSync, m: ChainMeta): void {
     d.prepare(
-        `INSERT INTO jarvis_validation_chains (chain_id, task_id, purpose, concurrency, workers_may_run, notify_worker, rerun_on_commit,
+        `INSERT INTO jarvis_validation_chains (chain_id, domain_id, purpose, concurrency, workers_may_run, notify_worker, rerun_on_commit,
              evidence_json, accepted_at, accepted_by, acked_json, commits_json, queue_json, position, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(chain_id) DO UPDATE SET purpose = excluded.purpose, concurrency = excluded.concurrency,
@@ -472,7 +472,7 @@ function putMeta(d: DatabaseSync, m: ChainMeta): void {
              position = excluded.position, updated_at = excluded.updated_at`,
     ).run(
         m.chainId,
-        m.taskId,
+        m.domainId,
         m.purpose,
         m.concurrency,
         m.workersMayRun ? 1 : 0,
@@ -490,13 +490,13 @@ function putMeta(d: DatabaseSync, m: ChainMeta): void {
     );
 }
 
-/** A new chain's row, last in the task's list. */
-function newMeta(d: DatabaseSync, chainId: string, taskId: string, fields: Partial<ChainMeta> = {}): ChainMeta {
-    const last = d.prepare("SELECT MAX(position) AS p FROM jarvis_validation_chains WHERE task_id = ?").get(taskId) as Raw | undefined;
+/** A new chain's row, last in the domain's list. */
+function newMeta(d: DatabaseSync, chainId: string, domainId: string, fields: Partial<ChainMeta> = {}): ChainMeta {
+    const last = d.prepare("SELECT MAX(position) AS p FROM jarvis_validation_chains WHERE domain_id = ?").get(domainId) as Raw | undefined;
     const at = now();
     const meta: ChainMeta = {
         chainId,
-        taskId,
+        domainId,
         purpose: "",
         concurrency: "auto",
         workersMayRun: false,
@@ -556,21 +556,21 @@ function capNotices(list: Notice[]): Notice[] {
     return out.reverse();
 }
 
-async function readTaskRow(taskId: string): Promise<TaskRow> {
-    const r = (await db()).prepare("SELECT pending_notice, auto_asked_at FROM jarvis_task_validation WHERE task_id = ?").get(taskId) as Raw | undefined;
-    return { taskId, notices: readNotices(r?.pending_notice), autoAskedAt: str(r?.auto_asked_at) };
+async function readDomainRow(domainId: string): Promise<DomainRow> {
+    const r = (await db()).prepare("SELECT pending_notice, auto_asked_at FROM jarvis_domain_validation WHERE domain_id = ?").get(domainId) as Raw | undefined;
+    return { domainId, notices: readNotices(r?.pending_notice), autoAskedAt: str(r?.auto_asked_at) };
 }
 
-async function updateTaskRow(taskId: string, change: (row: TaskRow) => void): Promise<void> {
+async function updateDomainRow(domainId: string, change: (row: DomainRow) => void): Promise<void> {
     const d = await db();
-    const r = d.prepare("SELECT pending_notice, auto_asked_at FROM jarvis_task_validation WHERE task_id = ?").get(taskId) as Raw | undefined;
-    const row: TaskRow = { taskId, notices: readNotices(r?.pending_notice), autoAskedAt: str(r?.auto_asked_at) };
+    const r = d.prepare("SELECT pending_notice, auto_asked_at FROM jarvis_domain_validation WHERE domain_id = ?").get(domainId) as Raw | undefined;
+    const row: DomainRow = { domainId, notices: readNotices(r?.pending_notice), autoAskedAt: str(r?.auto_asked_at) };
     change(row);
     d.prepare(
-        `INSERT INTO jarvis_task_validation (task_id, pending_notice, auto_asked_at, updated_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(task_id) DO UPDATE SET pending_notice = excluded.pending_notice, auto_asked_at = excluded.auto_asked_at,
+        `INSERT INTO jarvis_domain_validation (domain_id, pending_notice, auto_asked_at, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(domain_id) DO UPDATE SET pending_notice = excluded.pending_notice, auto_asked_at = excluded.auto_asked_at,
              updated_at = excluded.updated_at`,
-    ).run(taskId, row.notices.length ? JSON.stringify(capNotices(row.notices)) : null, row.autoAskedAt, now());
+    ).run(domainId, row.notices.length ? JSON.stringify(capNotices(row.notices)) : null, row.autoAskedAt, now());
 }
 
 function toProposal(r: Raw): Proposal | null {
@@ -581,25 +581,25 @@ function toProposal(r: Raw): Proposal | null {
     return { ...rest, id: String(r.proposal_id), ...(chainId ? { chainId } : {}) };
 }
 
-async function listProposals(taskId: string): Promise<Proposal[]> {
-    const d = await ready(taskId);
-    const rows = d.prepare("SELECT * FROM jarvis_validation_proposals WHERE task_id = ? ORDER BY created_at, rowid").all(taskId) as Raw[];
+async function listProposals(domainId: string): Promise<Proposal[]> {
+    const d = await ready(domainId);
+    const rows = d.prepare("SELECT * FROM jarvis_validation_proposals WHERE domain_id = ? ORDER BY created_at, rowid").all(domainId) as Raw[];
     return rows.map(toProposal).filter((p): p is Proposal => !!p);
 }
 
-async function requireTask(value: unknown): Promise<JarvisTask> {
+async function requireDomain(value: unknown): Promise<JarvisDomain> {
     const id = asJarvisId(value);
-    const task = id ? await getTask(id) : null;
-    if (!task) throw new JarvisError("Task not found.", 404);
-    return task;
+    const domain = id ? await getDomain(id) : null;
+    if (!domain) throw new JarvisError("Domain not found.", 404);
+    return domain;
 }
 
-function requireOpen(task: JarvisTask): void {
-    if (task.status === "done") throw new JarvisError("The task is done. Reopen it to change its validation.", 409);
+function requireOpen(domain: JarvisDomain): void {
+    if (domain.status === "done") throw new JarvisError("The domain is done. Reopen it to change its validation.", 409);
 }
 
-/** The first chain is "Validation · <task>"; later ones are numbered. */
-const chainName = (task: JarvisTask, count = 0) => `${NAME_PREFIX}${task.title}`.slice(0, 110) + (count ? ` (${count + 1})` : "");
+/** The first chain is "Validation · <domain>"; later ones are numbered. */
+const chainName = (domain: JarvisDomain, count = 0) => `${NAME_PREFIX}${domain.title}`.slice(0, 110) + (count ? ` (${count + 1})` : "");
 const blockKey = (n: { org: string; project: string; definitionId: number }) =>
     `${n.org.toLowerCase()}/${n.project.toLowerCase()}/${n.definitionId}`;
 const cleanText = (value: unknown, max: number): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
@@ -619,23 +619,23 @@ interface Loaded {
     runs: RunRow[];
 }
 
-/** The task's chains in the user's order, each with its newest runs. */
-async function loadChains(taskId: string, runs = RUNS_SHOWN, history: "all" | "validation" = "all"): Promise<Loaded[]> {
-    const d = await ready(taskId);
-    const metas = (d.prepare("SELECT * FROM jarvis_validation_chains WHERE task_id = ? ORDER BY position, created_at").all(taskId) as Raw[]).map(toMeta);
+/** The domain's chains in the user's order, each with its newest runs. */
+async function loadChains(domainId: string, runs = RUNS_SHOWN, history: "all" | "validation" = "all"): Promise<Loaded[]> {
+    const d = await ready(domainId);
+    const metas = (d.prepare("SELECT * FROM jarvis_validation_chains WHERE domain_id = ? ORDER BY position, created_at").all(domainId) as Raw[]).map(toMeta);
     const out: Loaded[] = [];
     for (const meta of metas) {
         const chain = await getChain(meta.chainId);
-        if (!chain || chain.ownerTaskId !== taskId) continue;
+        if (!chain || chain.ownerDomainId !== domainId) continue;
         out.push({ chain, meta, runs: runs ? await chainRuns(chain.id, runs, history) : [] });
     }
     return out;
 }
 
-async function loadChain(taskId: string, chainIdValue: unknown, runs = RUNS_SHOWN): Promise<Loaded> {
+async function loadChain(domainId: string, chainIdValue: unknown, runs = RUNS_SHOWN): Promise<Loaded> {
     const chainId = typeof chainIdValue === "string" ? chainIdValue : "";
-    const found = (await loadChains(taskId, 0)).find((l) => l.chain.id === chainId);
-    if (!found) throw new JarvisError("That validation chain isn't on this task anymore.", 404);
+    const found = (await loadChains(domainId, 0)).find((l) => l.chain.id === chainId);
+    if (!found) throw new JarvisError("That validation chain isn't on this domain anymore.", 404);
     if (runs) found.runs = await chainRuns(chainId, runs);
     return found;
 }
@@ -647,13 +647,13 @@ async function liveRuns(chainId: string): Promise<RunRow[]> {
     return (await Promise.all(ids.map((r) => getRun(String(r.run_id))))).filter((r): r is RunRow => !!r);
 }
 
-async function taskActiveCount(taskId: string): Promise<number> {
+async function domainActiveCount(domainId: string): Promise<number> {
     const r = (await db())
         .prepare(
             `SELECT COUNT(*) AS n FROM pipeline_runs r JOIN pipeline_chains c ON c.id = r.chain_id
-             WHERE c.owner_task_id = ? AND r.status = 'running'`,
+             WHERE c.owner_domain_id = ? AND r.status = 'running'`,
         )
-        .get(taskId) as Raw;
+        .get(domainId) as Raw;
     return Number(r.n);
 }
 
@@ -802,23 +802,23 @@ function summarize(loaded: Loaded[], proposals: Proposal[]): ValidationSummary |
     };
 }
 
-export async function validationSummary(taskId: string): Promise<ValidationSummary | null> {
-    const loaded = await loadChains(taskId, RUNS_SHOWN, "validation");
-    return summarize(loaded, await listProposals(taskId));
+export async function validationSummary(domainId: string): Promise<ValidationSummary | null> {
+    const loaded = await loadChains(domainId, RUNS_SHOWN, "validation");
+    return summarize(loaded, await listProposals(domainId));
 }
 
-/** Summaries for many tasks at once, for Today. */
-export async function validationSummaries(taskIds: string[]): Promise<Map<string, ValidationSummary>> {
+/** Summaries for many domains at once, for Today. */
+export async function validationSummaries(domainIds: string[]): Promise<Map<string, ValidationSummary>> {
     const out = new Map<string, ValidationSummary>();
     const d = await ready();
     const withAny = new Set(
         (
             d
-                .prepare("SELECT task_id FROM jarvis_validation_chains UNION SELECT task_id FROM jarvis_validation_proposals")
+                .prepare("SELECT domain_id FROM jarvis_validation_chains UNION SELECT domain_id FROM jarvis_validation_proposals")
                 .all() as Raw[]
-        ).map((r) => String(r.task_id)),
+        ).map((r) => String(r.domain_id)),
     );
-    for (const id of taskIds) {
+    for (const id of domainIds) {
         if (!withAny.has(id)) continue;
         const summary = await validationSummary(id);
         if (summary) out.set(id, summary);
@@ -854,10 +854,10 @@ function describeRun(name: string, run: RunRow): string {
 
 const possessive = (label: string) => (label === "You" ? "your" : label.endsWith("s") ? `${label}'` : `${label}'s`);
 
-function waitingFor(position: number, active: RunRow[], taskFull: boolean): string {
+function waitingFor(position: number, active: RunRow[], domainFull: boolean): string {
     if (position > 1) return `Behind ${position - 1} earlier ${position === 2 ? "request" : "requests"}`;
     if (active.length) return `Waiting for ${active[0].trigger ? possessive(active[0].trigger.label) : "the current"} run to finish`;
-    if (taskFull) return `Waiting: the task has ${MAX_TASK_ACTIVE} runs going`;
+    if (domainFull) return `Waiting: the domain has ${MAX_DOMAIN_ACTIVE} runs going`;
     return "Starting next";
 }
 
@@ -934,17 +934,17 @@ export interface TargetChoice {
 }
 
 export interface ValidationView {
-    taskId: string;
-    taskStatus: string;
+    domainId: string;
+    domainStatus: string;
     chains: ValidationChainView[];
     proposals: Array<Omit<Proposal, "name" | "chainId"> & { name: string; chainId: string | null }>;
     autoPropose: boolean;
-    /** The task's PRs a block can follow. */
+    /** The domain's PRs a block can follow. */
     prs: Array<{ org: string; prId: number; title: string; sourceRef: string; status: string }>;
-    /** Saved chains (not owned by a task) that can be copied in. */
+    /** Saved chains (not owned by a domain) that can be copied in. */
     templates: Array<{ id: string; name: string; nodeCount: number }>;
     targets: TargetChoice[];
-    limits: { perChain: number; perTask: number; queue: number; chains: number };
+    limits: { perChain: number; perDomain: number; queue: number; chains: number };
     running: number;
     summary: ValidationSummary | null;
 }
@@ -976,17 +976,17 @@ function runView(run: RunRow, meta: ChainMeta): RunView {
     };
 }
 
-export async function validationView(taskIdValue: unknown): Promise<ValidationView> {
-    const task = await requireTask(taskIdValue);
+export async function validationView(domainIdValue: unknown): Promise<ValidationView> {
+    const domain = await requireDomain(domainIdValue);
     const [loaded, proposals, prs, all, workers, branches] = await Promise.all([
-        loadChains(task.id, RUNS_SHOWN, "validation"),
-        listProposals(task.id),
-        listTaskPrs(task.id),
+        loadChains(domain.id, RUNS_SHOWN, "validation"),
+        listProposals(domain.id),
+        listDomainPrs(domain.id),
         listChains(),
-        listWorkers(task.id),
-        listTaskBranches(task.id),
+        listWorkers(domain.id),
+        listDomainBranches(domain.id),
     ]);
-    const taskActive = await taskActiveCount(task.id);
+    const domainActive = await domainActiveCount(domain.id);
     const chains: ValidationChainView[] = [];
     for (const l of loaded) {
         const { chain, meta, runs } = l;
@@ -1009,7 +1009,7 @@ export async function validationView(taskIdValue: unknown): Promise<ValidationVi
             acceptedBy: meta.acceptedBy,
             evidence: meta.evidence,
             runs: runs.map((r) => runView(r, meta)),
-            queue: meta.queue.map((q, i) => ({ ...q, position: i + 1, waitingFor: waitingFor(i + 1, active, taskActive >= MAX_TASK_ACTIVE) })),
+            queue: meta.queue.map((q, i) => ({ ...q, position: i + 1, waitingFor: waitingFor(i + 1, active, domainActive >= MAX_DOMAIN_ACTIVE) })),
             latest: latestPerRunner(runs).map(({ runner, run }) => ({
                 key: runner.key,
                 label: runner.label,
@@ -1023,21 +1023,21 @@ export async function validationView(taskIdValue: unknown): Promise<ValidationVi
         });
     }
     return {
-        taskId: task.id,
-        taskStatus: task.status,
+        domainId: domain.id,
+        domainStatus: domain.status,
         chains,
         proposals: proposals.map((p) => ({ ...p, name: proposalName(p, loaded), chainId: p.chainId ?? null })),
         autoPropose: await autoProposeOn(),
         prs: followablePrs(prs),
         templates: all.filter((c) => !c.owner && c.nodeCount).map((c) => ({ id: c.id, name: c.name, nodeCount: c.nodeCount })),
         targets: targetChoices(workers, branches, prs),
-        limits: { perChain: MAX_CHAIN_ACTIVE, perTask: MAX_TASK_ACTIVE, queue: MAX_QUEUE, chains: MAX_CHAINS },
-        running: taskActive,
+        limits: { perChain: MAX_CHAIN_ACTIVE, perDomain: MAX_DOMAIN_ACTIVE, queue: MAX_QUEUE, chains: MAX_CHAINS },
+        running: domainActive,
         summary: summarize(loaded, proposals),
     };
 }
 
-function followablePrs(prs: TaskPr[]) {
+function followablePrs(prs: DomainPr[]) {
     return prs
         .filter((p) => p.snapshot && !p.hidden)
         .map((p) => ({ org: p.org, prId: p.prId, title: p.snapshot!.title, sourceRef: p.snapshot!.sourceRef, status: p.snapshot!.status }));
@@ -1045,7 +1045,7 @@ function followablePrs(prs: TaskPr[]) {
 
 const shortRef = (ref: string) => ref.replace(/^refs\/heads\//, "");
 
-function targetChoices(workers: JarvisWorker[], branches: Awaited<ReturnType<typeof listTaskBranches>>, prs: TaskPr[]): TargetChoice[] {
+function targetChoices(workers: JarvisWorker[], branches: Awaited<ReturnType<typeof listDomainBranches>>, prs: DomainPr[]): TargetChoice[] {
     const out: TargetChoice[] = [];
     for (const w of [...workers].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
         const newest = new Map<string, string>();
@@ -1077,29 +1077,29 @@ function targetChoices(workers: JarvisWorker[], branches: Awaited<ReturnType<typ
  * checked-out branches now; "pr:<org>/<prId>" builds the PR's source branch when each block
  * queues. Empty means none (fine for a chain that doesn't follow its runner).
  */
-export async function resolveTarget(taskIdValue: unknown, spec: unknown): Promise<RunTarget | null> {
-    const task = await requireTask(taskIdValue);
+export async function resolveTarget(domainIdValue: unknown, spec: unknown): Promise<RunTarget | null> {
+    const domain = await requireDomain(domainIdValue);
     if (spec === undefined || spec === null || spec === "") return null;
     if (typeof spec === "string" && spec.startsWith("worker:")) {
         const sessionId = spec.slice("worker:".length);
-        const worker = (await listWorkers(task.id)).find((w) => w.sessionId === sessionId);
-        if (!worker) throw new JarvisError("That worker isn't on this task anymore.", 404);
-        return { label: worker.label, sessionId: worker.sessionId, branches: await vrt.workerBranches(worker.sessionId, task.id) };
+        const worker = (await listWorkers(domain.id)).find((w) => w.sessionId === sessionId);
+        if (!worker) throw new JarvisError("That worker isn't on this domain anymore.", 404);
+        return { label: worker.label, sessionId: worker.sessionId, branches: await vrt.workerBranches(worker.sessionId, domain.id) };
     }
     const m = typeof spec === "string" ? /^pr:([^/]+)\/(\d+)$/.exec(spec) : null;
     if (m) {
-        const pr = (await listTaskPrs(task.id, { includeHidden: true })).find(
+        const pr = (await listDomainPrs(domain.id, { includeHidden: true })).find(
             (p) => p.org.toLowerCase() === m[1].toLowerCase() && p.prId === Number(m[2]),
         );
-        if (!pr) throw new JarvisError(`PR ${m[2]} isn't linked to this task.`, 404);
+        if (!pr) throw new JarvisError(`PR ${m[2]} isn't linked to this domain.`, 404);
         return { label: `PR ${pr.prId}`, branches: [], pr: { org: pr.org, prId: pr.prId, ...(pr.snapshot?.repo ? { repo: pr.snapshot.repo } : {}) } };
     }
     throw new JarvisError("Pick whose code the run builds: a worker or a PR.", 400);
 }
 
 /** A worker's own code, for its "run my code". */
-export function workerTarget(taskId: string, sessionId: string): Promise<RunTarget | null> {
-    return resolveTarget(taskId, `worker:${sessionId}`);
+export function workerTarget(domainId: string, sessionId: string): Promise<RunTarget | null> {
+    return resolveTarget(domainId, `worker:${sessionId}`);
 }
 
 // ---- running ------------------------------------------------------------------------------
@@ -1122,16 +1122,16 @@ export interface RunRequest {
     target?: RunTarget | null;
 }
 
-// Starting and queuing for one task happen one at a time, so two requests can't both see
+// Starting and queuing for one domain happen one at a time, so two requests can't both see
 // room for one more run.
 const locks = new Map<string, Promise<unknown>>();
-function withTaskLock<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = locks.get(taskId) ?? Promise.resolve();
+function withDomainLock<T>(domainId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = locks.get(domainId) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(fn);
     const tail = next.catch(() => undefined);
-    locks.set(taskId, tail);
+    locks.set(domainId, tail);
     void tail.then(() => {
-        if (locks.get(taskId) === tail) locks.delete(taskId);
+        if (locks.get(domainId) === tail) locks.delete(domainId);
     });
     return next;
 }
@@ -1139,26 +1139,26 @@ function withTaskLock<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
 const isBusyError = (error: unknown) => error instanceof PipelineStoreError && error.status === 409 && /already/i.test(error.message);
 
 /**
- * Run some of a task's chains: each starts now when there's room (its own limit, the task's,
+ * Run some of a domain's chains: each starts now when there's room (its own limit, the domain's,
  * and nobody waiting ahead), else waits in its queue. Asking again for a run that's going or
  * waiting doesn't add another. Throws only when every chain was refused.
  */
-export async function runChains(taskIdValue: unknown, chainIdsValue: unknown, request: RunRequest): Promise<RunOutcome[]> {
-    const task = await requireTask(taskIdValue);
-    if (task.status !== "open") throw new JarvisError("The task is done. Reopen it to run its validation.", 409);
+export async function runChains(domainIdValue: unknown, chainIdsValue: unknown, request: RunRequest): Promise<RunOutcome[]> {
+    const domain = await requireDomain(domainIdValue);
+    if (domain.status !== "open") throw new JarvisError("The domain is done. Reopen it to run its validation.", 409);
     const ids = Array.isArray(chainIdsValue)
         ? [...new Set(chainIdsValue.filter((x): x is string => typeof x === "string" && !!x))]
         : typeof chainIdsValue === "string" && chainIdsValue
           ? [chainIdsValue]
           : [];
     if (!ids.length) throw new JarvisError("Pick a validation chain to run.", 400);
-    const outcomes = await withTaskLock(task.id, async () => {
-        const loaded = await loadChains(task.id, 0);
+    const outcomes = await withDomainLock(domain.id, async () => {
+        const loaded = await loadChains(domain.id, 0);
         const out: RunOutcome[] = [];
         for (const id of ids) {
             const l = loaded.find((x) => x.chain.id === id);
-            if (!l) out.push({ chainId: id, name: "", status: "refused", message: "That validation chain isn't on this task anymore." });
-            else out.push(await runOne(task, l, request));
+            if (!l) out.push({ chainId: id, name: "", status: "refused", message: "That validation chain isn't on this domain anymore." });
+            else out.push(await runOne(domain, l, request));
         }
         return out;
     });
@@ -1167,7 +1167,7 @@ export async function runChains(taskIdValue: unknown, chainIdsValue: unknown, re
     return outcomes;
 }
 
-async function runOne(task: JarvisTask, l: Loaded, request: RunRequest): Promise<RunOutcome> {
+async function runOne(domain: JarvisDomain, l: Loaded, request: RunRequest): Promise<RunOutcome> {
     const { chain, meta } = l;
     const base = { chainId: chain.id, name: chain.name };
     const refuse = (message: string): RunOutcome => ({ ...base, status: "refused", message });
@@ -1190,8 +1190,8 @@ async function runOne(task: JarvisTask, l: Loaded, request: RunRequest): Promise
         return { ...base, status: "already", queueId: q.id, position: waiting + 1, message: `"${chain.name}" is already waiting to run${whose}.` };
     }
     const max = maxActiveFor(runMode(meta, chain.graph));
-    const taskActive = await taskActiveCount(task.id);
-    if (live.length < max && taskActive < MAX_TASK_ACTIVE && !meta.queue.length) {
+    const domainActive = await domainActiveCount(domain.id);
+    if (live.length < max && domainActive < MAX_DOMAIN_ACTIVE && !meta.queue.length) {
         try {
             const run = await startChainRun(chain.id, { maxActive: max, trigger: request.trigger, ...(target ? { target } : {}) });
             return { ...base, status: "started", runId: run.runId, message: `"${chain.name}" started${whose}.` };
@@ -1202,32 +1202,32 @@ async function runOne(task: JarvisTask, l: Loaded, request: RunRequest): Promise
     if (meta.queue.length >= MAX_QUEUE) return refuse(`"${chain.name}" already has ${MAX_QUEUE} runs waiting. Try again once some have started.`);
     const entry: QueuedRun = { id: randomUUID(), trigger: request.trigger, target, at: now() };
     const saved = await updateMeta(chain.id, (m) => m.queue.push(entry));
-    if (!saved) return refuse("That validation chain isn't on this task anymore.");
+    if (!saved) return refuse("That validation chain isn't on this domain anymore.");
     const position = saved.queue.findIndex((q) => q.id === entry.id) + 1;
-    const why = waitingFor(position, await liveRuns(chain.id), (await taskActiveCount(task.id)) >= MAX_TASK_ACTIVE);
-    await recordEvent("task.validation", `${request.trigger.label} queued "${chain.name}"${whose} (${describeTask(task)}): ${why.toLowerCase()}`, {
-        taskId: task.id,
+    const why = waitingFor(position, await liveRuns(chain.id), (await domainActiveCount(domain.id)) >= MAX_DOMAIN_ACTIVE);
+    await recordEvent("domain.validation", `${request.trigger.label} queued "${chain.name}"${whose} (${describeDomain(domain)}): ${why.toLowerCase()}`, {
+        domainId: domain.id,
         sessionId: request.trigger.sessionId,
         ref: { chainId: chain.id },
     });
     return { ...base, status: "queued", queueId: entry.id, position, waitingFor: why, message: `"${chain.name}" is queued${whose}: ${why.toLowerCase()}.` };
 }
 
-/** Start what's waiting, oldest first, while there's room. A done task's queues are dropped. */
-export async function drainQueues(taskId: string): Promise<void> {
-    const started = await withTaskLock(taskId, async () => {
-        const loaded = (await loadChains(taskId, 0)).filter((l) => l.meta.queue.length);
+/** Start what's waiting, oldest first, while there's room. A done domain's queues are dropped. */
+export async function drainQueues(domainId: string): Promise<void> {
+    const started = await withDomainLock(domainId, async () => {
+        const loaded = (await loadChains(domainId, 0)).filter((l) => l.meta.queue.length);
         if (!loaded.length) return 0;
-        if ((await getTask(taskId))?.status !== "open") {
+        if ((await getDomain(domainId))?.status !== "open") {
             for (const l of loaded) await updateMeta(l.chain.id, (m) => (m.queue = []));
             return 0;
         }
-        let taskActive = await taskActiveCount(taskId);
+        let domainActive = await domainActiveCount(domainId);
         const entries = loaded.flatMap((l) => l.meta.queue.map((q) => ({ l, q }))).sort((a, b) => a.q.at.localeCompare(b.q.at));
         const blocked = new Set<string>();
         let count = 0;
         for (const { l, q } of entries) {
-            if (taskActive >= MAX_TASK_ACTIVE) break;
+            if (domainActive >= MAX_DOMAIN_ACTIVE) break;
             if (blocked.has(l.chain.id)) continue;
             const chain = await getChain(l.chain.id);
             if (!chain) continue;
@@ -1240,7 +1240,7 @@ export async function drainQueues(taskId: string): Promise<void> {
             if (!taken) continue;
             try {
                 await startChainRun(chain.id, { maxActive: max, trigger: q.trigger, ...(q.target ? { target: q.target } : {}) });
-                taskActive++;
+                domainActive++;
                 count++;
             } catch (error) {
                 if (isBusyError(error)) {
@@ -1252,12 +1252,12 @@ export async function drainQueues(taskId: string): Promise<void> {
                     continue;
                 }
                 const message = (error as Error).message;
-                await recordEvent("task.validation", `The queued run of "${chain.name}" for ${q.trigger.label} couldn't start: ${message}`, {
-                    taskId,
+                await recordEvent("domain.validation", `The queued run of "${chain.name}" for ${q.trigger.label} couldn't start: ${message}`, {
+                    domainId,
                     ref: { chainId: chain.id },
                 });
                 const to = q.trigger.sessionId ?? q.target?.sessionId ?? null;
-                if (to) await deliverNotice(taskId, `Your queued run of validation chain "${chain.name}" (chainId ${chain.id}) couldn't start: ${message}`, to);
+                if (to) await deliverNotice(domainId, `Your queued run of validation chain "${chain.name}" (chainId ${chain.id}) couldn't start: ${message}`, to);
             }
         }
         return count;
@@ -1265,13 +1265,13 @@ export async function drainQueues(taskId: string): Promise<void> {
     if (started) wakePipelineRunner();
 }
 
-/** Stop one run of one of the task's chains. */
-export async function stopRun(taskIdValue: unknown, runIdValue: unknown): Promise<boolean> {
-    const task = await requireTask(taskIdValue);
+/** Stop one run of one of the domain's chains. */
+export async function stopRun(domainIdValue: unknown, runIdValue: unknown): Promise<boolean> {
+    const domain = await requireDomain(domainIdValue);
     const run = typeof runIdValue === "string" ? await getRun(runIdValue) : null;
     if (!run) throw new JarvisError("That run is gone.", 404);
     const chain = await getChain(run.chainId);
-    if (chain?.ownerTaskId !== task.id) throw new JarvisError("That run isn't one of this task's.", 404);
+    if (chain?.ownerDomainId !== domain.id) throw new JarvisError("That run isn't one of this domain's.", 404);
     if (run.status !== "running") return false;
     await requestRunCancel(run.runId);
     wakePipelineRunner();
@@ -1279,18 +1279,18 @@ export async function stopRun(taskIdValue: unknown, runIdValue: unknown): Promis
 }
 
 /** Take a waiting run out of its chain's queue. */
-export async function cancelQueued(taskIdValue: unknown, chainIdValue: unknown, queueIdValue: unknown): Promise<boolean> {
-    const task = await requireTask(taskIdValue);
-    return withTaskLock(task.id, async () => {
-        const { chain } = await loadChain(task.id, chainIdValue, 0);
+export async function cancelQueued(domainIdValue: unknown, chainIdValue: unknown, queueIdValue: unknown): Promise<boolean> {
+    const domain = await requireDomain(domainIdValue);
+    return withDomainLock(domain.id, async () => {
+        const { chain } = await loadChain(domain.id, chainIdValue, 0);
         let removed: QueuedRun | undefined;
         await updateMeta(chain.id, (m) => {
             removed = m.queue.find((q) => q.id === queueIdValue);
             m.queue = m.queue.filter((q) => q.id !== queueIdValue);
         });
         if (!removed) return false;
-        await recordEvent("task.validation", `The queued run of "${chain.name}" for ${removed.trigger.label} was canceled (${describeTask(task)})`, {
-            taskId: task.id,
+        await recordEvent("domain.validation", `The queued run of "${chain.name}" for ${removed.trigger.label} was canceled (${describeDomain(domain)})`, {
+            domainId: domain.id,
             ref: { chainId: chain.id },
         });
         return true;
@@ -1298,39 +1298,39 @@ export async function cancelQueued(taskIdValue: unknown, chainIdValue: unknown, 
 }
 
 /**
- * How a run started from the Pipelines canvas goes: a user's own chain as before; a task's
+ * How a run started from the Pipelines canvas goes: a user's own chain as before; a domain's
  * chain under its limits, labeled as yours. Runs waiting for it come first.
  */
 export async function pipelineRunOptions(chainId: string): Promise<RunOptions> {
     const chain = await getChain(chainId);
-    if (!chain?.ownerTaskId) return {};
-    const d = await ready(chain.ownerTaskId);
+    if (!chain?.ownerDomainId) return {};
+    const d = await ready(chain.ownerDomainId);
     const r = d.prepare("SELECT * FROM jarvis_validation_chains WHERE chain_id = ?").get(chainId) as Raw | undefined;
     const meta = r ? toMeta(r) : null;
     if (meta?.queue.length) {
-        throw new PipelineStoreError(`${meta.queue.length === 1 ? "A run is" : `${meta.queue.length} runs are`} waiting for this chain. Run it from its task's Validation tab.`, 409);
+        throw new PipelineStoreError(`${meta.queue.length === 1 ? "A run is" : `${meta.queue.length} runs are`} waiting for this chain. Run it from its domain's Validation tab.`, 409);
     }
-    // Pipelines can't say whose code to build; the task's Validation tab asks.
+    // Pipelines can't say whose code to build; the domain's Validation tab asks.
     if (followsRunner(chain.graph)) {
-        throw new PipelineStoreError("This chain builds the branch of whoever runs it. Run it from its task's Validation tab, which asks whose code to build.", 409);
+        throw new PipelineStoreError("This chain builds the branch of whoever runs it. Run it from its domain's Validation tab, which asks whose code to build.", 409);
     }
-    if ((await taskActiveCount(chain.ownerTaskId)) >= MAX_TASK_ACTIVE) {
-        throw new PipelineStoreError(`This task already has ${MAX_TASK_ACTIVE} validation runs going. Wait for one to finish.`, 409);
+    if ((await domainActiveCount(chain.ownerDomainId)) >= MAX_DOMAIN_ACTIVE) {
+        throw new PipelineStoreError(`This domain already has ${MAX_DOMAIN_ACTIVE} validation runs going. Wait for one to finish.`, 409);
     }
     return { maxActive: maxActiveFor(runMode(meta ?? { concurrency: "auto" }, chain.graph)), trigger: YOU };
 }
 
 // ---- lifecycle ------------------------------------------------------------------------------
 
-/** Add a chain to the task: a copy of a saved chain, or an empty one to build in Pipelines. */
+/** Add a chain to the domain: a copy of a saved chain, or an empty one to build in Pipelines. */
 export async function attachChain(
-    taskIdValue: unknown,
+    domainIdValue: unknown,
     options: { from?: unknown; name?: unknown; purpose?: unknown } = {},
 ): Promise<ChainRow> {
-    const task = await requireTask(taskIdValue);
-    requireOpen(task);
-    const existing = await loadChains(task.id, 0);
-    if (existing.length >= MAX_CHAINS) throw new JarvisError(`A task can have up to ${MAX_CHAINS} validation chains.`, 409);
+    const domain = await requireDomain(domainIdValue);
+    requireOpen(domain);
+    const existing = await loadChains(domain.id, 0);
+    if (existing.length >= MAX_CHAINS) throw new JarvisError(`A domain can have up to ${MAX_CHAINS} validation chains.`, 409);
     let graph: ChainGraph = { nodes: [], edges: [] };
     let fromName = "";
     if (typeof options.from === "string" && options.from) {
@@ -1339,19 +1339,19 @@ export async function attachChain(
         graph = JSON.parse(JSON.stringify(source.graph)) as ChainGraph;
         fromName = source.name;
     }
-    const name = cleanText(options.name, 120) || fromName || chainName(task, existing.length);
-    const chain = await saveChain({ name, graph, ownerTaskId: task.id }).catch((e) => {
+    const name = cleanText(options.name, 120) || fromName || chainName(domain, existing.length);
+    const chain = await saveChain({ name, graph, ownerDomainId: domain.id }).catch((e) => {
         throw storeError(e);
     });
-    newMeta(await db(), chain.id, task.id, { purpose: cleanText(options.purpose, MAX_PURPOSE) });
-    await recordEvent("task.validation", `Validation chain "${chain.name}" added to ${describeTask(task)}`, { taskId: task.id, ref: { chainId: chain.id } });
+    newMeta(await db(), chain.id, domain.id, { purpose: cleanText(options.purpose, MAX_PURPOSE) });
+    await recordEvent("domain.validation", `Validation chain "${chain.name}" added to ${describeDomain(domain)}`, { domainId: domain.id, ref: { chainId: chain.id } });
     return chain;
 }
 
-/** Remove one of the task's chains (none of its runs may be going). Proposals to revise it become new chains. */
-export async function removeChain(taskIdValue: unknown, chainIdValue: unknown): Promise<void> {
-    const task = await requireTask(taskIdValue);
-    const { chain } = await loadChain(task.id, chainIdValue, 0);
+/** Remove one of the domain's chains (none of its runs may be going). Proposals to revise it become new chains. */
+export async function removeChain(domainIdValue: unknown, chainIdValue: unknown): Promise<void> {
+    const domain = await requireDomain(domainIdValue);
+    const { chain } = await loadChain(domain.id, chainIdValue, 0);
     if ((await liveRuns(chain.id)).length) throw new JarvisError(`Stop the runs of "${chain.name}" before removing it.`, 409);
     await deleteChain(chain.id).catch((e) => {
         throw storeError(e);
@@ -1359,13 +1359,13 @@ export async function removeChain(taskIdValue: unknown, chainIdValue: unknown): 
     const d = await db();
     d.prepare("DELETE FROM jarvis_validation_chains WHERE chain_id = ?").run(chain.id);
     d.prepare("UPDATE jarvis_validation_proposals SET chain_id = NULL WHERE chain_id = ?").run(chain.id);
-    await recordEvent("task.validation", `Validation chain "${chain.name}" removed from ${describeTask(task)}`, { taskId: task.id });
+    await recordEvent("domain.validation", `Validation chain "${chain.name}" removed from ${describeDomain(domain)}`, { domainId: domain.id });
 }
 
 /** Copy a chain into the user's own chains. Blocks that follow a PR or the runner build the pipeline's default branch there. */
-export async function saveAsReusable(taskIdValue: unknown, chainIdValue: unknown): Promise<ChainRow> {
-    const task = await requireTask(taskIdValue);
-    const { chain } = await loadChain(task.id, chainIdValue, 0);
+export async function saveAsReusable(domainIdValue: unknown, chainIdValue: unknown): Promise<ChainRow> {
+    const domain = await requireDomain(domainIdValue);
+    const { chain } = await loadChain(domain.id, chainIdValue, 0);
     const graph: ChainGraph = {
         nodes: chain.graph.nodes.map(({ branchFrom, followRunner, ...n }) => (branchFrom || followRunner ? { ...n, branch: "" } : n)),
         edges: chain.graph.edges.map((e) => ({ ...e })),
@@ -1385,9 +1385,9 @@ export interface ChainOptions {
     rerunOnCommit?: unknown;
 }
 
-export async function setChainOptions(taskIdValue: unknown, chainIdValue: unknown, options: ChainOptions): Promise<void> {
-    const task = await requireTask(taskIdValue);
-    const l = await loadChain(task.id, chainIdValue);
+export async function setChainOptions(domainIdValue: unknown, chainIdValue: unknown, options: ChainOptions): Promise<void> {
+    const domain = await requireDomain(domainIdValue);
+    const l = await loadChain(domain.id, chainIdValue);
     const { chain } = l;
     if (options.concurrency !== undefined && !CONCURRENCY.has(options.concurrency as Concurrency)) {
         throw new JarvisError("Concurrency is auto, one or parallel.", 400);
@@ -1406,7 +1406,7 @@ export async function setChainOptions(taskIdValue: unknown, chainIdValue: unknow
         }
     }
     // Turning reruns on watches for commits from now on; it doesn't run for the current ones.
-    const commits = options.rerunOnCommit === true ? await watchedCommits(task.id, l) : null;
+    const commits = options.rerunOnCommit === true ? await watchedCommits(domain.id, l) : null;
     await updateMeta(chain.id, (m) => {
         if (typeof options.purpose === "string") m.purpose = cleanText(options.purpose, MAX_PURPOSE);
         if (options.concurrency !== undefined) m.concurrency = options.concurrency as Concurrency;
@@ -1417,26 +1417,26 @@ export async function setChainOptions(taskIdValue: unknown, chainIdValue: unknow
             if (commits) m.commits = commits;
         }
     });
-    if (options.concurrency !== undefined) void drainQueues(task.id).catch((e: Error) => console.warn(`[validation] drain: ${e.message}`));
+    if (options.concurrency !== undefined) void drainQueues(domain.id).catch((e: Error) => console.warn(`[validation] drain: ${e.message}`));
 }
 
 /**
- * Set one block's repository branches from the task's card. `was` is the block's branches as
+ * Set one block's repository branches from the domain's card. `was` is the block's branches as
  * the user opened them (repoSignature): a block changed since is refused, and so is a chain
  * saved elsewhere while the check ran. Before anything is saved, the pipeline is compiled with
  * the new branches on the branch the block builds, and each Azure Repos branch is looked up;
  * what couldn't be checked comes back as warnings. Clearing every branch needs no check.
  */
 export async function setBlockRepoBranches(
-    taskIdValue: unknown,
+    domainIdValue: unknown,
     chainIdValue: unknown,
     nodeId: unknown,
     value: unknown,
     was?: unknown,
 ): Promise<{ chain: ChainRow; warnings: string[] }> {
-    const task = await requireTask(taskIdValue);
-    requireOpen(task);
-    const { chain } = await loadChain(task.id, chainIdValue, 0);
+    const domain = await requireDomain(domainIdValue);
+    requireOpen(domain);
+    const { chain } = await loadChain(domain.id, chainIdValue, 0);
     const node = chain.graph.nodes.find((n) => n.id === nodeId);
     if (!node) throw new JarvisError("That block isn't in the chain anymore.", 404);
     if (typeof was === "string" && was !== repoSignature(node.repoBranches)) {
@@ -1450,7 +1450,7 @@ export async function setBlockRepoBranches(
     }
     const warnings: string[] = [];
     if (repos) {
-        const branch = await blockBranch(task.id, node);
+        const branch = await blockBranch(domain.id, node);
         if (branch === null) {
             warnings.push(
                 node.followRunner
@@ -1480,48 +1480,48 @@ export async function setBlockRepoBranches(
     wakePipelineRunner();
     const count = Object.keys(repos ?? {}).length;
     await recordEvent(
-        "task.validation",
-        `${count ? `${count === 1 ? "A repository branch" : `${count} repository branches`} set` : "Repository branches cleared"} on ${node.name} in "${chain.name}" for ${describeTask(task)}`,
-        { taskId: task.id, ref: { chainId: chain.id } },
+        "domain.validation",
+        `${count ? `${count === 1 ? "A repository branch" : `${count} repository branches`} set` : "Repository branches cleared"} on ${node.name} in "${chain.name}" for ${describeDomain(domain)}`,
+        { domainId: domain.id, ref: { chainId: chain.id } },
     );
     return { chain: saved, warnings };
 }
 
 /** The branch a block builds: its PR's source branch when it follows one, else its own ("" for the default); null when not known now. */
-async function blockBranch(taskId: string, node: ChainNode): Promise<string | null> {
+async function blockBranch(domainId: string, node: ChainNode): Promise<string | null> {
     if (node.followRunner) return null;
     if (!node.branchFrom) return normalizeBranch(node.branch);
     const want = `${node.branchFrom.org.toLowerCase()}/${node.branchFrom.prId}`;
-    const pr = (await listTaskPrs(taskId, { includeHidden: true })).find((p) => `${p.org.toLowerCase()}/${p.prId}` === want);
+    const pr = (await listDomainPrs(domainId, { includeHidden: true })).find((p) => `${p.org.toLowerCase()}/${p.prId}` === want);
     return pr?.snapshot?.sourceRef ? normalizeBranch(pr.snapshot.sourceRef) : null;
 }
 
 /**
  * The user has seen a failed run: it leaves Needs you. With no run named, every failed run
- * the task shows goes.
+ * the domain shows goes.
  */
-export async function acknowledgeRun(taskIdValue: unknown, runIdValue?: unknown): Promise<void> {
-    const task = await requireTask(taskIdValue);
+export async function acknowledgeRun(domainIdValue: unknown, runIdValue?: unknown): Promise<void> {
+    const domain = await requireDomain(domainIdValue);
     if (typeof runIdValue === "string") {
         const run = await getRun(runIdValue);
         if (!run || run.status !== "failed") return;
         const chain = await getChain(run.chainId);
-        if (chain?.ownerTaskId !== task.id) return;
+        if (chain?.ownerDomainId !== domain.id) return;
         await updateMeta(chain.id, (m) => {
             if (!m.acked.includes(run.runId)) m.acked = [...m.acked, run.runId].slice(-MAX_ACKED);
         });
         return;
     }
-    for (const l of await loadChains(task.id)) {
+    for (const l of await loadChains(domain.id)) {
         const failed = unseenFailures(l.meta, l.runs).map((r) => r.runId);
         if (failed.length) await updateMeta(l.chain.id, (m) => (m.acked = [...new Set([...m.acked, ...failed])].slice(-MAX_ACKED)));
     }
 }
 
-/** Remove the record from the task, not the build snapshots used to pin downstream builds. */
-export async function removeRunRecord(taskIdValue: unknown, chainIdValue: unknown, runId: unknown): Promise<void> {
-    const task = await requireTask(taskIdValue);
-    const { chain } = await loadChain(task.id, chainIdValue, 0);
+/** Remove the record from the domain, not the build snapshots used to pin downstream builds. */
+export async function removeRunRecord(domainIdValue: unknown, chainIdValue: unknown, runId: unknown): Promise<void> {
+    const domain = await requireDomain(domainIdValue);
+    const { chain } = await loadChain(domain.id, chainIdValue, 0);
     if (typeof runId !== "string" || !runId) throw new JarvisError("Choose a run to remove.", 400);
     const run = await getRun(runId);
     if (!run || run.chainId !== chain.id) throw new JarvisError("That run isn't in this validation chain.", 404);
@@ -1530,11 +1530,11 @@ export async function removeRunRecord(taskIdValue: unknown, chainIdValue: unknow
 }
 
 /**
- * Before a task is removed: stop its runs, delete its chains (one still stopping is left for
- * the sweep), forget the records, and say what they were for task.json.
+ * Before a domain is removed: stop its runs, delete its chains (one still stopping is left for
+ * the sweep), forget the records, and say what they were for domain.json.
  */
-export async function retireValidation(taskId: string): Promise<Record<string, unknown> | null> {
-    const loaded = await loadChains(taskId, 1);
+export async function retireValidation(domainId: string): Promise<Record<string, unknown> | null> {
+    const loaded = await loadChains(domainId, 1);
     const records: Array<Record<string, unknown>> = [];
     for (const { chain, meta, runs } of loaded) {
         const run = runs[0];
@@ -1553,15 +1553,15 @@ export async function retireValidation(taskId: string): Promise<Record<string, u
         }
     }
     const d = await db();
-    d.prepare("DELETE FROM jarvis_validation_chains WHERE task_id = ?").run(taskId);
-    d.prepare("DELETE FROM jarvis_validation_proposals WHERE task_id = ?").run(taskId);
-    d.prepare("DELETE FROM jarvis_task_validation WHERE task_id = ?").run(taskId);
+    d.prepare("DELETE FROM jarvis_validation_chains WHERE domain_id = ?").run(domainId);
+    d.prepare("DELETE FROM jarvis_validation_proposals WHERE domain_id = ?").run(domainId);
+    d.prepare("DELETE FROM jarvis_domain_validation WHERE domain_id = ?").run(domainId);
     return records.length ? { chains: records } : null;
 }
 
-/** Lines for the task's recap: its chains' recent runs, newest first. */
-export async function validationHistory(taskId: string, limit = 12): Promise<string[]> {
-    const loaded = await loadChains(taskId, limit, "validation");
+/** Lines for the domain's recap: its chains' recent runs, newest first. */
+export async function validationHistory(domainId: string, limit = 12): Promise<string[]> {
+    const loaded = await loadChains(domainId, limit, "validation");
     return loaded
         .flatMap(({ chain, runs }) => runs.map((run) => ({ at: run.createdAt, line: `${run.createdAt}: ${describeRun(chain.name, run)}${run.trigger ? ` (run by ${run.trigger.label})` : ""}` })))
         .sort((a, b) => b.at.localeCompare(a.at))
@@ -1575,38 +1575,38 @@ export async function validationHistory(taskId: string, limit = 12): Promise<str
  * Store a checked proposal (see the agent module) for the user to review. A proposer's newer
  * proposal for the same chain (or the same new chain's name) replaces its older one.
  */
-export async function storeProposal(taskId: string, proposal: Proposal): Promise<void> {
-    const task = await requireTask(taskId);
-    requireOpen(task);
-    const loaded = await loadChains(task.id, 0);
+export async function storeProposal(domainId: string, proposal: Proposal): Promise<void> {
+    const domain = await requireDomain(domainId);
+    requireOpen(domain);
+    const loaded = await loadChains(domain.id, 0);
     const revised = proposal.chainId ? loaded.find((l) => l.chain.id === proposal.chainId) : undefined;
-    if (proposal.chainId && !revised) throw new JarvisError("That validation chain isn't on this task anymore.", 404);
-    const name = revised?.chain.name ?? (cleanText(proposal.name, 120) || chainName(task, loaded.length));
+    if (proposal.chainId && !revised) throw new JarvisError("That validation chain isn't on this domain anymore.", 404);
+    const name = revised?.chain.name ?? (cleanText(proposal.name, 120) || chainName(domain, loaded.length));
     const stored: Proposal = { ...proposal, name, ...(proposal.purpose ? { purpose: cleanText(proposal.purpose, MAX_PURPOSE) } : {}) };
     const proposer = (p: Proposal) => p.sessionId ?? p.by;
     const same = (p: Proposal) =>
         proposer(p) === proposer(stored) && (stored.chainId ? p.chainId === stored.chainId : !p.chainId && (p.name ?? "").toLowerCase() === name.toLowerCase());
-    const d = await ready(task.id);
-    const existing = (d.prepare("SELECT * FROM jarvis_validation_proposals WHERE task_id = ? ORDER BY created_at, rowid").all(task.id) as Raw[])
+    const d = await ready(domain.id);
+    const existing = (d.prepare("SELECT * FROM jarvis_validation_proposals WHERE domain_id = ? ORDER BY created_at, rowid").all(domain.id) as Raw[])
         .map(toProposal)
         .filter((p): p is Proposal => !!p);
     const drop = existing.filter(same).map((p) => p.id);
     const kept = existing.filter((p) => !drop.includes(p.id));
-    // The oldest go first when a task collects too many.
+    // The oldest go first when a domain collects too many.
     const over = kept.slice(0, Math.max(0, kept.length + 1 - MAX_PROPOSALS)).map((p) => p.id);
     const del = d.prepare("DELETE FROM jarvis_validation_proposals WHERE proposal_id = ?");
     for (const id of [...drop, ...over]) del.run(id);
-    d.prepare("INSERT INTO jarvis_validation_proposals (proposal_id, task_id, chain_id, proposal_json, created_at) VALUES (?, ?, ?, ?, ?)").run(
+    d.prepare("INSERT INTO jarvis_validation_proposals (proposal_id, domain_id, chain_id, proposal_json, created_at) VALUES (?, ?, ?, ?, ?)").run(
         stored.id,
-        task.id,
+        domain.id,
         stored.chainId ?? null,
         JSON.stringify(stored),
         stored.at || now(),
     );
     await recordEvent(
-        "task.validation",
-        `${stored.by} proposed ${revised ? `a change to "${name}"` : `a validation chain "${name}"`} for ${describeTask(task)}: ${stored.blocks.map((b) => b.name).join(" → ")}`,
-        { taskId: task.id, sessionId: stored.sessionId ?? undefined },
+        "domain.validation",
+        `${stored.by} proposed ${revised ? `a change to "${name}"` : `a validation chain "${name}"`} for ${describeDomain(domain)}: ${stored.blocks.map((b) => b.name).join(" → ")}`,
+        { domainId: domain.id, sessionId: stored.sessionId ?? undefined },
     );
 }
 
@@ -1638,9 +1638,9 @@ export function proposalGraph(proposal: Proposal): ChainGraph {
 }
 
 /** The proposal the user reviewed must still be there; its proposer may have replaced it since. */
-async function findProposal(taskId: string, id: unknown): Promise<Proposal> {
+async function findProposal(domainId: string, id: unknown): Promise<Proposal> {
     if (typeof id !== "string" || !id) throw new JarvisError("Say which proposal you reviewed.", 400);
-    const p = (await listProposals(taskId)).find((x) => x.id === id);
+    const p = (await listProposals(domainId)).find((x) => x.id === id);
     if (!p) throw new JarvisError("That proposal changed or is gone. Review the current ones.", 409);
     return p;
 }
@@ -1650,12 +1650,12 @@ async function findProposal(taskId: string, id: unknown): Promise<Proposal> {
  * one. With `run`, the chain runs right away as yours, building `target`'s code when it needs one.
  */
 export async function acceptProposal(
-    taskIdValue: unknown,
+    domainIdValue: unknown,
     options: { id?: unknown; run?: boolean; target?: unknown } = {},
 ): Promise<{ chain: ChainRow; runs?: RunOutcome[] }> {
-    const task = await requireTask(taskIdValue);
-    requireOpen(task);
-    const proposal = await findProposal(task.id, options.id);
+    const domain = await requireDomain(domainIdValue);
+    requireOpen(domain);
+    const proposal = await findProposal(domain.id, options.id);
     const cfg = await readConfig();
     let graph: ChainGraph;
     try {
@@ -1664,7 +1664,7 @@ export async function acceptProposal(
         throw new JarvisError((e as Error).message, 400);
     }
     const evidence: Evidence = Object.fromEntries(proposal.blocks.map((b) => [b.key, { reason: b.reason, evidence: b.evidence, by: proposal.by }]));
-    const loaded = await loadChains(task.id, 0);
+    const loaded = await loadChains(domain.id, 0);
     const revised = proposal.chainId ? loaded.find((l) => l.chain.id === proposal.chainId) : undefined;
     let chain: ChainRow;
     if (revised) {
@@ -1679,12 +1679,12 @@ export async function acceptProposal(
             if (proposal.purpose) m.purpose = cleanText(proposal.purpose, MAX_PURPOSE);
         });
     } else {
-        if (loaded.length >= MAX_CHAINS) throw new JarvisError(`A task can have up to ${MAX_CHAINS} validation chains. Remove one first.`, 409);
-        const name = cleanText(proposal.name, 120) || chainName(task, loaded.length);
-        chain = await saveChain({ name, graph, ownerTaskId: task.id }).catch((e) => {
+        if (loaded.length >= MAX_CHAINS) throw new JarvisError(`A domain can have up to ${MAX_CHAINS} validation chains. Remove one first.`, 409);
+        const name = cleanText(proposal.name, 120) || chainName(domain, loaded.length);
+        chain = await saveChain({ name, graph, ownerDomainId: domain.id }).catch((e) => {
             throw storeError(e);
         });
-        newMeta(await db(), chain.id, task.id, {
+        newMeta(await db(), chain.id, domain.id, {
             purpose: cleanText(proposal.purpose || proposal.summary, MAX_PURPOSE),
             acceptedBy: proposal.by,
             evidence,
@@ -1692,64 +1692,64 @@ export async function acceptProposal(
     }
     (await db()).prepare("DELETE FROM jarvis_validation_proposals WHERE proposal_id = ?").run(proposal.id);
     await recordEvent(
-        "task.validation",
-        `${revised ? `Change to "${chain.name}"` : `Validation chain "${chain.name}"`} accepted for ${describeTask(task)}: ${proposal.blocks.map((b) => b.name).join(" → ")}`,
-        { taskId: task.id, ref: { chainId: chain.id } },
+        "domain.validation",
+        `${revised ? `Change to "${chain.name}"` : `Validation chain "${chain.name}"`} accepted for ${describeDomain(domain)}: ${proposal.blocks.map((b) => b.name).join(" → ")}`,
+        { domainId: domain.id, ref: { chainId: chain.id } },
     );
     if (!options.run) return { chain };
-    const target = await resolveTarget(task.id, options.target);
-    return { chain, runs: await runChains(task.id, [chain.id], { trigger: YOU, target }) };
+    const target = await resolveTarget(domain.id, options.target);
+    return { chain, runs: await runChains(domain.id, [chain.id], { trigger: YOU, target }) };
 }
 
 /** Turn a proposal down; the proposer hears why. */
-export async function dismissProposal(taskIdValue: unknown, reasonValue: unknown, id?: unknown): Promise<void> {
-    const task = await requireTask(taskIdValue);
-    const proposal = await findProposal(task.id, id);
+export async function dismissProposal(domainIdValue: unknown, reasonValue: unknown, id?: unknown): Promise<void> {
+    const domain = await requireDomain(domainIdValue);
+    const proposal = await findProposal(domain.id, id);
     const reason = typeof reasonValue === "string" ? reasonValue.trim().slice(0, 1000) : "";
     (await db()).prepare("DELETE FROM jarvis_validation_proposals WHERE proposal_id = ?").run(proposal.id);
     const what = proposal.chainId ? `change to the validation chain "${proposal.name}"` : `validation chain "${proposal.name}"`;
-    await recordEvent("task.validation", `Proposed ${what} dismissed for ${describeTask(task)}${reason ? `: ${reason}` : ""}`, { taskId: task.id });
+    await recordEvent("domain.validation", `Proposed ${what} dismissed for ${describeDomain(domain)}${reason ? `: ${reason}` : ""}`, { domainId: domain.id });
     await deliverNotice(
-        task.id,
-        `The user dismissed your proposed ${what} for this task${reason ? `, saying: "${reason}"` : " without a reason"}. ` +
+        domain.id,
+        `The user dismissed your proposed ${what} for this domain${reason ? `, saying: "${reason}"` : " without a reason"}. ` +
             "Don't propose it again unless they ask, or the reason tells you what to change.",
         proposal.sessionId,
     );
 }
 
-/** Ask the task's worker to find and propose validation. */
-export async function askForProposal(taskIdValue: unknown): Promise<string> {
-    const task = await requireTask(taskIdValue);
-    const workers = await listWorkers(task.id);
-    if (!workers.length) throw new JarvisError("Start a worker on this task first; it finds the pipelines.", 409);
-    const loaded = await loadChains(task.id, 0);
+/** Ask the domain's worker to find and propose validation. */
+export async function askForProposal(domainIdValue: unknown): Promise<string> {
+    const domain = await requireDomain(domainIdValue);
+    const workers = await listWorkers(domain.id);
+    if (!workers.length) throw new JarvisError("Start a worker on this domain first; it finds the pipelines.", 409);
+    const loaded = await loadChains(domain.id, 0);
     const have = loaded.length
-        ? `\n\nThe task already has these chains; propose a change to one (pass its chainId) or a new chain for something they don't cover:\n${loaded
+        ? `\n\nThe domain already has these chains; propose a change to one (pass its chainId) or a new chain for something they don't cover:\n${loaded
               .map((l) => `- ${l.chain.id}: "${l.chain.name}"${l.meta.purpose ? `, ${l.meta.purpose}` : ""}`)
               .join("\n")}`
         : "";
-    return deliverNotice(task.id, PROPOSE_ASK + have);
+    return deliverNotice(domain.id, PROPOSE_ASK + have);
 }
 
 const PROPOSE_ASK =
-    "Find the pipelines that validate this task's change and propose a validation chain. Use the task_validation tool: " +
+    "Find the pipelines that validate this domain's change and propose a validation chain. Use the domain_validation tool: " +
     "action candidates lists what the app found (PR checks, pipelines that use those builds, past chains), then action propose " +
     "sends your picks with a reason for each, a name, and a purpose that says when to use the chain. Read the repo's pipeline YAML " +
     "and docs if candidates aren't enough. Leave out anything that deploys to production, and say what you left out and why.";
 
-// ---- notices to the task's workers ---------------------------------------------------------------
+// ---- notices to the domain's workers ---------------------------------------------------------------
 
 const newestFirst = (workers: JarvisWorker[]) => [...workers].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
 /**
  * Tell a worker something (a failed run, a dismissed proposal). It goes to the given session
- * when that's one of the task's workers, else the most recently active one. A busy worker gets
+ * when that's one of the domain's workers, else the most recently active one. A busy worker gets
  * it when its turn ends; one meant for a particular worker waits for that worker.
  */
-export async function deliverNotice(taskId: string, text: string, preferSession?: string | null): Promise<string> {
-    // A done task's workers take no new turns; a notice parked now would fire whenever it's reopened.
-    if ((await getTask(taskId))?.status !== "open") return "The task isn't open, so its workers weren't told.";
-    const workers = await listWorkers(taskId);
+export async function deliverNotice(domainId: string, text: string, preferSession?: string | null): Promise<string> {
+    // A done domain's workers take no new turns; a notice parked now would fire whenever it's reopened.
+    if ((await getDomain(domainId))?.status !== "open") return "The domain isn't open, so its workers weren't told.";
+    const workers = await listWorkers(domainId);
     if (!workers.length) return "No worker to tell.";
     const target = workers.find((w) => w.sessionId === preferSession) ?? newestFirst(workers)[0];
     if (!(await vrt.workerBusy(target.sessionId))) {
@@ -1761,19 +1761,19 @@ export async function deliverNotice(taskId: string, text: string, preferSession?
         }
     }
     const addressed = !!preferSession && target.sessionId === preferSession;
-    await updateTaskRow(taskId, (r) => r.notices.push({ to: addressed ? target.sessionId : null, text }));
+    await updateDomainRow(domainId, (r) => r.notices.push({ to: addressed ? target.sessionId : null, text }));
     return `${target.label} is busy; it hears this when its turn ends.`;
 }
 
 async function flushNotices(): Promise<void> {
-    const rows = (await db()).prepare("SELECT task_id FROM jarvis_task_validation WHERE pending_notice IS NOT NULL").all() as Raw[];
+    const rows = (await db()).prepare("SELECT domain_id FROM jarvis_domain_validation WHERE pending_notice IS NOT NULL").all() as Raw[];
     for (const r of rows) {
-        const taskId = String(r.task_id);
-        const row = await readTaskRow(taskId);
+        const domainId = String(r.domain_id);
+        const row = await readDomainRow(domainId);
         if (!row.notices.length) continue;
-        const workers = await listWorkers(taskId);
-        if (!workers.length || (await getTask(taskId))?.status !== "open") {
-            await updateTaskRow(taskId, (x) => (x.notices = []));
+        const workers = await listWorkers(domainId);
+        if (!workers.length || (await getDomain(domainId))?.status !== "open") {
+            await updateDomainRow(domainId, (x) => (x.notices = []));
             continue;
         }
         const idle = new Map<string, boolean>();
@@ -1802,7 +1802,7 @@ async function flushNotices(): Promise<void> {
                 continue; // try again next tick
             }
             // A notice that came in while these were on their way stays for the next tick.
-            await updateTaskRow(taskId, (x) => {
+            await updateDomainRow(domainId, (x) => {
                 const left = [...x.notices];
                 for (const n of sent) {
                     const i = left.findIndex((y) => y.text === n.text && y.to === n.to);
@@ -1842,50 +1842,50 @@ const whoRan = (trigger: RunTrigger) => (trigger.kind === "you" ? "the user" : t
 
 export async function onRunEvent(event: PipelineEvent): Promise<void> {
     const chain = await getChain(event.chainId);
-    if (!chain?.ownerTaskId) return;
-    const task = await getTask(chain.ownerTaskId);
-    if (!task) return;
+    if (!chain?.ownerDomainId) return;
+    const domain = await getDomain(chain.ownerDomainId);
+    if (!domain) return;
     const run = await getRun(event.runId);
     if (!run) return;
-    const d = await ready(task.id);
+    const d = await ready(domain.id);
     const raw = d.prepare("SELECT * FROM jarvis_validation_chains WHERE chain_id = ?").get(chain.id) as Raw | undefined;
     const meta = raw ? toMeta(raw) : null;
     const whose = run.target ? ` for ${run.target.label}` : "";
-    const links = { taskId: task.id, sessionId: run.trigger?.sessionId, ref: { chainId: chain.id, runId: run.runId } };
+    const links = { domainId: domain.id, sessionId: run.trigger?.sessionId, ref: { chainId: chain.id, runId: run.runId } };
     if (event.type === "runStarted") {
-        await recordEvent("task.validation", `${run.trigger ? `${run.trigger.label} started` : "Started"} "${chain.name}"${whose} (${describeTask(task)})`, links);
+        await recordEvent("domain.validation", `${run.trigger ? `${run.trigger.label} started` : "Started"} "${chain.name}"${whose} (${describeDomain(domain)})`, links);
         // Whatever started it, this run builds the watched PRs' current commits: don't rerun for them.
         if (meta?.rerunOnCommit) {
-            const seen = await watched(task.id, { chain, runs: [run] }, run.target);
+            const seen = await watched(domain.id, { chain, runs: [run] }, run.target);
             if (seen.length) await updateMeta(chain.id, (m) => seen.forEach((w) => (m.commits[w.key] = w.sha)));
         }
         return;
     }
     const text = describeRun(chain.name, run);
-    await recordEvent("task.validation", `${text} (${describeTask(task)})`, links);
-    await postStatus({ taskId: task.id, text: text.slice(0, 160), author: "Validation" }).catch(() => undefined);
+    await recordEvent("domain.validation", `${text} (${describeDomain(domain)})`, links);
+    await postStatus({ domainId: domain.id, text: text.slice(0, 160), author: "Validation" }).catch(() => undefined);
     if (run.status === "failed" && (meta?.notifyWorker ?? true)) {
         const report = await failureReport(run);
         const again =
             meta && mayRunUnasked(meta, chain.graph)
-                ? "You can run it again (task_validation action run) once you've fixed it."
-                : "Running it again (task_validation action run) asks the user first.";
+                ? "You can run it again (domain_validation action run) once you've fixed it."
+                : "Running it again (domain_validation action run) asks the user first.";
         await deliverNotice(
-            task.id,
+            domain.id,
             `Validation chain "${chain.name}" (chainId ${chain.id}) failed${whose}${run.trigger ? `, run by ${whoRan(run.trigger)}` : ""}: ${runText(run)}.\n${report}\n\n` +
                 `Find out why from the build logs (the Azure DevOps MCP tools can read them), fix it if the change caused it, and say what you found. ${again}`,
             run.trigger?.sessionId ?? run.target?.sessionId ?? null,
         );
     }
-    await drainQueues(task.id).catch((e: Error) => console.warn(`[validation] drain: ${e.message}`));
+    await drainQueues(domain.id).catch((e: Error) => console.warn(`[validation] drain: ${e.message}`));
 }
 
-/** Runs of a task's chains stop when the task is done: reopening it runs them again. */
+/** Runs of a domain's chains stop when the domain is done: reopening it runs them again. */
 async function runGuard(chain: ChainRow): Promise<string | null> {
-    if (!chain.ownerTaskId) return null;
-    const task = await getTask(chain.ownerTaskId);
-    if (!task) return "This chain's task was removed.";
-    if (task.status === "done") return "The task is done. Reopen it to run its validation.";
+    if (!chain.ownerDomainId) return null;
+    const domain = await getDomain(chain.ownerDomainId);
+    if (!domain) return "This chain's domain was removed.";
+    if (domain.status === "done") return "The domain is done. Reopen it to run its validation.";
     return null;
 }
 
@@ -1910,14 +1910,14 @@ interface Watched {
  * runner's code, the PR each recent runner's branch is in. Keyed per PR and runner, so a new
  * commit reruns for that runner only. `only` limits it to one run's target.
  */
-async function watched(taskId: string, l: Pick<Loaded, "chain" | "runs">, only?: RunTarget | null): Promise<Watched[]> {
-    const prs = (await listTaskPrs(taskId, { includeHidden: true })).filter((p) => p.snapshot?.sourceCommit);
+async function watched(domainId: string, l: Pick<Loaded, "chain" | "runs">, only?: RunTarget | null): Promise<Watched[]> {
+    const prs = (await listDomainPrs(domainId, { includeHidden: true })).filter((p) => p.snapshot?.sourceCommit);
     const find = (org: string, prId: number) => prs.find((p) => p.org.toLowerCase() === org.toLowerCase() && p.prId === prId);
     const follows = followsRunner(l.chain.graph);
     const targets: Array<RunTarget | null> =
         only !== undefined ? [only] : follows ? latestPerRunner(l.runs).flatMap((x) => (x.run.target ? [x.run.target] : [])) : [null];
     const out = new Map<string, Watched>();
-    const add = (pr: TaskPr, target: RunTarget | null) => {
+    const add = (pr: DomainPr, target: RunTarget | null) => {
         const key = `${pr.org.toLowerCase()}/${pr.prId}${target ? `#${runnerKey(target) ?? target.label}` : ""}`;
         out.set(key, { key, sha: pr.snapshot!.sourceCommit!, target });
     };
@@ -1946,28 +1946,28 @@ async function watched(taskId: string, l: Pick<Loaded, "chain" | "runs">, only?:
     return [...out.values()];
 }
 
-async function watchedCommits(taskId: string, l: Loaded): Promise<Record<string, string>> {
-    return Object.fromEntries((await watched(taskId, l)).map((w) => [w.key, w.sha]));
+async function watchedCommits(domainId: string, l: Loaded): Promise<Record<string, string>> {
+    return Object.fromEntries((await watched(domainId, l)).map((w) => [w.key, w.sha]));
 }
 
 async function autoTick(): Promise<void> {
     const auto = await autoProposeOn();
-    for (const task of await listTasks()) {
-        if (task.status !== "open") continue;
-        const loaded = await loadChains(task.id);
-        // Ask a worker once, when the task has a PR and no validation yet.
-        if (auto && !loaded.length && !(await readTaskRow(task.id)).autoAskedAt && !(await listProposals(task.id)).length) {
-            const prs = await listTaskPrs(task.id);
-            const workers = prs.length ? await listWorkers(task.id) : [];
+    for (const domain of await listDomains()) {
+        if (domain.status !== "open") continue;
+        const loaded = await loadChains(domain.id);
+        // Ask a worker once, when the domain has a PR and no validation yet.
+        if (auto && !loaded.length && !(await readDomainRow(domain.id)).autoAskedAt && !(await listProposals(domain.id)).length) {
+            const prs = await listDomainPrs(domain.id);
+            const workers = prs.length ? await listWorkers(domain.id) : [];
             if (prs.length && workers.length) {
-                await updateTaskRow(task.id, (r) => (r.autoAskedAt = now()));
-                await deliverNotice(task.id, `A pull request is linked to this task. ${PROPOSE_ASK}`);
+                await updateDomainRow(domain.id, (r) => (r.autoAskedAt = now()));
+                await deliverNotice(domain.id, `A pull request is linked to this domain. ${PROPOSE_ASK}`);
             }
         }
         // Run again when a watched PR has a new commit, if the user allowed it, once per runner.
         for (const l of loaded) {
             if (!l.meta.rerunOnCommit) continue;
-            const seen = await watched(task.id, l);
+            const seen = await watched(domain.id, l);
             const changed = seen.filter((w) => l.meta.commits[w.key] && l.meta.commits[w.key] !== w.sha);
             const fresh = seen.filter((w) => !l.meta.commits[w.key]);
             if (!changed.length) {
@@ -1981,14 +1981,14 @@ async function autoTick(): Promise<void> {
             for (const { target, sha } of targets.values()) {
                 // A worker's branches may have moved on since its last run.
                 const current = target?.sessionId
-                    ? { ...target, branches: await vrt.workerBranches(target.sessionId, task.id).catch(() => target.branches) }
+                    ? { ...target, branches: await vrt.workerBranches(target.sessionId, domain.id).catch(() => target.branches) }
                     : target;
                 try {
-                    await runChains(task.id, [l.chain.id], { trigger: AUTO, target: current });
+                    await runChains(domain.id, [l.chain.id], { trigger: AUTO, target: current });
                     await recordEvent(
-                        "task.validation",
-                        `"${l.chain.name}" asked to run${current ? ` for ${current.label}` : ""} for new commit ${sha.slice(0, 7)} (${describeTask(task)})`,
-                        { taskId: task.id, ref: { chainId: l.chain.id } },
+                        "domain.validation",
+                        `"${l.chain.name}" asked to run${current ? ` for ${current.label}` : ""} for new commit ${sha.slice(0, 7)} (${describeDomain(domain)})`,
+                        { domainId: domain.id, ref: { chainId: l.chain.id } },
                     );
                 } catch (error) {
                     console.warn(`[validation] rerun of ${l.chain.id} not started: ${(error as Error).message}`);
@@ -1998,9 +1998,9 @@ async function autoTick(): Promise<void> {
     }
 }
 
-/** Chains whose task is gone: stop their runs, then delete them once stopped. */
+/** Chains whose domain is gone: stop their runs, then delete them once stopped. */
 async function sweepOrphans(): Promise<void> {
-    for (const chain of await orphanedTaskChains()) {
+    for (const chain of await orphanedDomainChains()) {
         const live = await liveRuns(chain.id);
         if (live.length) {
             const stop = live.filter((r) => !r.cancelRequested);
@@ -2012,12 +2012,12 @@ async function sweepOrphans(): Promise<void> {
     }
 }
 
-/** Start what's waiting in every task's queues, in case a finish was missed. */
+/** Start what's waiting in every domain's queues, in case a finish was missed. */
 async function drainAll(): Promise<void> {
     const rows = (await db())
-        .prepare("SELECT DISTINCT task_id FROM jarvis_validation_chains WHERE queue_json IS NOT NULL AND queue_json <> '[]'")
+        .prepare("SELECT DISTINCT domain_id FROM jarvis_validation_chains WHERE queue_json IS NOT NULL AND queue_json <> '[]'")
         .all() as Raw[];
-    for (const r of rows) await drainQueues(String(r.task_id));
+    for (const r of rows) await drainQueues(String(r.domain_id));
 }
 
 // ---- the runner ------------------------------------------------------------------------------------

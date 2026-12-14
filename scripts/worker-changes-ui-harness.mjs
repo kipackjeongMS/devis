@@ -31,7 +31,7 @@ function api(url, res) {
     if (url.pathname === "/api/jarvis/workers/changes") {
         return send(200, {
             mode: url.searchParams.get("mode"), at: new Date().toISOString(),
-            worker: { name: "atlas", task: "Worker workspace", busy: false, state: "turnDone" },
+            worker: { name: "atlas", domain: "Worker workspace", busy: false, state: "turnDone" },
             repos: [{
                 key: "app", name: "ado-pr-ops", branch: "devis/atlas", base: "master", fromRef: "abc1234", head: "def5678",
                 files: [{ path: "README.md", status: "M", added: 1, removed: 0 }],
@@ -94,7 +94,7 @@ function setup(worker) {
         last: [app([], { note: noCommits }), lib([], { note: noCommits })],
     });
     const S = {
-        worker: { name: "atlas", task: "Worker workspace", busy: false, state: "turnDone" },
+        worker: { name: "atlas", domain: "Worker workspace", busy: false, state: "turnDone" },
         lists: lists(),
         listStatus: 200, listError: "", offline: false, hold: null,
         diffs: {
@@ -189,7 +189,7 @@ function setup(worker) {
             H.view = mountWorkerChanges(document.getElementById("code"), {
                 worker,
                 intervals,
-                onTitle: (name, task) => H.titles.push(`${name} \u00b7 ${task}`),
+                onTitle: (name, domain) => H.titles.push(`${name} \u00b7 ${domain}`),
             });
         },
         destroy() {
@@ -235,7 +235,7 @@ function wide() {
         await until("the tree loads", () => $$(".cw-file").length > 0);
 
         // The list
-        check("the window title gets the worker and task", H.titles.join("|") === "atlas \u00b7 Worker workspace");
+        check("the window title gets the worker and domain", H.titles.join("|") === "atlas \u00b7 Worker workspace");
         check("the chip shows the worker's state", $(".cw-chip-nm").textContent === "atlas" && $(".cw-chip-st").textContent === "Turn done" && $(".cw-dot").dataset.tone === "ok");
         check("totals add up every file", $(".cw-totals").textContent === "9 files +9,233\u221218");
         check("the update time shows", $(".cw-updated").textContent === "Updated just now");
@@ -693,8 +693,8 @@ async function entryGood() {
     const failures = [];
     for (let i = 0; i < 300 && !document.querySelector(".cw-dbody table.diff"); i++) await new Promise((r) => setTimeout(r, 10));
     if (!document.querySelector(".cw-dbody table.diff")) failures.push("entry: code.html loads the worker's diff");
-    if (document.title !== "atlas \u00b7 Worker workspace \u00b7 Changes") failures.push(`entry: the window title names the worker and task (got ${document.title})`);
-    if (document.getElementById("codeTitle")?.textContent !== "atlas \u00b7 Worker workspace") failures.push("entry: the title bar names the worker and task");
+    if (document.title !== "atlas \u00b7 Worker workspace \u00b7 Changes") failures.push(`entry: the window title names the worker and domain (got ${document.title})`);
+    if (document.getElementById("codeTitle")?.textContent !== "atlas \u00b7 Worker workspace") failures.push("entry: the title bar names the worker and domain");
     return { failures };
 }
 

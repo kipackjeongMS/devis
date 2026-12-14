@@ -8,7 +8,7 @@ const iso = (offsetMin) => new Date(NOW + offsetMin * 60_000).toISOString();
 
 const worker = (over = {}) => ({
     sessionId: "w" + Math.random(),
-    taskId: "t",
+    domainId: "t",
     label: "appconfig",
     cwd: "C:\\src\\appconfig",
     model: null,
@@ -23,7 +23,7 @@ const worker = (over = {}) => ({
     requests: [],
     ...over,
 });
-const task = (id, over = {}) => ({
+const domain = (id, over = {}) => ({
     id,
     title: id,
     org: "msazure",
@@ -37,7 +37,7 @@ const task = (id, over = {}) => ({
     ...over,
 });
 const request = (at) => ({ id: "r" + at, kind: "question", title: "?", detail: "", choices: [], allowFreeform: true, at: iso(at) });
-// A task's validation summary (jarvis-validation.mts summaryOf): chains, their runs, failures nobody has looked at, proposals.
+// A domain's validation summary (jarvis-validation.mts summaryOf): chains, their runs, failures nobody has looked at, proposals.
 const vrun = (over = {}) => ({ runId: "r1", status: "running", startedAt: iso(-5), finishedAt: null, done: 1, total: 3, current: "Deploy", failed: null, by: null, for: null, ...over });
 const vchain = (over = {}) => ({ chainId: "c1", name: "Build and test", purpose: "", blocks: 3, run: null, running: 0, queued: 0, lastUsed: null, failures: [], ...over });
 const vproposal = (over = {}) => ({ id: "p1", by: "W1", at: iso(-1), blocks: 2, name: "Build and test", chainId: null, ...over });
@@ -66,81 +66,81 @@ assert.equal(m.workerState(worker({ state: "needsInput" })), "working", "an answ
 assert.equal(m.workerState(worker({ state: "error" })), "error");
 
 // ---- sections ----
-const needsOld = task("needs-old", { workers: [worker({ requests: [request(-50)] })] });
-const needsNew = task("needs-new", { workers: [worker({ requests: [request(-5)] })] });
-const failed = task("failed", { workers: [worker({ state: "error" })] });
-const running = task("running", { workers: [worker({ busy: true, state: "working" }), worker({ state: "turnDone" })] });
-const fresh = task("fresh");
-const finished = task("finished", { workers: [worker({ state: "turnDone", updatedAt: iso(-2) })] });
-const doneToday = task("done-today", { status: "done", doneAt: iso(-10) });
-const doneYesterday = task("done-yesterday", { status: "done", doneAt: new Date(START - 1000).toISOString() });
+const needsOld = domain("needs-old", { workers: [worker({ requests: [request(-50)] })] });
+const needsNew = domain("needs-new", { workers: [worker({ requests: [request(-5)] })] });
+const failed = domain("failed", { workers: [worker({ state: "error" })] });
+const running = domain("running", { workers: [worker({ busy: true, state: "working" }), worker({ state: "turnDone" })] });
+const fresh = domain("fresh");
+const finished = domain("finished", { workers: [worker({ state: "turnDone", updatedAt: iso(-2) })] });
+const doneToday = domain("done-today", { status: "done", doneAt: iso(-10) });
+const doneYesterday = domain("done-yesterday", { status: "done", doneAt: new Date(START - 1000).toISOString() });
 
-assert.equal(m.taskSection(needsOld, START), "needs");
-assert.equal(m.taskSection(failed, START), "needs", "a failed worker needs the user");
-assert.equal(m.taskSection(running, START), "running");
-assert.equal(m.taskSection(fresh, START), "idle");
-assert.equal(m.taskSection(finished, START), "idle", "a finished turn waits in Idle");
-assert.equal(m.taskSection(doneToday, START), "done");
-assert.equal(m.taskSection(doneYesterday, START), null, "done before today drops off Today");
+assert.equal(m.domainSection(needsOld, START), "needs");
+assert.equal(m.domainSection(failed, START), "needs", "a failed worker needs the user");
+assert.equal(m.domainSection(running, START), "running");
+assert.equal(m.domainSection(fresh, START), "idle");
+assert.equal(m.domainSection(finished, START), "idle", "a finished turn waits in Idle");
+assert.equal(m.domainSection(doneToday, START), "done");
+assert.equal(m.domainSection(doneYesterday, START), null, "done before today drops off Today");
 assert.equal(
-    m.taskSection({ ...doneYesterday, workers: [worker({ busy: true, requests: [request(-1)] })] }, START),
+    m.domainSection({ ...doneYesterday, workers: [worker({ busy: true, requests: [request(-1)] })] }, START),
     "needs",
-    "marking a task done never hides a worker's open approval",
+    "marking a domain done never hides a worker's open approval",
 );
-assert.equal(m.taskSection({ ...doneYesterday, workers: [worker({ busy: true })] }, START), "running");
-assert.equal(m.taskSection({ ...doneToday, workers: [worker({ state: "error" })] }, START), "done", "old failures on done tasks stay done");
+assert.equal(m.domainSection({ ...doneYesterday, workers: [worker({ busy: true })] }, START), "running");
+assert.equal(m.domainSection({ ...doneToday, workers: [worker({ state: "error" })] }, START), "done", "old failures on done domains stay done");
 
 // ---- where a card sits: needing the user never moves it ----
 assert.equal(m.cardSection(needsOld, START), "running", "a worker waiting on you is mid-turn: its card stays under Running");
-assert.equal(m.cardSection(failed, START), "idle", "a failed worker's task stays under Open tasks");
+assert.equal(m.cardSection(failed, START), "idle", "a failed worker's domain stays under Open domains");
 assert.equal(m.cardSection(running, START), "running");
 assert.equal(m.cardSection(fresh, START), "idle");
 assert.equal(m.cardSection(doneToday, START), "done");
 assert.equal(m.cardSection(doneYesterday, START), null);
-assert.equal(m.cardSection({ ...doneYesterday, workers: [worker({ busy: true, requests: [request(-1)] })] }, START), "running", "a done task still waiting on you stays on the board");
+assert.equal(m.cardSection({ ...doneYesterday, workers: [worker({ busy: true, requests: [request(-1)] })] }, START), "running", "a done domain still waiting on you stays on the board");
 assert.equal(m.needsYou(failed, START), true);
 assert.equal(m.needsYou(needsOld, START), true);
 assert.equal(m.needsYou(running, START), false);
 
-const groups = m.groupTasks([fresh, needsNew, running, doneToday, finished, needsOld, failed, doneYesterday], START);
+const groups = m.groupDomains([fresh, needsNew, running, doneToday, finished, needsOld, failed, doneYesterday], START);
 assert.deepEqual(groups.needs.map((t) => t.id).slice(0, 2), ["needs-old", "needs-new"], "the longest wait leads");
 assert.ok(groups.needs.includes(failed));
-assert.deepEqual(groups.running.map((t) => t.id).sort(), ["needs-new", "needs-old", "running"], "waiting tasks stay on the board too");
-assert.deepEqual(groups.idle.map((t) => t.id), ["finished", "failed", "fresh"], "tasks with results come before untouched ones");
+assert.deepEqual(groups.running.map((t) => t.id).sort(), ["needs-new", "needs-old", "running"], "waiting domains stay on the board too");
+assert.deepEqual(groups.idle.map((t) => t.id), ["finished", "failed", "fresh"], "domains with results come before untouched ones");
 assert.deepEqual(groups.done.map((t) => t.id), ["done-today"]);
 
 // ---- Needs you: one compact item per ask ----
 {
     const asker = worker({ sessionId: "s-ask", label: "api", requests: [request(-40), { ...request(-35), kind: "permission", title: "Run npm test" }] });
     const broken = worker({ sessionId: "s-bad", label: "ui", state: "error", summary: "boom", updatedAt: iso(-10) });
-    const both = task("both", { workers: [asker, broken] });
-    const proposed = task("proposed", {
+    const both = domain("both", { workers: [asker, broken] });
+    const proposed = domain("proposed", {
         validation: vsum([], { proposals: [vproposal({ by: "api", at: iso(-60) })] }),
     });
     const lostRun = vrun({ runId: "r", status: "failed", startedAt: iso(-30), finishedAt: iso(-5), done: 1, total: 2, current: null, failed: "Deploy" });
-    const failedRun = task("failed-run", {
+    const failedRun = domain("failed-run", {
         updatedAt: iso(-1),
         validation: vsum([vchain({ chainId: "c", name: "V", blocks: 2, run: lostRun, failures: [lostRun] })]),
     });
-    const doneBroken = task("done-broken", { status: "done", doneAt: iso(-3), workers: [worker({ state: "error" })] });
+    const doneBroken = domain("done-broken", { status: "done", doneAt: iso(-3), workers: [worker({ state: "error" })] });
     const items = m.needsItems([doneBroken, failedRun, both, proposed, fresh]);
-    assert.deepEqual(items.map((n) => [n.kind, n.key, n.task.id]), [
+    assert.deepEqual(items.map((n) => [n.kind, n.key, n.domain.id]), [
         ["validation", "val:proposed:p:p1", "proposed"],
         ["request", "req:s-ask", "both"],
         ["failed", "fail:s-bad", "both"],
         ["validation", "val:failed-run:r:r", "failed-run"],
-    ], "every ask, the longest wait first; a done task's old failure isn't one");
+    ], "every ask, the longest wait first; a done domain's old failure isn't one");
     assert.equal(items[0].who, "api", "a proposal names who proposed it");
     assert.equal(items[3].who, "Validation");
     assert.equal(items[3].at, Date.parse(iso(-5)), "a failed run waits from when it failed");
     assert.equal(m.needLine(items[1]), "api: ? (+1 more)");
     assert.equal(m.needLine(items[2]), "ui failed");
     assert.equal(m.needLine(items[0]), 'api proposed a validation chain "Build and test" of 2 pipelines');
-    const repos = m.needsItems([task("r", { workers: [worker({ label: "w1", requests: [{ ...request(-1), kind: "repos", title: "Pick" }] })] })]);
+    const repos = m.needsItems([domain("r", { workers: [worker({ label: "w1", requests: [{ ...request(-1), kind: "repos", title: "Pick" }] })] })]);
     assert.equal(m.needLine(repos[0]), "w1: confirm its repositories");
     assert.deepEqual(m.needsItems([fresh, running, doneToday]), []);
-    const doneAsking = task("done-asking", { status: "done", doneAt: iso(-3), workers: [worker({ sessionId: "s-q", requests: [request(-2)] }), worker({ sessionId: "s-old", state: "error" })] });
-    assert.deepEqual(m.needsItems([doneAsking]).map((n) => n.key), ["req:s-q"], "a done task's open question is listed; its old failure isn't");
+    const doneAsking = domain("done-asking", { status: "done", doneAt: iso(-3), workers: [worker({ sessionId: "s-q", requests: [request(-2)] }), worker({ sessionId: "s-old", state: "error" })] });
+    assert.deepEqual(m.needsItems([doneAsking]).map((n) => n.key), ["req:s-q"], "a done domain's open question is listed; its old failure isn't");
     // A marked card always has an ask to jump to, and every ask's card is marked.
     for (const t of [needsOld, needsNew, failed, running, fresh, finished, doneToday, doneYesterday, both, proposed, failedRun, doneBroken, doneAsking]) {
         assert.equal(m.needsItems([t]).length > 0, m.needsYou(t, START), `asks and the card's mark agree: ${t.id}`);
@@ -159,28 +159,28 @@ assert.deepEqual(groups.done.map((t) => t.id), ["done-today"]);
         "See why ui's turn failed",
         "Look at the failed validation run of V",
     ]);
-    assert.deepEqual(m.needTodo(items[1]).source, { key: "need:req:s-ask:r-40", taskId: "both", taskTitle: "both", who: "api" });
+    assert.deepEqual(m.needTodo(items[1]).source, { key: "need:req:s-ask:r-40", domainId: "both", domainTitle: "both", who: "api" });
     assert.equal(m.needTodo(repos[0]).text, "Confirm w1's repositories");
-    const asksFirst = m.needsItems([task("p", { workers: [worker({ label: "api", requests: [request(-1), { ...request(-50), kind: "permission", title: "Run   npm\ntest" }] })] })]);
+    const asksFirst = m.needsItems([domain("p", { workers: [worker({ label: "api", requests: [request(-1), { ...request(-50), kind: "permission", title: "Run   npm\ntest" }] })] })]);
     assert.equal(m.needTodo(asksFirst[0]).text, "Allow or deny api: Run npm test", "the oldest ask, in one line");
-    const long = m.needsItems([task("l", { workers: [worker({ label: "api", requests: [{ ...request(-1), title: "x".repeat(400) }] })] })]);
+    const long = m.needsItems([domain("l", { workers: [worker({ label: "api", requests: [{ ...request(-1), title: "x".repeat(400) }] })] })]);
     assert.ok(m.needTodo(long[0]).text.length <= 200 && m.needTodo(long[0]).text.endsWith("…"));
     // An open to-do made from an ask takes it out of Needs you; a done one doesn't.
-    const todo = (key, done = false) => ({ id: 1, text: "t", done, author: "you", createdAt: iso(-1), updatedAt: iso(-1), doneAt: null, source: { key, taskId: "x", taskTitle: "x", who: "x" } });
+    const todo = (key, done = false) => ({ id: 1, text: "t", done, author: "you", createdAt: iso(-1), updatedAt: iso(-1), doneAt: null, source: { key, domainId: "x", domainTitle: "x", who: "x" } });
     assert.deepEqual(m.visibleNeeds(items, [todo("need:req:s-ask:r-40")]).map((n) => n.key), ["val:proposed:p:p1", "fail:s-bad", "val:failed-run:r:r"]);
     assert.equal(m.visibleNeeds(items, [todo("need:req:s-ask:r-40", true)]).length, 4);
     assert.equal(m.visibleNeeds(items, [{ ...todo("x"), source: null }]).length, 4);
     assert.equal(m.visibleNeeds(items, undefined).length, 4);
     // A worker's next question is a new ask: the to-do for the first doesn't hide it.
-    const nextAsk = m.needsItems([task("both", { workers: [{ ...asker, requests: [request(-20)] }] })]);
+    const nextAsk = m.needsItems([domain("both", { workers: [{ ...asker, requests: [request(-20)] }] })]);
     assert.equal(m.visibleNeeds(nextAsk, [todo("need:req:s-ask:r-40")]).length, 1);
     // A failed turn is known by when it failed: switching the worker's model (updatedAt) keeps the same ask.
     const failedAt = worker({ sessionId: "s-f", state: "error", stateAt: iso(-20), updatedAt: iso(-1) });
-    assert.equal(m.needsItems([task("f", { workers: [failedAt] })])[0].source, `need:fail:s-f:${iso(-20)}`);
+    assert.equal(m.needsItems([domain("f", { workers: [failedAt] })])[0].source, `need:fail:s-f:${iso(-20)}`);
 
     // The server ticks those to-dos by the same keys (src/jarvis-needs.mts).
     const { needKeys } = await import("../jarvis-needs.mjs");
-    const all = [doneBroken, failedRun, both, proposed, fresh, doneAsking, needsOld, failed, running, doneToday, task("r", repos[0].task), task("f", { workers: [failedAt] })];
+    const all = [doneBroken, failedRun, both, proposed, fresh, doneAsking, needsOld, failed, running, doneToday, domain("r", repos[0].domain), domain("f", { workers: [failedAt] })];
     assert.deepEqual([...needKeys(all)].sort(), m.needsItems(all).map((n) => n.source).sort(), "server and page agree on every ask's key");
 
     // ---- PR reviews asked for in Teams ----
@@ -197,11 +197,11 @@ assert.deepEqual(groups.done.map((t) => t.id), ["done-today"]);
     const withTeams = m.needsItems(all, asks);
     assert.deepEqual([...needKeys(all, asks)].sort(), withTeams.map((n) => n.source).sort(), "server and page agree on Teams asks' keys too");
     assert.deepEqual(withTeams.filter((n) => n.kind === "teams").map((n) => n.source), ["need:teams:8", "need:teams:7"], "the longest wait first, with the rest");
-    assert.deepEqual(m.taskNeeds(all).map((n) => n.source), m.needsItems(all).map((n) => n.source), "a task's asks are the same without Teams");
+    assert.deepEqual(m.domainNeeds(all).map((n) => n.source), m.needsItems(all).map((n) => n.source), "a domain's asks are the same without Teams");
     const teamsItem = withTeams.find((n) => n.source === "need:teams:7");
     assert.deepEqual(m.needTodo(teamsItem), {
         text: "Review PR 70: Fix 70 (Dana asked)",
-        source: { key: "need:teams:7", taskId: "", taskTitle: "PR 70: Fix 70", who: "Dana in Teams", link: asks[0].askers[0].link },
+        source: { key: "need:teams:7", domainId: "", domainTitle: "PR 70: Fix 70", who: "Dana in Teams", link: asks[0].askers[0].link },
     });
     assert.equal(m.needLine(withTeams.find((n) => n.source === "need:teams:8")), "Lee and Sam asked you to review PR 80");
     assert.equal(m.askersLine([teamsAsker("Dana")]), "Dana");
@@ -234,16 +234,16 @@ assert.deepEqual(groups.done.map((t) => t.id), ["done-today"]);
     const withComms = m.needsItems(all, asks, [mailNeed, chatNeed]);
     assert.deepEqual([...needKeys(all, asks, [chatNeed, mailNeed])].sort(), withComms.map((n) => n.source).sort(), "server and page agree on their keys");
     assert.deepEqual(withComms.filter((n) => n.kind === "comms").map((n) => n.source), [chatNeed.key, mailNeed.key], "the longest wait first");
-    assert.deepEqual(m.taskNeeds(all).length, m.needsItems(all).length, "never a task's");
+    assert.deepEqual(m.domainNeeds(all).length, m.needsItems(all).length, "never a domain's");
     const chatItem = withComms.find((n) => n.source === chatNeed.key);
     const mailItem = withComms.find((n) => n.source === mailNeed.key);
     assert.deepEqual(m.needTodo(chatItem), {
         text: "Confirm the canary date (Dana Lee in Teams)",
-        source: { key: chatNeed.key, taskId: "", taskTitle: "Chat with Dana Lee", who: "Dana Lee in Teams", link: chatNeed.link },
+        source: { key: chatNeed.key, domainId: "", domainTitle: "Chat with Dana Lee", who: "Dana Lee in Teams", link: chatNeed.link },
     });
     assert.deepEqual(m.needTodo(mailItem), {
         text: "Approve the plan (Ann Lu and 2 others by email)",
-        source: { key: mailNeed.key, taskId: "", taskTitle: "Canary plan", who: "Ann Lu and 2 others by email", link: mailNeed.link },
+        source: { key: mailNeed.key, domainId: "", domainTitle: "Canary plan", who: "Ann Lu and 2 others by email", link: mailNeed.link },
     });
     assert.equal(m.needTodo({ ...mailItem, need: { ...mailNeed, link: "" } }).source.link, undefined, "no link, none kept");
     assert.equal(m.needLine(chatItem), "Dana Lee: confirm the canary date");
@@ -258,7 +258,7 @@ assert.deepEqual(groups.done.map((t) => t.id), ["done-today"]);
     assert.equal(m.commsNeedWho({ ...mailNeed, people: [] }), "Someone");
     assert.equal(m.commsNeedWho({ ...mailNeed, people: ["A", "B"] }), "A and B");
     assert.equal(m.visibleNeeds(withComms, [todo(mailNeed.key)]).some((n) => n.source === mailNeed.key), false, "a to-do takes it out too");
-    const base = { tasks: [], reviewed: [], folders: [], organizations: [], comms: { asks: [], needs: [chatNeed] } };
+    const base = { domains: [], reviewed: [], folders: [], organizations: [], comms: { asks: [], needs: [chatNeed] } };
     assert.notEqual(m.todayFingerprint(base, ""), m.todayFingerprint({ ...base, comms: { asks: [], needs: [{ ...chatNeed, needsYou: "other" }] } }, ""), "a changed ask repaints");
 
     // ---- S360 items waiting on the user ----
@@ -278,17 +278,17 @@ assert.deepEqual(groups.done.map((t) => t.id), ["done-today"]);
         "server and page agree on S360 items' keys"
     );
     assert.deepEqual(withS360.filter((n) => n.kind === "s360").map((n) => n.source), [lateNeed.key, soonNeed.key, newNeed.key], "the longest wait first");
-    assert.equal(m.needsItems(all, [], [], [lateNeed]).length, m.taskNeeds(all).length + 1, "never a task's");
+    assert.equal(m.needsItems(all, [], [], [lateNeed]).length, m.domainNeeds(all).length + 1, "never a domain's");
     const lateItem = withS360.find((n) => n.source === lateNeed.key);
     const dueDay = new Date(Date.parse(lateNeed.item.due)).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
     assert.deepEqual(m.needTodo(lateItem), {
         text: `Resolve the S360 item: Rotate the storage keys (out of SLA, due ${dueDay})`,
-        source: { key: lateNeed.key, taskId: "", taskTitle: "Rotate the storage keys", who: "S360", link: lateNeed.item.link },
+        source: { key: lateNeed.key, domainId: "", domainTitle: "Rotate the storage keys", who: "S360", link: lateNeed.item.link },
     });
     assert.equal(m.needTodo(withS360.find((n) => n.source === soonNeed.key)).text, `Resolve the S360 item: Soon one (approaching its SLA, due ${dueDay})`);
     assert.deepEqual(m.needTodo(withS360.find((n) => n.source === newNeed.key)), {
         text: "Resolve the S360 item: New one",
-        source: { key: newNeed.key, taskId: "", taskTitle: "New one", who: "S360" },
+        source: { key: newNeed.key, domainId: "", domainTitle: "New one", who: "S360" },
     }, "no due date or link, none said or kept");
     assert.equal(m.needLine(lateItem), `S360: ${lateNeed.item.title} is out of SLA`);
     assert.equal(m.needLine(withS360.find((n) => n.source === soonNeed.key)), "S360: Soon one is approaching its SLA");
@@ -327,11 +327,11 @@ assert.deepEqual(m.copilotReviewControl("error").chip, { label: "Copilot review 
 assert.equal(m.copilotReviewControl("error").disabled, false);
 
 // ---- service filter ----
-const custom = task("custom", { org: null, project: null });
-const other = task("other", { org: "contoso", project: "Web" });
+const custom = domain("custom", { org: null, project: null });
+const other = domain("other", { org: "contoso", project: "Web" });
 assert.deepEqual(m.serviceOptions([custom, other, fresh], [pr(1)]), ["contoso/Web", "msazure/Azure AppConfig"]);
 assert.equal(m.inService(custom, m.ALL_SERVICES), true);
-assert.equal(m.inService(custom, "contoso/Web"), false, "custom tasks without a service only show under All");
+assert.equal(m.inService(custom, "contoso/Web"), false, "custom domains without a service only show under All");
 assert.equal(m.inService(other, "contoso/Web"), true);
 
 // ---- wording ----
@@ -343,13 +343,13 @@ assert.equal(m.ago("", NOW), "");
 assert.equal(m.agoPhrase(iso(-0.2), NOW), "just now");
 assert.equal(m.agoPhrase(iso(-5), NOW), "5m ago");
 assert.equal(
-    m.taskMeta(task("x", { workItem: { id: 2841124, type: "Task", state: "Active", url: "", parent: { id: 2841117, type: "User Story", title: "Pin upstream artifacts" } } })),
+    m.domainMeta(domain("x", { workItem: { id: 2841124, type: "Task", state: "Active", url: "", parent: { id: 2841117, type: "User Story", title: "Pin upstream artifacts" } } })),
     "Azure AppConfig · #2841124 · Task · Active · under User Story #2841117 Pin upstream artifacts",
 );
-assert.equal(m.taskMeta(custom), "custom task");
-assert.equal(m.todaySummary({ needs: 1, reviews: 2, running: 0, done: 1 }), "1 needs you · 1 done today", "PRs live in their own panel, not the Tasks summary");
-assert.equal(m.todaySummary({}), "Nothing in Tasks yet");
-assert.equal(m.SECTIONS.map((s) => s.id).join(), "needs,running,idle,done", "Tasks holds only tasks");
+assert.equal(m.domainMeta(custom), "custom domain");
+assert.equal(m.todaySummary({ needs: 1, reviews: 2, running: 0, done: 1 }), "1 needs you · 1 done today", "PRs live in their own panel, not the Domains summary");
+assert.equal(m.todaySummary({}), "Nothing in Domains yet");
+assert.equal(m.SECTIONS.map((s) => s.id).join(), "needs,running,idle,done", "Domains holds only domains");
 
 // ---- the quick note: an edit and what an agent added meanwhile ----
 const appended = "Standup at 10.\n\n[Jarvis, Oct 15, 3:00 PM] Canary is green.";
@@ -380,46 +380,46 @@ assert.deepEqual(m.reconcileNote("X", "X\nbuy milk", "X"), { kind: "draft", text
 assert.deepEqual(m.reconcileNote("X", "X\nbuy milk", "Rewritten"), { kind: "conflict" });
 
 // ---- repaint only on change ----
-const data = { tasks: [running], reviewed: [], folders: [], organizations: [] };
+const data = { domains: [running], reviewed: [], folders: [], organizations: [] };
 const a = m.todayFingerprint(data, "x");
 assert.equal(m.todayFingerprint(structuredClone(data), "x"), a);
 const streamed = structuredClone(data);
-streamed.tasks[0].workers[0].partial = "Writing…";
+streamed.domains[0].workers[0].partial = "Writing…";
 assert.notEqual(m.todayFingerprint(streamed, "x"), a, "streaming text repaints");
 assert.notEqual(m.todayFingerprint(data, "y"), a);
 const posted = structuredClone(data);
-posted.tasks[0].updates = { latest: { id: 9, text: "x", at: iso(-1) }, today: [{ id: 9 }] };
+posted.domains[0].updates = { latest: { id: 9, text: "x", at: iso(-1) }, today: [{ id: 9 }] };
 assert.notEqual(m.todayFingerprint(posted, "x"), a, "a new status update repaints");
 const written = structuredClone(data);
 written.overview = { phase: "fresh", text: "x", at: iso(-1), stale: false, error: null, model: null };
 assert.notEqual(m.todayFingerprint(written, "x"), a, "a new overview repaints");
 
 // ---- the overview: its folded line, and whether there's anything to write about ----
-const update = (id, text, at, author = "appconfig-api") => ({ id, taskId: "t", at: iso(at), author, sessionId: null, text });
+const update = (id, text, at, author = "appconfig-api") => ({ id, domainId: "t", at: iso(at), author, sessionId: null, text });
 const withUpdates = (t, latest, today = latest ? [latest] : []) => ({ ...t, updates: { latest, today } });
-const factTasks = [
-    withUpdates(task("Idle old", { updatedAt: iso(-200) }), update(1, "Docs drafted", -120)),
-    withUpdates(task("Idle fresh"), update(2, "Setup guide rewritten", -10)),
-    withUpdates(task("Asking", { workers: [worker({ requests: [request(-30)], label: "appconfig-tests" })] }), update(3, "Blocked on regions", -3)),
-    withUpdates(task("Asking longer", { workers: [worker({ requests: [request(-90)] })] }), null),
-    withUpdates(task("Broken", { workers: [worker({ state: "error", label: "appconfig-ui", updatedAt: iso(-5) })] }), update(4, "Half done", -60)),
-    withUpdates(task("Running quiet", { workers: [worker({ busy: true, state: "working", label: "appconfig-api", updatedAt: iso(-2) })] }), null),
-    withUpdates(task("Finished", { status: "done", doneAt: iso(-20) }), null),
-    withUpdates(task("Untouched"), null),
+const factDomains = [
+    withUpdates(domain("Idle old", { updatedAt: iso(-200) }), update(1, "Docs drafted", -120)),
+    withUpdates(domain("Idle fresh"), update(2, "Setup guide rewritten", -10)),
+    withUpdates(domain("Asking", { workers: [worker({ requests: [request(-30)], label: "appconfig-tests" })] }), update(3, "Blocked on regions", -3)),
+    withUpdates(domain("Asking longer", { workers: [worker({ requests: [request(-90)] })] }), null),
+    withUpdates(domain("Broken", { workers: [worker({ state: "error", label: "appconfig-ui", updatedAt: iso(-5) })] }), update(4, "Half done", -60)),
+    withUpdates(domain("Running quiet", { workers: [worker({ busy: true, state: "working", label: "appconfig-api", updatedAt: iso(-2) })] }), null),
+    withUpdates(domain("Finished", { status: "done", doneAt: iso(-20) }), null),
+    withUpdates(domain("Untouched"), null),
 ];
-assert.equal(m.overviewSummary(factTasks, START), "3 need you · 1 moving · 3 open · 1 done", "a task waiting on you counts there only");
-assert.equal(m.overviewSummary([factTasks[2]], START), "1 needs you", "never \"0 moving\" for a task that's only waiting on you");
+assert.equal(m.overviewSummary(factDomains, START), "3 need you · 1 moving · 3 open · 1 done", "a domain waiting on you counts there only");
+assert.equal(m.overviewSummary([factDomains[2]], START), "1 needs you", "never \"0 moving\" for a domain that's only waiting on you");
 assert.equal(m.overviewSummary([], START), "Nothing on Today yet");
-assert.equal(m.todayHasTasks(factTasks, START), true);
-assert.equal(m.todayHasTasks([doneYesterday], START), false, "only what Today shows counts");
-assert.equal("overviewFacts" in m, false, "the per-task lines are gone from Today so far: each task's card has them");
+assert.equal(m.todayHasDomains(factDomains, START), true);
+assert.equal(m.todayHasDomains([doneYesterday], START), false, "only what Today shows counts");
+assert.equal("overviewFacts" in m, false, "the per-domain lines are gone from Today so far: each domain's card has them");
 
 // ---- narrative mentions ----
 const known = [{ id: "t1", title: "Parameter editor" }];
-assert.deepEqual(m.narrativeParts("[[parameter editor]] is moving; [[Gone task]] finished.", known), [
-    { text: "parameter editor", mention: true, taskId: "t1" },
+assert.deepEqual(m.narrativeParts("[[parameter editor]] is moving; [[Gone domain]] finished.", known), [
+    { text: "parameter editor", mention: true, domainId: "t1" },
     { text: " is moving; " },
-    { text: "Gone task", mention: true, taskId: undefined },
+    { text: "Gone domain", mention: true, domainId: undefined },
     { text: " finished." },
 ]);
 assert.deepEqual(m.narrativeParts("No mentions.", known), [{ text: "No mentions." }]);
@@ -429,36 +429,36 @@ assert.deepEqual(
         { id: "t3", title: "Fix" },
     ]),
     [
-        { text: "[AppConfig] Fix export", mention: true, taskId: "t2" },
+        { text: "[AppConfig] Fix export", mention: true, domainId: "t2" },
         { text: " waits on " },
-        { text: "Fix", mention: true, taskId: "t3" },
+        { text: "Fix", mention: true, domainId: "t3" },
         { text: "." },
     ],
     "titles with brackets are matched whole, longest first",
 );
-assert.deepEqual(m.narrativeParts("[[Gone]] only.", []), [{ text: "Gone", mention: true, taskId: undefined }, { text: " only." }]);
+assert.deepEqual(m.narrativeParts("[[Gone]] only.", []), [{ text: "Gone", mention: true, domainId: undefined }, { text: " only." }]);
 assert.deepEqual(
-    m.narrativeParts("[[[Old] task]] and [[Fix [v2]]] are done.", []),
+    m.narrativeParts("[[[Old] domain]] and [[Fix [v2]]] are done.", []),
     [
-        { text: "[Old] task", mention: true, taskId: undefined },
+        { text: "[Old] domain", mention: true, domainId: undefined },
         { text: " and " },
-        { text: "Fix [v2]", mention: true, taskId: undefined },
+        { text: "Fix [v2]", mention: true, domainId: undefined },
         { text: " are done." },
     ],
-    "a gone task with brackets still reads as a name",
+    "a gone domain with brackets still reads as a name",
 );
 
 // ---- narrative points ----
-const points = (text, tasks = known) => m.narrativeLines(text, tasks);
+const points = (text, domains = known) => m.narrativeLines(text, domains);
 assert.deepEqual(points("- [[Parameter editor]] is moving.\n- 3 PRs wait on you\n"), [
-    [{ text: "Parameter editor", mention: true, taskId: "t1" }, { text: " is moving." }],
+    [{ text: "Parameter editor", mention: true, domainId: "t1" }, { text: " is moving." }],
     [{ text: "3 PRs wait on you" }],
 ]);
 assert.deepEqual(
     points("32 pull requests await your review. [[Canary v1.2]] is waiting on runs.  Nothing approved today.", [{ id: "t9", title: "Canary v1.2" }]),
     [
         [{ text: "32 pull requests await your review." }],
-        [{ text: "Canary v1.2", mention: true, taskId: "t9" }, { text: " is waiting on runs." }],
+        [{ text: "Canary v1.2", mention: true, domainId: "t9" }, { text: " is waiting on runs." }],
         [{ text: "Nothing approved today." }],
     ],
     "an older prose write-up shows a sentence per point; a title's period doesn't split",
@@ -466,7 +466,7 @@ assert.deepEqual(
 assert.deepEqual(points("", known), []);
 assert.deepEqual(points("Just one line"), [[{ text: "Just one line" }]]);
 
-// ---- a task's artifacts ----
+// ---- a domain's artifacts ----
 assert.equal(m.formatBytes(0), "0 B");
 assert.equal(m.formatBytes(1023), "1023 B");
 assert.equal(m.formatBytes(1536), "1.5 KB");
@@ -486,10 +486,10 @@ assert.equal(m.artifactRole("recap.md"), "Recap");
 assert.equal(m.artifactRole("design.md"), "");
 assert.ok(m.isMarkdownName("a.MD") && !m.isMarkdownName("a.txt"));
 
-// ---- a task's timeline over its life, by day ----
+// ---- a domain's timeline over its life, by day ----
 const at = (y, mo, d, h) => new Date(y, mo, d, h).toISOString();
 const NOW_DAY = new Date(2026, 9, 15, 20).getTime();
-const st = (id, iso) => ({ id, taskId: "t", at: iso, author: "w", sessionId: null, text: `s${id}` });
+const st = (id, iso) => ({ id, domainId: "t", at: iso, author: "w", sessionId: null, text: `s${id}` });
 const days = m.statusDays([st(9, at(2026, 9, 15, 18)), st(8, at(2026, 9, 15, 9)), st(7, at(2026, 9, 14, 17)), st(5, at(2026, 9, 10, 12)), st(2, at(2025, 11, 30, 12))], NOW_DAY);
 assert.deepEqual(days.map((d) => [d.label.replace(/\s+/g, " "), d.items.map((s) => s.id)]).slice(0, 2), [["Today", [9, 8]], ["Yesterday", [7]]]);
 assert.equal(days.length, 4);
@@ -502,8 +502,8 @@ assert.equal(m.activityLine(""), "Thinking…");
 assert.equal(m.activityLine("view"), "Using view…");
 assert.equal(m.activityLine("Writing the recap"), "Writing the recap…", "a phrase isn't a tool name");
 const rtask = (over) => ({ status: "done", workers: [{}], recap: null, ...over });
-assert.equal(m.recapLine(rtask({ status: "open" }), false), null, "an open task says nothing about a recap");
-assert.equal(m.recapLine(rtask({}), true), null, "a done task with its recap says nothing");
+assert.equal(m.recapLine(rtask({ status: "open" }), false), null, "an open domain says nothing about a recap");
+assert.equal(m.recapLine(rtask({}), true), null, "a done domain with its recap says nothing");
 assert.deepEqual(m.recapLine(rtask({}), false), { text: "No recap yet.", tone: "idle", busy: false, action: "Write recap" });
 assert.equal(m.recapLine(rtask({ workers: [] }), false), null, "no workers, nobody to write one");
 assert.deepEqual(m.recapLine(rtask({ recap: { state: "writing", by: "appconfig" } }), false), {
@@ -528,10 +528,10 @@ assert.equal(m.overviewFreshness({ phase: "failed" }, NOW), "Write-up unavailabl
 assert.equal(m.overviewFreshness({ phase: "none" }, NOW), "");
 assert.equal(m.overviewFreshness(undefined, NOW), "");
 
-// ---- a task's pull requests ----
+// ---- a domain's pull requests ----
 const rv = (vote, over = {}) => ({ name: "r", vote, isRequired: false, isContainer: false, ...over });
 const tpr = (prId, snap = {}, over = {}) => ({
-    taskId: "t",
+    domainId: "t",
     org: "msazure",
     prId,
     source: "branch",
@@ -577,7 +577,7 @@ assert.deepEqual(
         unresolved: 3,
     })).map((s) => [s.kind, s.count]),
     [["checks", "2"], ["approvals", "1/2"], ["comments", "3"]],
-    "the task sheet's cards draw an icon and a number",
+    "the domain sheet's cards draw an icon and a number",
 );
 assert.deepEqual(m.prSignals(tpr(1)).map((s) => [s.kind, s.count]), [["approvals", "0"]]);
 assert.deepEqual(m.prSignals(tpr(1, { mergeStatus: "conflicts" })).map((s) => [s.kind, s.count]), [["conflicts", undefined], ["approvals", "0"]], "conflicts keep their words");
@@ -586,7 +586,7 @@ assert.deepEqual(m.prSignals(tpr(1, { isDraft: true }, { checks: { passed: 0, fa
 assert.deepEqual(m.prSignals(tpr(1, { status: "completed" })), [], "finished PRs need nothing");
 assert.ok(m.prNeedsAttention(tpr(1, { mergeStatus: "conflicts" })));
 assert.ok(!m.prNeedsAttention(tpr(1)));
-const grouped = m.groupTaskPrs([
+const grouped = m.groupDomainPrs([
     tpr(10),
     tpr(11, { status: "completed", closed: "2026-10-01T00:00:00Z" }),
     tpr(12, { mergeStatus: "conflicts" }),
@@ -606,7 +606,7 @@ assert.deepEqual(m.prChipText(tpr(5, { status: "completed" })), { text: "PR 5 ·
 assert.equal(m.prSourceText("workitem"), "Linked to the work item in Azure DevOps");
 assert.equal(m.prSourceText("branch"), "From a worker's branch");
 
-// ---- a task's validation chains: the card chip, Needs you, and stages ----
+// ---- a domain's validation chains: the card chip, Needs you, and stages ----
 assert.equal(m.validationChip(null), null);
 assert.equal(m.validationChip(vsum([])), null, "no chains and nothing proposed: no chip");
 assert.deepEqual(m.validationChip(vsum()), { text: "Validation · 1 chain · not run", tone: "idle" });
@@ -629,42 +629,42 @@ assert.deepEqual(
 );
 assert.deepEqual(m.validationChip(vsum([vchain({ run: lost })])), { text: "Validation · 1 of 1 failed", tone: "off" }, "a failure the user saw is quiet");
 assert.deepEqual(m.validationChip(vsum([], { proposals: [vproposal()] })), { text: "Validation · 1 proposal", tone: "warn" });
-const proposalTask = task("proposed", { validation: vsum([], { proposals: [vproposal()] }) });
-assert.equal(m.validationNeed(proposalTask), 'W1 proposed a validation chain "Build and test" of 2 pipelines');
-assert.equal(m.validationNeed(task("change", { validation: vsum([vchain()], { proposals: [vproposal({ chainId: "c1" })] }) })), 'W1 proposed a change to the validation chain "Build and test"');
-assert.equal(m.taskSection(proposalTask, START), "needs", "a proposal to review needs the user");
-const failedRun = task("vfailed", { validation: vsum([vchain({ run: lost, failures: [lost] })]) });
+const proposalDomain = domain("proposed", { validation: vsum([], { proposals: [vproposal()] }) });
+assert.equal(m.validationNeed(proposalDomain), 'W1 proposed a validation chain "Build and test" of 2 pipelines');
+assert.equal(m.validationNeed(domain("change", { validation: vsum([vchain()], { proposals: [vproposal({ chainId: "c1" })] }) })), 'W1 proposed a change to the validation chain "Build and test"');
+assert.equal(m.domainSection(proposalDomain, START), "needs", "a proposal to review needs the user");
+const failedRun = domain("vfailed", { validation: vsum([vchain({ run: lost, failures: [lost] })]) });
 assert.equal(m.validationNeed(failedRun), 'Validation "Build and test" failed at Deploy (run by x-worker-2)');
 const forPr = vrun({ ...lost, runId: "r3", for: "PR 12" });
-assert.equal(m.validationNeed(task("forpr", { validation: vsum([vchain({ run: forPr, failures: [forPr] })]) })), 'Validation "Build and test" failed at Deploy for PR 12');
+assert.equal(m.validationNeed(domain("forpr", { validation: vsum([vchain({ run: forPr, failures: [forPr] })]) })), 'Validation "Build and test" failed at Deploy for PR 12');
 assert.equal(
-    m.validationNeed(task("two", { validation: vsum([vchain({ run: lost, failures: [lost] })], { proposals: [vproposal()] }) })),
+    m.validationNeed(domain("two", { validation: vsum([vchain({ run: lost, failures: [lost] })], { proposals: [vproposal()] }) })),
     'W1 proposed a validation chain "Build and test" of 2 pipelines (+1 more)',
 );
-assert.equal(m.validationFocus(m.validationNeeds(proposalTask)[0]), "proposal:p1");
+assert.equal(m.validationFocus(m.validationNeeds(proposalDomain)[0]), "proposal:p1");
 assert.equal(m.validationFocus(m.validationNeeds(failedRun)[0]), "chain:c1:r1", "a failure opens its chain at that run");
 assert.equal(m.validationFocus(undefined), "");
 assert.equal(
     m.validationChipTitle(vsum([vchain({ run: vrun({ by: "x-worker-1" }), queued: 1 }), vchain({ chainId: "c2", name: "Deploy to dev" })], { proposals: [vproposal({ name: "Smoke" })] })),
     "Build and test: running 1 of 3 (x-worker-1), 1 waiting\nDeploy to dev: not run\nW1 proposed a new chain, Smoke",
 );
-assert.equal(m.taskSection(failedRun, START), "needs");
-assert.equal(m.taskSection({ ...failedRun, status: "done", doneAt: iso(-1) }, START), "done", "a done task's old failure doesn't need the user");
-assert.equal(m.taskSection(task("vok", { validation: vsum([vchain({ run: vrun({ status: "succeeded" }) })]) }), START), "idle");
+assert.equal(m.domainSection(failedRun, START), "needs");
+assert.equal(m.domainSection({ ...failedRun, status: "done", doneAt: iso(-1) }, START), "done", "a done domain's old failure doesn't need the user");
+assert.equal(m.domainSection(domain("vok", { validation: vsum([vchain({ run: vrun({ status: "succeeded" }) })]) }), START), "idle");
 assert.deepEqual(
     m.chainStages([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }], [{ from: "a", to: "c" }, { from: "b", to: "c" }, { from: "c", to: "d" }]).map((s) => s.map((n) => n.id)),
     [["a", "b"], ["c"], ["d"]],
 );
 assert.deepEqual(m.chainStages([{ id: "a" }, { id: "b" }], [{ from: "a", to: "b" }, { from: "b", to: "a" }]).flat().length, 2, "a cycle still lists every block");
-const fp = (t) => m.todayFingerprint({ tasks: [t], reviewed: [], overview: null }, "");
+const fp = (t) => m.todayFingerprint({ domains: [t], reviewed: [], overview: null }, "");
 assert.notEqual(
-    fp(task("x", { validation: vsum([vchain({ run: vrun({ done: 1 }), running: 1 })]) })),
-    fp(task("x", { validation: vsum([vchain({ run: vrun({ done: 2 }), running: 1 })]) })),
+    fp(domain("x", { validation: vsum([vchain({ run: vrun({ done: 1 }), running: 1 })]) })),
+    fp(domain("x", { validation: vsum([vchain({ run: vrun({ done: 2 }), running: 1 })]) })),
     "Today repaints as a run moves on",
 );
 assert.notEqual(
-    fp(task("x", { validation: vsum([vchain({ run: vrun(), running: 1 })]) })),
-    fp(task("x", { validation: vsum([vchain({ run: vrun(), running: 2 })]) })),
+    fp(domain("x", { validation: vsum([vchain({ run: vrun(), running: 1 })]) })),
+    fp(domain("x", { validation: vsum([vchain({ run: vrun(), running: 2 })]) })),
     "…and when another run of the chain starts",
 );
 
@@ -711,7 +711,7 @@ assert.notEqual(
 
 // ---- to-dos made from S360 items and PRs ----
 {
-    const td = (key, done = false) => ({ id: Math.random(), text: "t", done, source: key ? { key, taskId: "", taskTitle: "", who: "" } : null });
+    const td = (key, done = false) => ({ id: Math.random(), text: "t", done, source: key ? { key, domainId: "", domainTitle: "", who: "" } : null });
     assert.deepEqual([...m.openTodoKeys([td("pr:msazure:1"), td("pr:msazure:2", true), td(null), td("need:s360:0123456789abcdef")])], ["pr:msazure:1", "need:s360:0123456789abcdef"], "open ones with a source");
     assert.equal(m.openTodoKeys(undefined).size, 0);
 
@@ -724,7 +724,7 @@ assert.notEqual(
     };
     assert.deepEqual(m.s360Todo(item), {
         text: "Resolve the S360 item: Rotate the storage keys",
-        source: { key: "need:s360:0123456789abcdef", taskId: "", taskTitle: "Rotate the storage keys", who: "S360", link: item.link },
+        source: { key: "need:s360:0123456789abcdef", domainId: "", domainTitle: "Rotate the storage keys", who: "S360", link: item.link },
     });
     assert.deepEqual(m.s360Todo(item), m.needTodo({ kind: "s360", source: "need:s360:0123456789abcdef", at: 0, need: { key: "need:s360:0123456789abcdef", at: iso(0), item } }));
 
@@ -737,7 +737,7 @@ assert.notEqual(
     assert.deepEqual(m.prTodo(p(7)), {
         text: "Review PR 7: Fix the cache 7",
         source: {
-            key: "pr:msazure:7", taskId: "", taskTitle: "PR 7: Fix the cache 7", who: "Dana Lee's PR",
+            key: "pr:msazure:7", domainId: "", domainTitle: "PR 7: Fix the cache 7", who: "Dana Lee's PR",
             link: "https://dev.azure.com/MSAzure/One/_git/AppConfig/pullrequest/7",
             pr: { org: "MSAzure", project: "One", repoId: "0d3c1a2b-1111-4222-8333-444455556666", id: 7 },
         },
@@ -748,7 +748,7 @@ assert.notEqual(
     assert.equal(own.source.link, undefined, "no link, none kept");
     assert.equal(m.prTodo(p(9, { author: undefined })).source.who, "Someone's PR");
     assert.equal(m.prTodo(p(10, { title: "" })).text, "Review PR 10");
-    assert.ok(m.prTodo(p(11, { title: "x".repeat(400) })).source.taskTitle.length <= 140);
+    assert.ok(m.prTodo(p(11, { title: "x".repeat(400) })).source.domainTitle.length <= 140);
 
     // The right-click's targets: the row alone, or the whole selection when the row is in it.
     const [a, b, c] = [p(1), p(2), p(3)];

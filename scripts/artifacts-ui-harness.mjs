@@ -1,7 +1,7 @@
-// The Artifacts window (artifacts.html, artifacts.ts) and the task drawer's Artifacts tab that opens it, in hidden
+// The Artifacts window (artifacts.html, artifacts.ts) and the domain drawer's Artifacts tab that opens it, in hidden
 // Electron windows: the list and the file beside it, files picked here or asked for through the hash, asking a worker
 // about selected text, editing with saves as it's typed (failed saves, and a worker's write in between), new notes, delete, pictures and files that aren't text, following a
-// worker's changes, a removed task, and the drawer opening the window, making a note into its editor, and reading
+// worker's changes, a removed domain, and the drawer opening the window, making a note into its editor, and reading
 // its list again on the window's word.
 // Set ADO_PR_OPS_UI_SCREENSHOT to a .png path to save the window at 1080 × 820 (and at 600 × 700, beside it as -narrow.png),
 // with a picture open (-picture.png) and a file that isn't text (-other.png).
@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const TASK = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const DOMAIN = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const picture = readFileSync(resolve(web, "..", "assets", "icon.png"));
 // Two solid-color VP8 frames, 64 x 36, one second long.
@@ -22,14 +22,14 @@ const root = mkdtempSync(join(tmpdir(), "artifacts-ui-"));
 const shot = process.env.ADO_PR_OPS_UI_SCREENSHOT ? resolve(process.env.ADO_PR_OPS_UI_SCREENSHOT).replace(/\\/g, "/") : "";
 const electron = (await import("electron")).default;
 
-// ---- in the window, before artifacts.js runs: the task's files and a fake API over them -------------------------
+// ---- in the window, before artifacts.js runs: the domain's files and a fake API over them -------------------------
 
-function fake(task) {
+function fake(domain) {
     const mode = new URLSearchParams(location.search).get("fake") || "";
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let clock = Date.now() - 60 * 60_000;
     const stamp = () => new Date((clock += 1000)).toISOString();
-    const dir = "C:\\Tasks\\Devis app development\\artifacts";
+    const dir = "C:\\Domains\\Devis app development\\artifacts";
     const S = {
         workers: [{ sessionId: "ac000000-0000-4000-8000-000000000001", label: "River", busy: true },
                   { sessionId: "ac000000-0000-4000-8000-000000000002", label: "Sky", busy: false }],
@@ -77,7 +77,7 @@ function fake(task) {
         if (url.pathname === "/api/jarvis/workers/log") return json({ messages: S.log });
         if (url.pathname === "/api/jarvis/workers/live") return json({ live: { busy: false, queue: [] } });
         const id = body?.id ?? q.get("id");
-        if (S.gone || id !== task) return json({ error: "Task not found." }, 404);
+        if (S.gone || id !== domain) return json({ error: "Domain not found." }, 404);
         if (S.failSaves && method === "POST" && url.pathname === "/api/jarvis/artifact") {
             S.failSaves--;
             return json({ error: "The disk is full." }, 500);
@@ -89,7 +89,7 @@ function fake(task) {
                 const name = method === "POST" ? body.name : q.get("name");
                 const cur = find(name);
                 if (method === "POST") {
-                    if (body.create && cur) return json({ error: `${name} is already in this task's Artifacts.` }, 409);
+                    if (body.create && cur) return json({ error: `${name} is already in this domain's Artifacts.` }, 409);
                     if (cur?.kind) return json({ error: `${cur.name} isn't a text file, so it can't be changed here.` }, 409);
                     if (typeof body.base === "string" && cur && cur.content !== body.base) {
                         return json({ error: `${cur.name} changed while you were editing it.` }, 409);
@@ -126,7 +126,7 @@ function fake(task) {
 
 // ---- the window's checks ---------------------------------------------------------------------------------------------
 
-function windowSteps(task) {
+function windowSteps(domain) {
     const failures = [];
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const check = (name, ok) => { if (!ok) failures.push(name); };
@@ -172,8 +172,8 @@ function windowSteps(task) {
         // ---- the first paint ----
         await until("the list loads", () => names().length === 4);
         check("the list is note, recap, then newest", JSON.stringify(names()) === JSON.stringify(["note.md", "recap.md", "design.md", "data.json"]));
-        check("the window title names the task", document.title === "Devis app development \u00b7 Artifacts");
-        check("the title bar names the task", $("#artsTitle").textContent === "Artifacts \u00b7 Devis app development");
+        check("the window title names the domain", document.title === "Devis app development \u00b7 Artifacts");
+        check("the title bar names the domain", $("#artsTitle").textContent === "Artifacts \u00b7 Devis app development");
         check("the count shows", $(".aw-count").textContent === " 4");
         check("the folder shows under the list", $(".aw-dir").textContent === dir && !$(".aw-dir").hidden);
         check("roles show in the meta line", item("note.md").querySelector(".aw-file-meta").textContent.startsWith("Shared note \u00b7 ") &&
@@ -182,7 +182,7 @@ function windowSteps(task) {
         check("without a file in the hash, the note opens", current().join() === "note.md" && location.hash === "#file=note.md");
         check("the note is directly editable but can't be deleted", !!first() && !$('[data-act="aw-edit"], [data-act="aw-delete"]'));
         check("the file's path shows", $(".aw-path")?.textContent === `${dir}\\note.md`);
-        check("the request names the task", calls.some((c) => c.path === "/api/jarvis/artifacts" && c.q.id === task));
+        check("the request names the domain", calls.some((c) => c.path === "/api/jarvis/artifacts" && c.q.id === domain));
 
         // ---- picking files ----
         item("design.md").click();
@@ -277,7 +277,7 @@ function windowSteps(task) {
         press(area(), "Escape");
         await until("Escape closes the untouched block", viewing);
 
-        // Without a known creator, the pill and the menu list the task's workers.
+        // Without a known creator, the pill and the menu list the domain's workers.
         item("recap.md").click();
         await shows("recap.md", () => $(".aw-md p"));
         select($(".aw-md p"));
@@ -329,9 +329,9 @@ function windowSteps(task) {
         const afterBlur = original.replace("The window.", "The **window**.\n\nMore.");
         await until("blur saves at once", () => posts().length === sent + 1 && viewing() && saveText() === "Saved", 1000);
         const blurSave = posts().at(-1)?.body;
-        check("the save keeps untouched Markdown and names its base", blurSave?.content === afterBlur && blurSave?.base === original && blurSave?.id === task);
+        check("the save keeps untouched Markdown and names its base", blurSave?.content === afterBlur && blurSave?.base === original && blurSave?.id === domain);
         check("the file holds it", find("design.md").content === afterBlur && crumb() === "design.md");
-        await until("the save tells the Workspace", () => broadcasts.some((b) => b.type === "changed" && b.taskId === task));
+        await until("the save tells the Workspace", () => broadcasts.some((b) => b.type === "changed" && b.domainId === domain));
 
         const withHeading = (h) => afterBlur.replace("# Design", h);
         first().click();
@@ -459,7 +459,7 @@ function windowSteps(task) {
         $("#aw-new-name").value = "design.md";
         clearToast();
         $('form[data-form="aw-new"]').requestSubmit();
-        await until("a taken name is refused", () => toastText().includes("already in this task's Artifacts"));
+        await until("a taken name is refused", () => toastText().includes("already in this domain's Artifacts"));
         check("the form stays", !!$("#aw-new-name") && $("#aw-new-name").value === "design.md");
         press($("#aw-new-name"), "Escape");
         await shows("findings.md", viewing);
@@ -479,7 +479,7 @@ function windowSteps(task) {
         check("the dialog names the file", $(".ask-overlay").textContent.includes("findings.md"));
         $(".ask-overlay .pa-confirm").click();
         await until("the file is deleted", () => toastText() === "Deleted findings.md");
-        check("the delete names the task and file", calls.some((c) => c.path === "/api/jarvis/artifact/delete" && c.body.id === task && c.body.name === "findings.md"));
+        check("the delete names the domain and file", calls.some((c) => c.path === "/api/jarvis/artifact/delete" && c.body.id === domain && c.body.name === "findings.md"));
         await shows("note.md", viewing);
         await until("the list drops it", () => !names().includes("findings.md"));
         await until("the Workspace hears of the delete", () => broadcasts.length > deletesBefore);
@@ -500,17 +500,17 @@ function windowSteps(task) {
 
         clearToast();
         location.hash = "#file=ghost.md";
-        await until("a missing file says so", () => toastText() === "ghost.md isn't in this task's Artifacts anymore.");
+        await until("a missing file says so", () => toastText() === "ghost.md isn't in this domain's Artifacts anymore.");
         await shows("note.md", viewing);
 
         // The folder button asks the service to open it.
         $('[data-act="aw-folder"]').click();
-        await until("the folder opens", () => calls.some((c) => c.path === "/api/jarvis/artifacts/open-folder" && c.body.id === task));
+        await until("the folder opens", () => calls.some((c) => c.path === "/api/jarvis/artifacts/open-folder" && c.body.id === domain));
 
         // ---- files that aren't text ----
         const { putFile } = window.W;
         const pictureIcon = (name) => !!item(name)?.querySelector(".aw-file-icon")?.innerHTML.includes('cx="6" cy="6.25"');
-        const reveals = (name) => calls.filter((c) => c.path === "/api/jarvis/artifact/reveal" && c.body.id === task && c.body.name === name).length;
+        const reveals = (name) => calls.filter((c) => c.path === "/api/jarvis/artifact/reveal" && c.body.id === domain && c.body.name === name).length;
         const stateTitle = () => $(".aw-main .cw-state-title")?.textContent || "";
         putFile("shot.png", "image", 2048);
         putFile("broken.png", "image", 300);
@@ -547,7 +547,7 @@ function windowSteps(task) {
         item("shot.png").click();
         await shows("shot.png", () => $(".aw-img")?.complete && $(".aw-img").naturalWidth > 0);
         const src = new URL($(".aw-img").src);
-        check("the picture comes from the service", src.pathname === "/api/jarvis/artifact/raw" && src.searchParams.get("id") === task && src.searchParams.get("name") === "shot.png");
+        check("the picture comes from the service", src.pathname === "/api/jarvis/artifact/raw" && src.searchParams.get("id") === domain && src.searchParams.get("name") === "shot.png");
         check("the picture's address names its version", src.searchParams.get("v") === `${find("shot.png").modifiedAt}-2048`);
         check("a picture has Show in folder and Delete, but no Edit", !!$('.aw-head [data-act="aw-reveal"]') && !!$('[data-act="aw-delete"]') && !$('[data-act="aw-edit"]'));
         check("a picture's path shows", $(".aw-path")?.textContent === `${dir}\\shot.png`);
@@ -586,20 +586,20 @@ function windowSteps(task) {
         window.dispatchEvent(new Event("focus"));
         await until("the others go too", () => !names().some((n) => ["shot.png", "broken.png", "huge.log"].includes(n)));
 
-        // ---- the task is removed during an edit ----
+        // ---- the domain is removed during an edit ----
         first().click();
         type(area(), "Keep me");
         S.gone = true;
         clearToast();
         window.dispatchEvent(new Event("focus"));
-        await until("the edit hears the task is gone", () => toastText().startsWith("This task was removed"));
+        await until("the edit hears the domain is gone", () => toastText().startsWith("This domain was removed"));
         check("the full unsaved Markdown stays to copy", area()?.value === "Keep me\n\nDecisions go here." && area().readOnly);
         check("the head says it's unsaved, with Close window", crumb() === "Unsaved note.md" && !!$('.aw-head [data-act="aw-close"]') && !$(".aw-askpill"));
-        check("the title drops the task", document.title === "Artifacts \u00b7 Devis");
+        check("the title drops the domain", document.title === "Artifacts \u00b7 Devis");
         const after = calls.length;
         window.dispatchEvent(new Event("focus"));
         await sleep(60);
-        check("a gone task isn't asked again", calls.length === after);
+        check("a gone domain isn't asked again", calls.length === after);
 
         check("no page errors", errors.length === 0);
         return { failures: failures.concat(errors) };
@@ -613,8 +613,8 @@ async function bootChecks(expect) {
     for (let i = 0; i < 300; i++) {
         const done =
             expect === "edit" ? $(".aw-main textarea") :
-            expect === "gone" ? $(".cw-state-title")?.textContent === "This task is gone" :
-            $(".cw-state-title")?.textContent === "This window needs a task";
+            expect === "gone" ? $(".cw-state-title")?.textContent === "This domain is gone" :
+            $(".cw-state-title")?.textContent === "This window needs a domain";
         if (done) break;
         await sleep(10);
     }
@@ -623,11 +623,11 @@ async function bootChecks(expect) {
         if ($(".aw-crumb")?.textContent !== "Editing design.md") failures.push("boot: #file=…&edit=1 opens that file's editor");
         if (location.hash !== "#file=design.md") failures.push("boot: the hash drops edit once it's open");
     } else if (expect === "gone") {
-        if ($(".cw-state-title")?.textContent !== "This task is gone") failures.push("boot: a removed task says so");
-        if (!$('[data-act="aw-close"]')) failures.push("boot: a removed task offers Close window");
+        if ($(".cw-state-title")?.textContent !== "This domain is gone") failures.push("boot: a removed domain says so");
+        if (!$('[data-act="aw-close"]')) failures.push("boot: a removed domain offers Close window");
     } else {
-        if ($(".cw-state-title")?.textContent !== "This window needs a task") failures.push("boot: no task id says so");
-        if (W.calls.some((c) => c.path.startsWith("/api/jarvis/"))) failures.push("boot: no task id asks for nothing");
+        if ($(".cw-state-title")?.textContent !== "This window needs a domain") failures.push("boot: no domain id says so");
+        if (W.calls.some((c) => c.path.startsWith("/api/jarvis/"))) failures.push("boot: no domain id asks for nothing");
     }
     failures.push(...W.errors);
     return { failures };
@@ -635,7 +635,7 @@ async function bootChecks(expect) {
 
 // ---- the drawer's Artifacts tab -----------------------------------------------------------------------------------
 
-async function drawerSteps(task) {
+async function drawerSteps(domain) {
     const failures = [];
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const check = (name, ok) => { if (!ok) failures.push(name); };
@@ -658,7 +658,7 @@ async function drawerSteps(task) {
         { name: "design.md", size: 20, modifiedAt: at },
     ];
     const t = {
-        id: task, title: "Devis app development", folder: "C:\\Tasks\\Devis", org: null, project: null, workItem: null,
+        id: domain, title: "Devis app development", folder: "C:\\Domains\\Devis", org: null, project: null, workItem: null,
         status: "open", createdAt: at, updatedAt: at, doneAt: null, workers: [], updates: { latest: null, today: [] }, prs: [],
     };
     const calls = [];
@@ -671,29 +671,29 @@ async function drawerSteps(task) {
         calls.push({ path: url.pathname, method: init.method || "GET", body });
         let data = {};
         if (url.pathname === "/api/jarvis/statuses") data = { statuses: [], hasMore: false };
-        else if (url.pathname === "/api/jarvis/task-prs") data = { prs: [], syncedAt: null };
+        else if (url.pathname === "/api/jarvis/domain-prs") data = { prs: [], syncedAt: null };
         else if (url.pathname === "/api/models") data = { models: [] };
-        else if (url.pathname === "/api/jarvis/artifacts") data = { artifacts: files.slice(), dir: "C:\\Tasks\\Devis\\artifacts", title: t.title };
+        else if (url.pathname === "/api/jarvis/artifacts") data = { artifacts: files.slice(), dir: "C:\\Domains\\Devis\\artifacts", title: t.title };
         else if (url.pathname === "/api/jarvis/artifact" && init.method === "POST") {
             const made = { name: body.name, size: body.content.length, modifiedAt: new Date().toISOString() };
             files.push(made);
-            data = { artifact: { ...made, content: body.content, path: `C:\\Tasks\\Devis\\artifacts\\${body.name}` } };
+            data = { artifact: { ...made, content: body.content, path: `C:\\Domains\\Devis\\artifacts\\${body.name}` } };
         }
         return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
     };
     const opened = [];
     window.open = (url, name) => { opened.push({ url, name }); return null; };
-    const { openTaskModal, closeTaskModal } = await import("/jarvisTask.js");
-    const host = { task: () => t, todayAt: () => Date.now(), refresh: async () => {}, startWorker() {}, deleteTask() {}, openPr: async () => {} };
+    const { openDomainModal, closeDomainModal } = await import("/jarvisDomain.js");
+    const host = { domain: () => t, todayAt: () => Date.now(), refresh: async () => {}, startWorker() {}, deleteDomain() {}, openPr: async () => {} };
     const lists = () => calls.filter((c) => c.path === "/api/jarvis/artifacts").length;
 
-    openTaskModal(t.id, host, "artifacts");
+    openDomainModal(t.id, host, "artifacts");
     await until("the drawer lists the artifacts", () => $$(".tm-art").length === 2);
     const design = $$(".tm-art").find((b) => b.dataset.name === "design.md");
     check("a file says where it opens", design.title === "Open design.md in the Artifacts window");
     design.click();
-    check("a file opens the task's Artifacts window on it",
-        opened.length === 1 && opened[0].url === `/artifacts.html?task=${task}#file=design.md` && opened[0].name === `devis-artifacts-${task}`);
+    check("a file opens the domain's Artifacts window on it",
+        opened.length === 1 && opened[0].url === `/artifacts.html?domain=${domain}#file=design.md` && opened[0].name === `devis-artifacts-${domain}`);
     check("the drawer keeps its list", $$(".tm-art").length === 2 && !$(".tm-arts textarea") && !$(".tm-arts .md"));
 
     $('[data-act="art-new"]').click();
@@ -702,27 +702,27 @@ async function drawerSteps(task) {
     input.value = "findings.md";
     $('form[data-form="art-new"]').requestSubmit();
     await until("the note opens in the window's editor", () => opened.length === 2);
-    check("the window opens on the new note's editor", opened[1]?.url === `/artifacts.html?task=${task}#file=findings.md&edit=1` && opened[1]?.name === `devis-artifacts-${task}`);
-    check("the note is made with create", calls.some((c) => c.method === "POST" && c.body?.create === true && c.body?.name === "findings.md" && c.body?.id === task));
+    check("the window opens on the new note's editor", opened[1]?.url === `/artifacts.html?domain=${domain}#file=findings.md&edit=1` && opened[1]?.name === `devis-artifacts-${domain}`);
+    check("the note is made with create", calls.some((c) => c.method === "POST" && c.body?.create === true && c.body?.name === "findings.md" && c.body?.id === domain));
     await until("the drawer goes back to the list with the note", () => !$("#tm-art-name") && $$(".tm-art").some((b) => b.dataset.name === "findings.md"));
     check("focus goes back to New note", document.activeElement === $('[data-act="art-new"]'));
 
-    // The window changed a file: the drawer reads its list again, for its own task only.
+    // The window changed a file: the drawer reads its list again, for its own domain only.
     const before = lists();
     const channel = new BroadcastChannel("devis-artifacts");
-    channel.postMessage({ type: "changed", taskId: task.toUpperCase() });
+    channel.postMessage({ type: "changed", domainId: domain.toUpperCase() });
     await until("the window's change reaches the drawer", () => lists() > before);
     const now = lists();
-    channel.postMessage({ type: "changed", taskId: "7c9e6679-7425-40de-944b-e07fc1f90ae7" });
-    channel.postMessage({ type: "other", taskId: task });
+    channel.postMessage({ type: "changed", domainId: "7c9e6679-7425-40de-944b-e07fc1f90ae7" });
+    channel.postMessage({ type: "other", domainId: domain });
     await sleep(120);
-    check("another task's change, or another message, is ignored", lists() === now);
+    check("another domain's change, or another message, is ignored", lists() === now);
     channel.close();
 
     $('[data-act="art-new"]').click();
     $("#tm-art-name").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     check("Escape leaves the drawer's form", !$("#tm-art-name") && $$(".tm-art").length === 3);
-    closeTaskModal();
+    closeDomainModal();
     check("no page errors", errors.length === 0);
     return { failures: failures.concat(errors) };
 }
@@ -732,7 +732,7 @@ async function drawerSteps(task) {
 const artifactsPage = () =>
     readFileSync(join(web, "artifacts.html"), "utf8").replace(
         '<script src="vendor/mermaid.min.js" defer></script>',
-        `<script>(${fake.toString()})(${JSON.stringify(TASK)});</script>\n    <script src="vendor/mermaid.min.js" defer></script>`,
+        `<script>(${fake.toString()})(${JSON.stringify(DOMAIN)});</script>\n    <script src="vendor/mermaid.min.js" defer></script>`,
     );
 
 const server = createServer((req, res) => {
@@ -774,17 +774,17 @@ try {
     const base = `http://127.0.0.1:${server.address().port}`;
     const call = (fn, ...args) => `(${fn.toString()})(${args.map((a) => JSON.stringify(a)).join(", ")})`;
     const steps = {
-        window: call(windowSteps, TASK),
+        window: call(windowSteps, DOMAIN),
         edit: call(bootChecks, "edit"),
         gone: call(bootChecks, "gone"),
-        noTask: call(bootChecks, "none"),
-        drawer: call(drawerSteps, TASK),
+        noDomain: call(bootChecks, "none"),
+        drawer: call(drawerSteps, DOMAIN),
     };
     const main = join(root, "main.cjs");
     writeFileSync(main, `
         const { app, BrowserWindow } = require("electron");
         const base = ${JSON.stringify(base)};
-        const task = ${JSON.stringify(TASK)};
+        const domain = ${JSON.stringify(DOMAIN)};
         const steps = ${JSON.stringify(steps)};
         const shot = ${JSON.stringify(shot)};
         const prefs = { sandbox: true, contextIsolation: true, backgroundThrottling: false };
@@ -809,18 +809,18 @@ try {
                 out.failures.push(...r.failures);
             };
             try {
-                const win = await open("/artifacts.html?task=" + task);
+                const win = await open("/artifacts.html?domain=" + domain);
                 // A hidden window tracks activeElement but suppresses focus events without focus emulation.
                 win.webContents.debugger.attach("1.3");
                 await win.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
                 await run(win, steps.window);
                 win.destroy();
                 if (shot) {
-                    // A fresh window, since the steps end on a removed task: design.md with its diagram, wide and narrow.
+                    // A fresh window, since the steps end on a removed domain: design.md with its diagram, wide and narrow.
                     // Offscreen rendering paints every frame, as a shown window does; a hidden one skips frames and
                     // animation callbacks, so the diagram's frame would be caught half-fitted.
                     for (const [file, width, height] of [[shot, 1080, 820], [shot.replace(/\\.png$/i, "-narrow.png"), 600, 700]]) {
-                        const w = await open("/artifacts.html?task=" + task + "#file=design.md", width, height, { offscreen: true });
+                        const w = await open("/artifacts.html?domain=" + domain + "#file=design.md", width, height, { offscreen: true });
                         await w.webContents.executeJavaScript(
                             "new Promise((r) => { const t = setInterval(() => { if (document.querySelector('.aw-md .mermaid.rendered svg')) { clearInterval(t); r(); } }, 20); setTimeout(() => { clearInterval(t); r(); }, 8000); })"
                         );
@@ -830,7 +830,7 @@ try {
                     }
                     // A folder with every kind of file: a picture, and a file that isn't text.
                     for (const [file, name] of [[shot.replace(/\\.png$/i, "-picture.png"), "screenshot.png"], [shot.replace(/\\.png$/i, "-other.png"), "build-output.zip"]]) {
-                        const w = await open("/artifacts.html?task=" + task + "&fake=mixed#file=" + name, 1080, 820, { offscreen: true });
+                        const w = await open("/artifacts.html?domain=" + domain + "&fake=mixed#file=" + name, 1080, 820, { offscreen: true });
                         await w.webContents.executeJavaScript(
                             "new Promise((r) => { const t = setInterval(() => { const i = document.querySelector('.aw-img'); if ((i && i.complete && i.naturalWidth) || document.querySelector('.aw-main .cw-state-title')) { clearInterval(t); r(); } }, 20); setTimeout(() => { clearInterval(t); r(); }, 8000); })"
                         );
@@ -840,9 +840,9 @@ try {
                     }
                 }
                 for (const [path, step] of [
-                    ["/artifacts.html?task=" + task.toUpperCase() + "#file=design.md&edit=1", steps.edit],
-                    ["/artifacts.html?task=" + task + "&fake=gone", steps.gone],
-                    ["/artifacts.html?task=nope", steps.noTask],
+                    ["/artifacts.html?domain=" + domain.toUpperCase() + "#file=design.md&edit=1", steps.edit],
+                    ["/artifacts.html?domain=" + domain + "&fake=gone", steps.gone],
+                    ["/artifacts.html?domain=nope", steps.noDomain],
                 ]) {
                     const w = await open(path, 700, 500);
                     await run(w, step);

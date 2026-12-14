@@ -1,4 +1,4 @@
-// Devis changing itself. The user asks the Lead; a Devis task's worker changes
+// Devis changing itself. The user asks the Lead; a Devis domain's worker changes
 // Devis' own source in a git worktree of it, on <you>/devis/<slug> off master.
 // When the worker says it's ready, the app checks the change itself (both
 // TypeScript builds, then every harness; a harness failure only counts when
@@ -20,7 +20,9 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { branchOwner } from "./jarvis-codebase.mjs";
-import { JarvisError, clip, getMeta, jarvisDir, recordEvent, setMeta, taskSlug } from "./jarvis-store.mjs";
+import { withDomainKeys } from "./domain-migration.mjs";
+import { JarvisError, clip, getMeta, jarvisDir, recordEvent, setMeta, domainSlug } from "./jarvis-store.mjs";
+import { outsideEnv } from "./outside-env.mjs";
 import { buildCommit } from "./service-files.mjs";
 
 /** The branch Devis ships from. */
@@ -294,9 +296,9 @@ export interface DevisWorktree {
     clonePath: string;
 }
 
-/** A worktree of Devis' source in the worker's folder, on a new branch <you>/devis/<task> off master. */
+/** A worktree of Devis' source in the worker's folder, on a new branch <you>/devis/<domain> off master. */
 export async function addDevisWorktree(input: { source: string; workerFolder: string; title: string }): Promise<DevisWorktree> {
-    const wanted = `${await branchOwner(null)}/devis/${taskSlug(input.title)}`;
+    const wanted = `${await branchOwner(null)}/devis/${domainSlug(input.title)}`;
     const path = join(input.workerFolder, "devis");
     return serial(async () => {
         let branch = wanted;
@@ -407,11 +409,7 @@ export const checksProgress = (): ChecksProgress | null => progressNow;
 
 /** Builds and harnesses must not see the running app's data or Electron mode. */
 function childEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = {};
-    for (const [key, value] of Object.entries(process.env)) {
-        if (!/^(ADO_PR_OPS_|DEVIS_|ELECTRON_)/i.test(key)) env[key] = value;
-    }
-    return env;
+    return outsideEnv();
 }
 
 function tail(text: string, max = OUTPUT_MAX): string {
@@ -553,7 +551,7 @@ export const headCommit = (worktree: string): Promise<string> => git(worktree, [
 
 export interface DevisShip {
     n: number;
-    taskId: string;
+    domainId: string;
     sessionId: string;
     worker: string;
     title: string;
@@ -580,8 +578,8 @@ export interface DevisShip {
     settledAt: string | null;
     /** The ship that undid this one. */
     revertedBy: number | null;
-    /** The task undoing it, while it's open. */
-    undoTaskId: string | null;
+    /** The domain undoing it, while it's open. */
+    undoDomainId: string | null;
     dismissed: boolean;
 }
 
@@ -593,7 +591,7 @@ const nowFile = (n: number): string => join(devisDir(), `ship-${n}.now`);
 export function listShips(): DevisShip[] {
     try {
         const data = JSON.parse(readFileSync(shipsFile(), "utf8")) as { ships?: unknown };
-        return Array.isArray(data.ships) ? (data.ships as DevisShip[]) : [];
+        return Array.isArray(data.ships) ? withDomainKeys(data.ships as DevisShip[]) : [];
     } catch {
         return [];
     }
@@ -668,7 +666,7 @@ export async function catchUpWithMaster(worktree: string): Promise<{ rebased: bo
 export interface ShipInput {
     source: string;
     branch: string;
-    taskId: string;
+    domainId: string;
     sessionId: string;
     worker: string;
     title: string;
@@ -736,7 +734,7 @@ export async function completeShip(input: ShipInput): Promise<DevisShip> {
     const at = new Date().toISOString();
     const ship: DevisShip = {
         n: merged.n,
-        taskId: input.taskId,
+        domainId: input.domainId,
         sessionId: input.sessionId,
         worker: input.worker,
         title: clip(input.title, 200),
@@ -757,12 +755,12 @@ export async function completeShip(input: ShipInput): Promise<DevisShip> {
         shippedAt: at,
         settledAt: null,
         revertedBy: null,
-        undoTaskId: null,
+        undoDomainId: null,
         dismissed: false,
     };
     editShips((ships) => {
         ships.push(ship);
-        const undone = ships.find((s) => s.undoTaskId === input.taskId && s.revertedBy === null);
+        const undone = ships.find((s) => s.undoDomainId === input.domainId && s.revertedBy === null);
         if (undone) undone.revertedBy = ship.n;
     });
     try {
@@ -791,13 +789,13 @@ export async function completeShip(input: ShipInput): Promise<DevisShip> {
             s.note = note;
             s.settledAt = new Date().toISOString();
         });
-        await recordEvent("devisShip", `Ship ${ship.n} (${ship.title}) failed: ${note}`, { taskId: ship.taskId, sessionId: ship.sessionId, ref: { ship: ship.n } });
+        await recordEvent("devisShip", `Ship ${ship.n} (${ship.title}) failed: ${note}`, { domainId: ship.domainId, sessionId: ship.sessionId, ref: { ship: ship.n } });
         return { ...ship, state: "failed", note };
     }
     await recordEvent(
         "devisShip",
         `Ship ${ship.n} (${ship.title}) is deploying${input.mode === "idle" ? " once the workers are done" : ""}.`,
-        { taskId: ship.taskId, sessionId: ship.sessionId, ref: { ship: ship.n } },
+        { domainId: ship.domainId, sessionId: ship.sessionId, ref: { ship: ship.n } },
     );
     return ship;
 }
@@ -885,7 +883,7 @@ export async function settleShips(hooks: ShipHooks = {}, since = Date.now()): Pr
             done.state === "live"
                 ? `Ship ${done.n} (${done.title}) is live.`
                 : `Ship ${done.n} (${done.title}) ${done.state === "rolled-back" ? "was rolled back" : "failed"}: ${done.note}`;
-        await recordEvent("devisShip", text, { taskId: done.taskId, sessionId: done.sessionId, ref: { ship: done.n } }).catch(() => undefined);
+        await recordEvent("devisShip", text, { domainId: done.domainId, sessionId: done.sessionId, ref: { ship: done.n } }).catch(() => undefined);
         if (done.state !== "live" && hooks.notGoneLive) {
             await Promise.resolve(hooks.notGoneLive(done, await notLiveMessage(done))).catch(() => undefined);
         }
@@ -926,7 +924,7 @@ async function notLiveMessage(ship: DevisShip): Promise<string> {
 /** A change the user shipped while another ship was under way: it goes once that one is live. */
 export interface QueuedShip {
     sessionId: string;
-    taskId: string;
+    domainId: string;
     worker: string;
     branch: string;
     /** The commit the user said yes to: the one that's merged. */
@@ -945,7 +943,7 @@ const queueFile = (): string => join(devisDir(), "ship-queue.json");
 export function listQueuedShips(): QueuedShip[] {
     try {
         const data = JSON.parse(readFileSync(queueFile(), "utf8")) as { queue?: unknown };
-        return Array.isArray(data.queue) ? (data.queue as QueuedShip[]) : [];
+        return Array.isArray(data.queue) ? withDomainKeys(data.queue as QueuedShip[]) : [];
     } catch {
         return [];
     }
@@ -975,7 +973,7 @@ export async function queueShip(entry: Omit<QueuedShip, "after" | "queuedAt">): 
     const queued: QueuedShip = { ...entry, after: deployingShip()?.n ?? null, queuedAt: new Date().toISOString() };
     editQueue((queue) => [...queue.filter((q) => q.sessionId !== entry.sessionId), queued]);
     await recordEvent("devisShip", `${entry.title} is queued to ship after ${queued.after ? `ship ${queued.after}` : "the ship under way"}.`, {
-        taskId: entry.taskId,
+        domainId: entry.domainId,
         sessionId: entry.sessionId,
     }).catch(() => undefined);
     return queued;
@@ -1030,7 +1028,7 @@ export async function shipQueued(hooks: ShipHooks = {}): Promise<DevisShip | nul
                     source,
                     branch: next.branch,
                     commit: next.commit,
-                    taskId: next.taskId,
+                    domainId: next.domainId,
                     sessionId: next.sessionId,
                     worker: next.worker,
                     title: next.title,
@@ -1046,7 +1044,7 @@ export async function shipQueued(hooks: ShipHooks = {}): Promise<DevisShip | nul
     }
     if (!problem) return ship;
     if (!ship) {
-        await recordEvent("devisShip", `${next.title} didn't ship from the queue: ${problem}`, { taskId: next.taskId, sessionId: next.sessionId }).catch(() => undefined);
+        await recordEvent("devisShip", `${next.title} didn't ship from the queue: ${problem}`, { domainId: next.domainId, sessionId: next.sessionId }).catch(() => undefined);
     }
     const message = [
         `Your change "${next.title}" was queued to ship${next.after ? ` after ship ${next.after}` : ""}, but it didn't ship: ${problem}`,
@@ -1111,7 +1109,7 @@ export async function shipNow(n: number): Promise<DevisShip> {
     const done = editShip(n, (s) => (s.nowAt = at)) || ship;
     if (shipWait?.n === n) shipWait = null;
     await recordEvent("devisShip", `Ship ${n} (${ship.title}) ships now: you asked, so the work in flight stops and carries on from its next message.`, {
-        taskId: ship.taskId,
+        domainId: ship.domainId,
         sessionId: ship.sessionId,
         ref: { ship: n },
     }).catch(() => undefined);
@@ -1124,8 +1122,8 @@ export function dismissShip(n: number): DevisShip {
     return ship;
 }
 
-/** The task that undoes a ship: a new worker reverts it on a branch, and it ships like any other change. */
-export function undoTask(n: number): { title: string; description: string } {
+/** The domain that undoes a ship: a new worker reverts it on a branch, and it ships like any other change. */
+export function undoDomain(n: number): { title: string; description: string } {
     const ship = getShip(n);
     if (!ship) throw new JarvisError(`There's no ship ${n}.`, 404);
     if (ship.state !== "live") throw new JarvisError(`Ship ${n} isn't live, so there's nothing to undo.`, 409);
@@ -1140,8 +1138,8 @@ export function undoTask(n: number): { title: string; description: string } {
     };
 }
 
-export function markUndo(n: number, taskId: string): void {
-    editShip(n, (s) => (s.undoTaskId = taskId));
+export function markUndo(n: number, domainId: string): void {
+    editShip(n, (s) => (s.undoDomainId = domainId));
 }
 
 // ---- for the UI ------------------------------------------------------------------------

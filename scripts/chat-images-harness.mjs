@@ -16,7 +16,7 @@ const tx = await import("../chat-transcript.mjs");
 const { MessageQueue, steer } = await import("../chat-queue.mjs");
 const web = await import("../web/chatImages.js");
 const pane = await import("../web/chatPane.js");
-const model = await import("../web/taskChatModel.js");
+const model = await import("../web/domainChatModel.js");
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const bytes = (head, seed = 0, size = 64) => {
@@ -259,7 +259,7 @@ try {
     const full = new web.ImageDraft(() => new Promise(() => {}), () => undefined);
     assert.deepEqual(full.add(Array.from({ length: 7 }, (_, i) => ({ name: `${i}.png`, type: "image/png", size: 1 }))), ["A message can carry up to 6 images."]);
     assert.equal(full.items.length, 6);
-    // Two chats share one tray element in the task sheet: their images' keys never collide.
+    // Two chats share one tray element in the domain sheet: their images' keys never collide.
     const trayA = new web.ImageDraft(() => new Promise(() => {}), () => undefined);
     const trayB = new web.ImageDraft(() => new Promise(() => {}), () => undefined);
     trayA.add([{ name: "x.png", type: "image/png", size: 1 }]);

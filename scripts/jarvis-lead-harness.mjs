@@ -221,8 +221,8 @@ try {
     );
     assert.deepEqual(today.parseWorkItemRef("https://contoso.visualstudio.com/Proj/_workitems/edit/7"), { org: "contoso", id: 7 });
     assert.equal(today.parseWorkItemRef("fix the build"), null);
-    await assert.rejects(today.createTaskFromInput({ workItem: "fix it" }, ["msazure"]), /work item number/);
-    await assert.rejects(today.createTaskFromInput({ workItem: "42" }, ["a", "b"]), /Choose the organization/);
+    await assert.rejects(today.createDomainFromInput({ workItem: "fix it" }, ["msazure"]), /work item number/);
+    await assert.rejects(today.createDomainFromInput({ workItem: "42" }, ["a", "b"]), /Choose the organization/);
 
     // ---- the review lane matches "Needs your review" ----
     const pr = (over) => ({
@@ -260,8 +260,8 @@ try {
         assert.match(chat, /on their notice in your chat/);
     }
     assert.deepEqual(Object.keys(tools).sort(), [
-        "devis_change_self", "devis_create_task", "devis_history", "devis_message_worker", "devis_notes", "devis_post_status", "devis_set_task_status",
-        "devis_start_worker", "devis_stop_worker", "devis_task_artifacts", "devis_task_validation", "devis_today",
+        "devis_change_self", "devis_create_domain", "devis_domain_artifacts", "devis_domain_validation", "devis_history", "devis_message_worker", "devis_notes",
+        "devis_post_status", "devis_set_domain_status", "devis_start_worker", "devis_stop_worker", "devis_today",
     ]);
     assert.ok(Object.values(tools).every((t) => t.skipPermission), "the Lead's own tools never prompt");
     assert.match(
@@ -298,21 +298,21 @@ try {
 
     today.rememberPrs([pr({ id: 17514805, title: "Pin upstream builds" }), pr({ id: 9, myVote: 5 })]);
 
-    assert.match(await tools.devis_create_task.handler({ title: "Onboarding docs refresh" }), /^Created: Onboarding docs refresh \(taskId [0-9a-f-]{36}\)$/);
-    const [task] = await store.listTasks();
+    assert.match(await tools.devis_create_domain.handler({ title: "Onboarding docs refresh" }), /^Created: Onboarding docs refresh \(domainId [0-9a-f-]{36}\)$/);
+    const [domain] = await store.listDomains();
     view = JSON.parse(await tools.devis_today.handler({}));
-    assert.equal(view.tasks.length, 1);
-    assert.equal(view.tasks[0].taskId, task.id);
-    assert.deepEqual(view.tasks[0].pullRequests, [], "each task carries its PRs");
+    assert.equal(view.domains.length, 1);
+    assert.equal(view.domains[0].domainId, domain.id);
+    assert.deepEqual(view.domains[0].pullRequests, [], "each domain carries its PRs");
     assert.deepEqual(view.pullRequestsToReview.map((p) => p.pr), ["#17514805"]);
 
-    const arts = tools.devis_task_artifacts;
-    assert.equal(await arts.handler({ taskId: task.id, action: "append", content: "Standup: docs half done." }), "Added to note.md.");
-    assert.match(await arts.handler({ taskId: task.id, action: "read" }), /· Devis\n\nStandup: docs half done\./);
-    assert.match(await arts.handler({ taskId: task.id, action: "list" }), /^note\.md · \d+ B · changed .+\nFolder: .+artifacts$/);
-    assert.match(await arts.handler({ taskId: task.id, action: "read", name: "recap.md" }), /^Not done: There is no artifact named recap\.md/);
-    assert.match(await arts.handler({ taskId: task.id, action: "write", name: "x.md", content: "y" }), /^Failed: Use action list, read or append/, "the Lead only reads and appends");
-    assert.match(await arts.handler({ taskId: "nope", action: "read" }), /^Failed: Unknown taskId/);
+    const arts = tools.devis_domain_artifacts;
+    assert.equal(await arts.handler({ domainId: domain.id, action: "append", content: "Standup: docs half done." }), "Added to note.md.");
+    assert.match(await arts.handler({ domainId: domain.id, action: "read" }), /· Devis\n\nStandup: docs half done\./);
+    assert.match(await arts.handler({ domainId: domain.id, action: "list" }), /^note\.md · \d+ B · changed .+\nFolder: .+artifacts$/);
+    assert.match(await arts.handler({ domainId: domain.id, action: "read", name: "recap.md" }), /^Not done: There is no artifact named recap\.md/);
+    assert.match(await arts.handler({ domainId: domain.id, action: "write", name: "x.md", content: "y" }), /^Failed: Use action list, read or append/, "the Lead only reads and appends");
+    assert.match(await arts.handler({ domainId: "nope", action: "read" }), /^Failed: Unknown domainId/);
 
     // ---- the user's own to-dos and quick note through the Lead ----
     const notes = tools.devis_notes;
@@ -327,37 +327,37 @@ try {
     assert.match(await notes.handler({ action: "delete", id: todoId }), /^Use action read, add_todo, complete_todo, set_due, append_note\.$/);
 
     // ---- status updates through the Lead ----
-    assert.equal(await tools.devis_post_status.handler({ taskId: task.id, text: "Setup guide rewritten" }), "Posted: Setup guide rewritten");
-    assert.equal(await tools.devis_post_status.handler({ taskId: task.id, text: "Setup guide rewritten" }), "Already posted: Setup guide rewritten");
-    assert.match(await tools.devis_post_status.handler({ taskId: "nope", text: "x" }), /^Failed: Task not found/);
+    assert.equal(await tools.devis_post_status.handler({ domainId: domain.id, text: "Setup guide rewritten" }), "Posted: Setup guide rewritten");
+    assert.equal(await tools.devis_post_status.handler({ domainId: domain.id, text: "Setup guide rewritten" }), "Already posted: Setup guide rewritten");
+    assert.match(await tools.devis_post_status.handler({ domainId: "nope", text: "x" }), /^Failed: Domain not found/);
     view = JSON.parse(await tools.devis_today.handler({}));
-    assert.equal(view.tasks[0].latestUpdate.text, "Setup guide rewritten");
-    assert.equal(view.tasks[0].latestUpdate.by, "Devis");
-    assert.equal(view.tasks[0].updatesToday, 1);
+    assert.equal(view.domains[0].latestUpdate.text, "Setup guide rewritten");
+    assert.equal(view.domains[0].latestUpdate.by, "Devis");
+    assert.equal(view.domains[0].updatesToday, 1);
     assert.equal(view.overview, null, "no overview before the first write-up");
     await store.insertWriteup({ inputsHash: "h", model: "m", text: "[[Onboarding docs refresh]] is moving.", valid: true, error: null });
     await store.insertWriteup({ inputsHash: "h2", model: "m", text: "rejected", valid: false, error: "check: x" });
     const withOverview = await tools.devis_history.handler({ days: 1 });
-    assert.match(withOverview, /task\.status · Devis: Setup guide rewritten/);
+    assert.match(withOverview, /domain\.status · Devis: Setup guide rewritten/);
     assert.match(withOverview, /Overview write-ups \(newest first\):\n.+ · Onboarding docs refresh is moving\./);
     assert.ok(!withOverview.includes("rejected"), "rejected write-ups stay out of the Lead's history");
 
-    assert.match(await tools.devis_set_task_status.handler({ taskId: task.id, status: "done" }), /is now done/);
+    assert.match(await tools.devis_set_domain_status.handler({ domainId: domain.id, status: "done" }), /is now done/);
     view = JSON.parse(await tools.devis_today.handler({}));
-    assert.equal(view.tasks[0].status, "done", "done today still shows on Today");
+    assert.equal(view.domains[0].status, "done", "done today still shows on Today");
     await store.recordEvent("pr.reviewed", "Approved PR #17510211 Throttle snapshot export");
     view = JSON.parse(await tools.devis_today.handler({}));
     assert.deepEqual(view.reviewedToday.map((r) => r.what), ["Approved PR #17510211 Throttle snapshot export"]);
 
     const history = await tools.devis_history.handler({ days: 3 });
-    assert.match(history, /task\.created · Task created: Onboarding docs refresh/);
-    assert.match(history, /task\.done · Done: Onboarding docs refresh/);
-    assert.match(await tools.devis_history.handler({ taskId: "00000000-0000-4000-8000-0000000000ff" }), /No events/);
+    assert.match(history, /domain\.created · Domain created: Onboarding docs refresh/);
+    assert.match(history, /domain\.done · Done: Onboarding docs refresh/);
+    assert.match(await tools.devis_history.handler({ domainId: "00000000-0000-4000-8000-0000000000ff" }), /No events/);
     assert.match(await tools.devis_message_worker.handler({ workerSessionId: "nope", text: "hi" }), /^Failed: Worker not found/);
     assert.match(
-        await tools.devis_start_worker.handler({ taskId: task.id, folder: root, instructions: "go" }),
-        /^Failed: Reopen the task/,
-        "a done task takes no workers, even from the Lead",
+        await tools.devis_start_worker.handler({ domainId: domain.id, folder: root, instructions: "go" }),
+        /^Failed: Reopen the domain/,
+        "a done domain takes no workers, even from the Lead",
     );
 
     // ---- Lead permissions: its tools and reads only ----
@@ -699,9 +699,9 @@ try {
         stopper.events.push({ id: `t${stopper.events.length}`, type, data });
         stopper.emit(type, data);
     };
-    tool("tool.execution_start", { toolCallId: "c1", toolName: "devis_workspace", arguments: { query: "open tasks" } });
+    tool("tool.execution_start", { toolCallId: "c1", toolName: "devis_workspace", arguments: { query: "open domains" } });
     let group = (await lead.getLeadChat()).messages.at(-1);
-    assert.deepEqual(group.steps?.map((s) => [s.name, s.detail, s.status]), [["devis_workspace", "open tasks", "running"]], "a call shows while it runs");
+    assert.deepEqual(group.steps?.map((s) => [s.name, s.detail, s.status]), [["devis_workspace", "open domains", "running"]], "a call shows while it runs");
     tool("tool.execution_complete", { toolCallId: "c1", success: true });
     tool("tool.execution_start", { toolCallId: "c2", toolName: "skill", arguments: { skill: "no-ai-slop" } });
     group = (await lead.getLeadChat()).messages.at(-1);

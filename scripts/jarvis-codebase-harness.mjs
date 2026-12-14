@@ -1,7 +1,7 @@
-// Jarvis task folders and the codebase, end to end with real git: a task gets
+// Jarvis domain folders and the codebase, end to end with real git: a domain gets
 // its own folder named after its title, its first worker starts there, proposes
 // repositories, gets a worktree of each one the user confirms (on its own branch
-// off origin's default branch), and removing the worker or the task wipes the
+// off origin's default branch), and removing the worker or the domain wipes the
 // folders, worktrees and branches while the Artifacts stay.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -13,7 +13,7 @@ const root = mkdtempSync(join(tmpdir(), "jarvis-codebase-"));
 process.env.ADO_PR_OPS_DB_PATH = join(root, "data", "reviews.db");
 process.env.ADO_PR_OPS_JARVIS_DIR = join(root, "jarvis");
 process.env.ADO_PR_OPS_CONFIG_PATH = join(root, "config.json");
-const taskRoot = join(root, "tasks");
+const domainRoot = join(root, "domains");
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", windowsHide: true }).trim();
 
@@ -134,12 +134,12 @@ async function until(check, label, ms = 30_000) {
 
 try {
     // ---- folder names ----
-    assert.equal(store.taskSlug("some work needed"), "some-work-needed");
-    assert.equal(store.taskSlug("  Fix: AppConfig (v2) / Retry  "), "fix-appconfig-v2-retry");
-    assert.equal(store.taskSlug("CON"), "con-task", "a name Windows reserves");
-    assert.equal(store.taskSlug("..."), "task");
-    assert.equal(store.taskSlug("Tidy up.lock"), "tidy-up-lock", "a name git refuses in branches");
-    assert.equal(store.taskSlug("x".repeat(80)).length, 60);
+    assert.equal(store.domainSlug("some work needed"), "some-work-needed");
+    assert.equal(store.domainSlug("  Fix: AppConfig (v2) / Retry  "), "fix-appconfig-v2-retry");
+    assert.equal(store.domainSlug("CON"), "con-domain", "a name Windows reserves");
+    assert.equal(store.domainSlug("..."), "domain");
+    assert.equal(store.domainSlug("Tidy up.lock"), "tidy-up-lock", "a name git refuses in branches");
+    assert.equal(store.domainSlug("x".repeat(80)).length, 60);
 
     // ---- Settings: a save that leaves out the Jarvis fields keeps them ----
     await config.writeConfig({
@@ -151,11 +151,11 @@ try {
             { org: "contoso", project: "Proj", repo: "alpha" },
             { org: "", project: "Proj", repo: "bad" },
         ],
-        taskRoot,
+        domainRoot,
     });
     let cfg = await config.writeConfig({ organizations: ["contoso"], projects: {}, reviewModel: "", reviewsDir: "" });
     assert.deepEqual(cfg.codebase.map(config.codebaseKey), ["contoso/Proj/alpha", "contoso/Proj/beta"], "deduped, and kept across a save without them");
-    assert.equal(cfg.taskRoot, taskRoot);
+    assert.equal(cfg.domainRoot, domainRoot);
 
     // ---- cloning, once ----
     assert.deepEqual((await codebase.codebaseStatus()).map((e) => e.state), ["missing", "missing"]);
@@ -167,33 +167,33 @@ try {
     await codebase.syncCodebase();
     await until(async () => (await codebase.codebaseStatus()).every((e) => e.state === "ready"), "both clones");
 
-    // ---- a new task: its folder, and a worker that sets it up ----
+    // ---- a new domain: its folder, and a worker that sets it up ----
     firstTurn = async (session) => {
-        session.repos = await session.tool("task_workspace")({ action: "repos" });
-        session.result = await session.tool("task_workspace")({ action: "propose", repos: ["alpha", "nope"], reason: "The API lives in alpha." });
+        session.repos = await session.tool("domain_workspace")({ action: "repos" });
+        session.result = await session.tool("domain_workspace")({ action: "propose", repos: ["alpha", "nope"], reason: "The API lives in alpha." });
         return "Set up.";
     };
-    const made = await today.createTaskFromInput(
+    const made = await today.createDomainFromInput(
         { title: "Some Work Needed", description: "Make the API retry.\n\nDone when tests pass." },
         ["contoso"],
-        { taskRoot: cfg.taskRoot, requireFolder: true },
+        { domainRoot: cfg.domainRoot, requireFolder: true },
     );
     assert.equal(made.created, true);
     assert.equal(made.workerError, null);
-    const task = made.task;
-    assert.equal(task.folder, join(taskRoot, "some-work-needed"));
-    assert.equal(task.description, "Make the API retry.\n\nDone when tests pass.");
-    assert.ok(existsSync(task.folder));
+    const domain = made.domain;
+    assert.equal(domain.folder, join(domainRoot, "some-work-needed"));
+    assert.equal(domain.description, "Make the API retry.\n\nDone when tests pass.");
+    assert.ok(existsSync(domain.folder));
     const worker = made.worker;
-    assert.equal(worker.label, "some-work-needed-worker-1", "named for its task, numbered in start order");
-    assert.equal(worker.cwd, join(task.folder, "some-work-needed-worker-1"));
+    assert.equal(worker.label, "some-work-needed-worker-1", "named for its domain, numbered in start order");
+    assert.equal(worker.cwd, join(domain.folder, "some-work-needed-worker-1"));
     assert.ok(existsSync(worker.cwd));
     const session = sessions.at(-1);
-    assert.match(session.config.systemMessage.content, /The task's description:\nMake the API retry\.\n\nDone when tests pass\./);
-    assert.match(session.config.systemMessage.content, /your own folder inside the task's folder/);
-    assert.ok(session.config.tools.some((t) => t.name === "task_workspace"));
+    assert.match(session.config.systemMessage.content, /The domain's description:\nMake the API retry\.\n\nDone when tests pass\./);
+    assert.match(session.config.systemMessage.content, /your own folder inside the domain's folder/);
+    assert.ok(session.config.tools.some((t) => t.name === "domain_workspace"));
     await until(() => session.displayed.length, "the setup turn");
-    assert.equal(session.displayed[0], "Set up your workspace and start on this task.");
+    assert.equal(session.displayed[0], "Set up your workspace and start on this domain.");
 
     // The worker proposes; the user sees a repos request with alpha checked.
     const request = await until(() => workers.workerLiveState(worker.sessionId).requests[0], "the repos request");
@@ -236,17 +236,17 @@ try {
 
     // Today shows the worker's worktrees.
     const snap = await today.todaySnapshot();
-    const todayWorker = snap.tasks.find((t) => t.id === task.id).workers[0];
+    const todayWorker = snap.domains.find((t) => t.id === domain.id).workers[0];
     assert.deepEqual(todayWorker.worktrees.map((w) => w.repo), ["alpha", "beta"]);
 
-    // ---- another worker on the same task: a folder beside the first, the same setup ----
+    // ---- another worker on the same domain: a folder beside the first, the same setup ----
     firstTurn = async (s) => {
-        s.result = await s.tool("task_workspace")({ action: "propose", repos: ["contoso/Proj/alpha"] });
+        s.result = await s.tool("domain_workspace")({ action: "propose", repos: ["contoso/Proj/alpha"] });
         return "Set up.";
     };
-    const second = await workers.startWorker({ taskId: task.id, prompt: "Take the docs." });
+    const second = await workers.startWorker({ domainId: domain.id, prompt: "Take the docs." });
     assert.equal(second.label, "some-work-needed-worker-2");
-    assert.equal(second.cwd, join(task.folder, "some-work-needed-worker-2"));
+    assert.equal(second.cwd, join(domain.folder, "some-work-needed-worker-2"));
     const secondSession = sessions.at(-1);
     await until(() => secondSession.sent.length, "the second worker's first turn");
     assert.match(secondSession.sent[0], /The user's instructions:\nTake the docs\./);
@@ -272,31 +272,31 @@ try {
     assert.ok(existsSync(alphaTree.path));
     assert.deepEqual(await store.listWorktrees({ sessionId: second.sessionId }), []);
 
-    // The next worker on the task doesn't reuse the removed one's number.
+    // The next worker on the domain doesn't reuse the removed one's number.
     firstTurn = null;
-    const third = await workers.startWorker({ taskId: task.id });
+    const third = await workers.startWorker({ domainId: domain.id });
     assert.equal(third.label, "some-work-needed-worker-3", "a removed worker's number isn't used again");
     await until(async () => (await store.getWorker(third.sessionId)).state === "turnDone", "the third worker's turn");
     await workers.removeWorker(third.sessionId);
 
-    // A second task with the same title gets a numbered folder.
+    // A second domain with the same title gets a numbered folder.
     firstTurn = null;
-    const twin = await today.createTaskFromInput({ title: "some work needed" }, ["contoso"], { taskRoot: cfg.taskRoot, requireFolder: true });
-    assert.equal(twin.task.folder, join(taskRoot, "some-work-needed-2"));
+    const twin = await today.createDomainFromInput({ title: "some work needed" }, ["contoso"], { domainRoot: cfg.domainRoot, requireFolder: true });
+    assert.equal(twin.domain.folder, join(domainRoot, "some-work-needed-2"));
     assert.equal(twin.worker.label, "some-work-needed-2-worker-1", "named for its own numbered folder");
 
     // A worker the user asks to start another: a folder beside its own, the same setup, its instructions passed on.
     const twinSession = sessions.find((s) => s.sessionId === twin.worker.sessionId);
-    const asked = await twinSession.tool("task_start_worker")({ instructions: "Take the tests." });
+    const asked = await twinSession.tool("domain_start_worker")({ instructions: "Take the tests." });
     const sibling = sessions.at(-1);
     const sibRow = await store.getWorker(sibling.sessionId);
     assert.equal(sibRow.label, "some-work-needed-2-worker-2");
-    assert.equal(sibRow.cwd, join(twin.task.folder, sibRow.label));
-    assert.equal(asked, `Started ${sibRow.label} in ${sibRow.cwd}. It works beside you on this task and reads note.md: add what it needs to know there.`);
-    assert.equal(sibRow.taskId, twin.task.id);
+    assert.equal(sibRow.cwd, join(twin.domain.folder, sibRow.label));
+    assert.equal(asked, `Started ${sibRow.label} in ${sibRow.cwd}. It works beside you on this domain and reads note.md: add what it needs to know there.`);
+    assert.equal(sibRow.domainId, twin.domain.id);
     await until(() => sibling.sent.length, "the sibling's first turn");
     assert.match(sibling.sent[0], /^Set up your workspace/, "it gets the same setup as one the user starts");
-    assert.match(sibling.sent[0], /Instructions from some-work-needed-2-worker-1, another worker on this task, passing on what the user asked:\nTake the tests\.$/);
+    assert.match(sibling.sent[0], /Instructions from some-work-needed-2-worker-1, another worker on this domain, passing on what the user asked:\nTake the tests\.$/);
     assert.equal(sibling.displayed[0], "Take the tests.");
     await until(async () => (await store.getWorker(sibling.sessionId)).state === "turnDone", "the sibling's turn");
     await workers.removeWorker(sibling.sessionId);
@@ -308,53 +308,53 @@ try {
     const reused = await codebase.addWorktree({
         repo: { org: "contoso", project: "Proj", repo: "alpha" },
         workerFolder: twin.worker.cwd,
-        taskName: "some-work-needed-2",
+        domainName: "some-work-needed-2",
         workerName: "birch",
     });
     assert.equal(reused.branch, "harness.user/some-work-needed-2/birch-2");
     await codebase.removeWorktree(reused);
 
-    // No folder anywhere: the page asks for one; the Lead's path makes a task without one.
-    await assert.rejects(today.createTaskFromInput({ title: "Loose" }, ["contoso"], { taskRoot: "", requireFolder: true }), /Choose where the task's folder goes/);
-    await assert.rejects(today.createTaskFromInput({ title: "Relative" }, ["contoso"], { taskRoot: "tasks" }), /full path/);
-    const loose = await today.createTaskFromInput({ title: "Loose" }, ["contoso"], { taskRoot: "" });
-    assert.equal(loose.task.folder, null);
+    // No folder anywhere: the page asks for one; the Lead's path makes a domain without one.
+    await assert.rejects(today.createDomainFromInput({ title: "Loose" }, ["contoso"], { domainRoot: "", requireFolder: true }), /Choose where the domain's folder goes/);
+    await assert.rejects(today.createDomainFromInput({ title: "Relative" }, ["contoso"], { domainRoot: "domains" }), /full path/);
+    const loose = await today.createDomainFromInput({ title: "Loose" }, ["contoso"], { domainRoot: "" });
+    assert.equal(loose.domain.folder, null);
     assert.equal(loose.worker, null);
 
-    // ---- removing the task wipes its folder, worktrees and branches; Artifacts stay ----
-    await workers.removeTask(task.id);
+    // ---- removing the domain wipes its folder, worktrees and branches; Artifacts stay ----
+    await workers.removeDomain(domain.id);
     await workers.removalsIdle();
-    assert.equal(await store.getTask(task.id), null);
-    assert.ok(!existsSync(task.folder), "the task's folder is gone");
+    assert.equal(await store.getDomain(domain.id), null);
+    assert.ok(!existsSync(domain.folder), "the domain's folder is gone");
     assert.equal(git(alphaClone, "branch", "--list", "harness.user/*"), "", "its branches are gone");
     assert.ok(!git(alphaClone, "worktree", "list").includes("some-work-needed"), "git forgot the worktrees");
-    assert.deepEqual(await store.listWorktrees({ taskId: task.id }), []);
+    assert.deepEqual(await store.listWorktrees({ domainId: domain.id }), []);
     assert.ok(removed.includes(worker.sessionId), "its Copilot session was deleted");
-    const record = JSON.parse(readFileSync(join(store.taskDir(task.id), "task.json"), "utf8"));
-    assert.equal(record.folder, task.folder);
+    const record = JSON.parse(readFileSync(join(store.domainDir(domain.id), "domain.json"), "utf8"));
+    assert.equal(record.folder, domain.folder);
     assert.deepEqual(record.worktrees.map((w) => w.repo), ["contoso/Proj/alpha", "contoso/Proj/beta"]);
-    assert.ok(existsSync(join(store.artifactsDir(task.id), "note.md")), "the Artifacts stay");
-    assert.ok(existsSync(twin.task.folder), "the other task's folder is untouched");
+    assert.ok(existsSync(join(store.artifactsDir(domain.id), "note.md")), "the Artifacts stay");
+    assert.ok(existsSync(twin.domain.folder), "the other domain's folder is untouched");
 
-    // ---- an older task without a folder: a worker in the user's own folder, never deleted ----
+    // ---- an older domain without a folder: a worker in the user's own folder, never deleted ----
     const legacyFolder = join(root, "repos", "mine");
     mkdirSync(legacyFolder, { recursive: true });
-    const legacy = await store.createTask({ title: "Old style" });
-    assert.equal(legacy.task.folder, null);
-    const old = await workers.startWorker({ taskId: legacy.task.id, cwd: legacyFolder, prompt: "Look around." });
+    const legacy = await store.createDomain({ title: "Old style" });
+    assert.equal(legacy.domain.folder, null);
+    const old = await workers.startWorker({ domainId: legacy.domain.id, cwd: legacyFolder, prompt: "Look around." });
     assert.equal(old.cwd, legacyFolder);
-    assert.equal(old.label, "old-style-worker-1", "a task without a folder is named from its title");
-    assert.ok(!sessions.at(-1).config.tools.some((t) => t.name === "task_workspace"), "no repositories to set up");
+    assert.equal(old.label, "old-style-worker-1", "a domain without a folder is named from its title");
+    assert.ok(!sessions.at(-1).config.tools.some((t) => t.name === "domain_workspace"), "no repositories to set up");
     await until(async () => (await store.getWorker(old.sessionId)).state === "turnDone", "the legacy turn");
     await workers.removeWorker(old.sessionId);
     assert.ok(existsSync(legacyFolder), "the user's own folder stays");
-    await assert.rejects(workers.startWorker({ taskId: legacy.task.id, prompt: "x" }), /full path/);
+    await assert.rejects(workers.startWorker({ domainId: legacy.domain.id, prompt: "x" }), /full path/);
 
-    // A folder outside the task's folder is never deleted, whatever a row says.
+    // A folder outside the domain's folder is never deleted, whatever a row says.
     assert.equal(codebase.removeFolder("C:\\"), "Left C:\\ alone: it's not a folder the app made.");
-    assert.ok(codebase.isInside(join(taskRoot, "a", "b"), taskRoot));
-    assert.ok(!codebase.isInside(taskRoot, taskRoot));
-    assert.ok(!codebase.isInside(join(root, "elsewhere"), taskRoot));
+    assert.ok(codebase.isInside(join(domainRoot, "a", "b"), domainRoot));
+    assert.ok(!codebase.isInside(domainRoot, domainRoot));
+    assert.ok(!codebase.isInside(join(root, "elsewhere"), domainRoot));
 
     console.log("jarvis-codebase harness: ok");
 } finally {

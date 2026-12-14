@@ -55,7 +55,7 @@ import {
 import { openActionDialog } from "./prActions.js";
 import { branchLabel, openRepoBranchesDialog, repoHint } from "./repoBranchesDialog.js";
 import { toast } from "./toast.js";
-import { focusValidation } from "./taskValidation.js";
+import { focusValidation } from "./domainValidation.js";
 import { esc } from "./util.js";
 
 export interface PipelinesHooks {
@@ -119,13 +119,13 @@ let scope = "";
 let catalogSig = "";
 
 let chains: ChainSummary[] = [];
-/** A chain to open once the chain list loads (asked for from a task). */
+/** A chain to open once the chain list loads (asked for from a domain). */
 let pendingChain: string | null = null;
-/** The task's PRs a block of its validation chain can follow, per task. */
+/** The domain's PRs a block of its validation chain can follow, per domain. */
 const ownerPrs = new Map<string, { status: "loading" | "ready" | "error"; prs: OwnerPr[]; error?: string }>();
 let doc: ChainDoc = emptyDoc();
 let run: ChainRun | null = null;
-/** The open task chain's recent runs, newest first, for the run switcher: a task's chain can run more than once at a time. */
+/** The open domain chain's recent runs, newest first, for the run switcher: a domain's chain can run more than once at a time. */
 let runList: ChainRun[] = [];
 let runListOf = "";
 let runListToken = 0;
@@ -454,20 +454,20 @@ async function loadChains(openInitial: boolean): Promise<void> {
   }
   renderPicker();
   syncTimers();
-  // Another run of the open chain started or finished (from its task): list it.
+  // Another run of the open chain started or finished (from its domain): list it.
   const shown = doc.id ? chains.find((c) => c.id === doc.id) : undefined;
   if (shown?.owner && (shown.activeRuns ?? 0) !== runList.filter((r) => r.status === "running").length) void refreshRuns();
   if (pendingChain && chains.some((c) => c.id === pendingChain)) {
     const id = pendingChain;
     pendingChain = null;
-    // Asked for from its task, which may have just replaced it: read it fresh even when it's open.
+    // Asked for from its domain, which may have just replaced it: read it fresh even when it's open.
     if (id === doc.id) {
       await flushSave();
       await openChain(id);
     } else await switchTo(id);
     return;
   }
-  // The open chain changed elsewhere (a task accepted a proposal into it, or another window): show that.
+  // The open chain changed elsewhere (a domain accepted a proposal into it, or another window): show that.
   const open = doc.id ? chains.find((c) => c.id === doc.id) : undefined;
   if (open && !doc.dirty && doc.updatedAt && open.updatedAt > doc.updatedAt) {
     await openChain(open.id);
@@ -504,7 +504,7 @@ function openDraft(): void {
   nameInput.focus();
 }
 
-/** Reads the open chain's recent runs again, for the switcher (task chains only). */
+/** Reads the open chain's recent runs again, for the switcher (domain chains only). */
 async function refreshRuns(): Promise<void> {
   const id = doc.id;
   const token = ++runListToken;
@@ -519,7 +519,7 @@ async function refreshRuns(): Promise<void> {
     const listed = runListOf === id;
     runList = res.runs || [];
     runListOf = id;
-    // A run that just started elsewhere (a worker, the task's tab) shows live, unless one is already on screen.
+    // A run that just started elsewhere (a worker, the domain's tab) shows live, unless one is already on screen.
     const fresh = runList.find((r) => r.status === "running" && !known.has(r.runId));
     if (fresh && !isRunning() && listed) {
       run = fresh;
@@ -997,7 +997,7 @@ function confirmTrigger(id: string): void {
     confirmLabel: "Run from here",
     onConfirm: async () => {
       if (!(await flushSave())) throw new Error(`Couldn't save the chain: ${doc.saveError || "unknown error"}`);
-      // Joins the run on screen: a task's chain can have several going.
+      // Joins the run on screen: a domain's chain can have several going.
       const res = await postJSON("/api/pipeline-chains/trigger", { id: doc.id, nodeId: id, ...(live ? { runId: live.runId } : {}) });
       run = res.run;
       renderRun();
@@ -1057,7 +1057,7 @@ function confirmDelete(): void {
     title: "Delete chain",
     loc: chainTitle(),
     body: `<p class="pa-note">Removes this chain and its run history from Devis. The pipelines in Azure DevOps aren't changed.${
-      ownerOf(id) ? ` It's a validation chain of the task "${esc(ownerOf(id)!.title)}"; the task keeps its other chains.` : ""
+      ownerOf(id) ? ` It's a validation chain of the domain "${esc(ownerOf(id)!.title)}"; the domain keeps its other chains.` : ""
     }</p>`,
     confirmLabel: "Delete",
     danger: true,
@@ -1215,8 +1215,8 @@ function renderPicker(): void {
   const own = chains.filter((c) => !c.owner);
   const owned = chains.filter((c) => c.owner);
   options.push(...own.map(option));
-  // Each task's validation chain lives with the task; they're listed apart from the user's own.
-  if (owned.length) options.push(`<optgroup label="Task chains">${owned.map(option).join("")}</optgroup>`);
+  // Each domain's validation chain lives with the domain; they're listed apart from the user's own.
+  if (owned.length) options.push(`<optgroup label="Domain chains">${owned.map(option).join("")}</optgroup>`);
   picker.innerHTML = options.join("");
   picker.disabled = options.length < 2 && !doc.id;
   renderOwner();
@@ -1224,21 +1224,21 @@ function renderPicker(): void {
 
 const ownerOf = (id: string | null): ChainSummary["owner"] => (id ? chains.find((c) => c.id === id)?.owner ?? null : null);
 
-/** A task's chain says whose it is, what its blocks can follow, and (when it ran more than once) which run is shown. */
+/** A domain's chain says whose it is, what its blocks can follow, and (when it ran more than once) which run is shown. */
 function renderOwner(): void {
   const owner = ownerOf(doc.id);
   ownerBar.hidden = !owner;
-  root?.classList.toggle("is-task-chain", !!owner);
+  root?.classList.toggle("is-domain-chain", !!owner);
   if (!owner) {
     ownerBar.innerHTML = "";
     delete ownerBar.dataset.sig;
     return;
   }
-  const html = `${icon("flow")}<span class="chain-owner-text">Validation for the task <b>${esc(owner.title)}</b>${
-    owner.status === "done" ? " · done, so it can't run until the task is reopened" : ""
-  }. Blocks can follow the task's pull requests, or whoever runs the chain. It goes away with the task.</span>
+  const html = `${icon("flow")}<span class="chain-owner-text">Validation for the domain <b>${esc(owner.title)}</b>${
+    owner.status === "done" ? " · done, so it can't run until the domain is reopened" : ""
+  }. Blocks can follow the domain's pull requests, or whoever runs the chain. It goes away with the domain.</span>
     ${runSwitcherHtml()}
-    <button type="button" class="btn sm ghost" data-owner-act="open-task">Open the task</button>
+    <button type="button" class="btn sm ghost" data-owner-act="open-domain">Open the domain</button>
     <button type="button" class="btn sm ghost" data-owner-act="reusable">${icon("copy")}<span>Save as reusable</span></button>`;
   if (ownerBar.dataset.sig !== html) {
     ownerBar.dataset.sig = html;
@@ -1246,7 +1246,7 @@ function renderOwner(): void {
   }
 }
 
-/** Picks which of a task chain's recent runs the canvas shows; only there when it has more than one. */
+/** Picks which of a domain chain's recent runs the canvas shows; only there when it has more than one. */
 function runSwitcherHtml(): string {
   const list = run && !runList.some((r) => r.runId === run!.runId) ? [run, ...runList] : runList;
   if (list.length < 2) return "";
@@ -1279,15 +1279,15 @@ async function onOwnerClick(e: MouseEvent): Promise<void> {
   const btn = (e.target as Element).closest<HTMLButtonElement>("[data-owner-act]");
   const owner = ownerOf(doc.id);
   if (!btn || !owner) return;
-  if (btn.dataset.ownerAct === "open-task") {
-    focusValidation(owner.taskId, `chain:${doc.id}${run ? `:${run.runId}` : ""}`);
-    window.dispatchEvent(new CustomEvent("ado-open-task", { detail: { taskId: owner.taskId, tab: "validation" } }));
+  if (btn.dataset.ownerAct === "open-domain") {
+    focusValidation(owner.domainId, `chain:${doc.id}${run ? `:${run.runId}` : ""}`);
+    window.dispatchEvent(new CustomEvent("ado-open-domain", { detail: { domainId: owner.domainId, tab: "validation" } }));
     return;
   }
   btn.disabled = true;
   try {
     if (!(await flushSave())) throw new Error("Save this chain first.");
-    const res = await postJSON("/api/jarvis/validation/reusable", { id: owner.taskId, chainId: doc.id });
+    const res = await postJSON("/api/jarvis/validation/reusable", { id: owner.domainId, chainId: doc.id });
     toast(`Saved "${res.chain.name}" to your chains`, "ok");
     await loadChains(false);
   } catch (err) {
@@ -1606,19 +1606,19 @@ function nodeHtml(id: string): string {
     ${building ? `<span class="insp-hint insp-remove-hint">Stop it before removing it. It's building in Azure DevOps.</span>` : ""}`;
 }
 
-/** A task's PRs, for blocks that follow one. Read once per task, again when asked. */
-function requestOwnerPrs(taskId: string, again = false): void {
-  const have = ownerPrs.get(taskId);
+/** A domain's PRs, for blocks that follow one. Read once per domain, again when asked. */
+function requestOwnerPrs(domainId: string, again = false): void {
+  const have = ownerPrs.get(domainId);
   if (have && !again && have.status !== "error") return;
-  ownerPrs.set(taskId, { status: "loading", prs: have?.prs || [] });
-  getJSON(`/api/jarvis/task-prs?id=${encodeURIComponent(taskId)}`)
+  ownerPrs.set(domainId, { status: "loading", prs: have?.prs || [] });
+  getJSON(`/api/jarvis/domain-prs?id=${encodeURIComponent(domainId)}`)
     .then((res: { prs: Array<{ org: string; prId: number; hidden?: boolean; snapshot: { title: string; sourceRef: string; status: string } | null }> }) => {
       const prs = (res.prs || [])
         .filter((p) => p.snapshot && !p.hidden)
         .map((p) => ({ org: p.org, prId: p.prId, title: p.snapshot!.title, sourceRef: p.snapshot!.sourceRef, status: p.snapshot!.status }));
-      ownerPrs.set(taskId, { status: "ready", prs });
+      ownerPrs.set(domainId, { status: "ready", prs });
     })
-    .catch((e) => ownerPrs.set(taskId, { status: "error", prs: [], error: errorText(e) }))
+    .catch((e) => ownerPrs.set(domainId, { status: "error", prs: [], error: errorText(e) }))
     .finally(() => {
       if (selection?.kind === "node") renderInspector();
     });
@@ -1626,7 +1626,7 @@ function requestOwnerPrs(taskId: string, again = false): void {
 
 const prValue = (p: { org: string; prId: number }): string => `${p.org.toLowerCase()}|${p.prId}`;
 
-/** The block's branch: typed, or (on a task's chain) a PR of the task, or whoever runs the chain. */
+/** The block's branch: typed, or (on a domain's chain) a PR of the domain, or whoever runs the chain. */
 function branchFieldHtml(n: ChainNode): string {
   const owner = ownerOf(doc.id);
   const typed = `<label class="insp-field">
@@ -1635,8 +1635,8 @@ function branchFieldHtml(n: ChainNode): string {
       <span class="insp-hint">Leave empty to build the pipeline's default branch.</span>
     </label>`;
   if (!owner && !n.branchFrom && !n.followRunner) return typed;
-  const entry = owner ? ownerPrs.get(owner.taskId) : undefined;
-  if (owner && !entry) requestOwnerPrs(owner.taskId);
+  const entry = owner ? ownerPrs.get(owner.domainId) : undefined;
+  if (owner && !entry) requestOwnerPrs(owner.domainId);
   const prs = entry?.prs || [];
   const current = n.followRunner ? "runner" : n.branchFrom ? prValue(n.branchFrom) : "";
   const known = !n.branchFrom || prs.some((p) => prValue(p) === current);
@@ -1647,19 +1647,19 @@ function branchFieldHtml(n: ChainNode): string {
       (p) =>
         `<option value="${esc(prValue(p))}"${prValue(p) === current ? " selected" : ""}>Follow PR ${p.prId} · ${esc(p.sourceRef)}${p.status !== "active" ? ` (${esc(p.status)})` : ""}</option>`
     ),
-    ...(known ? [] : [`<option value="${esc(current)}" selected>Follow PR ${n.branchFrom!.prId} (not linked to the task)</option>`]),
+    ...(known ? [] : [`<option value="${esc(current)}" selected>Follow PR ${n.branchFrom!.prId} (not linked to the domain)</option>`]),
   ].join("");
   const hint = n.followRunner
     ? "Builds the branch of whoever runs the chain: the worker's own branch, or the source branch of the PR it runs for. Parameters are read on the default branch."
     : n.branchFrom
       ? "Builds the PR's source branch as it is when this block queues, so new commits are picked up."
       : entry?.status === "loading"
-        ? "Reading the task's pull requests…"
+        ? "Reading the domain's pull requests…"
         : entry?.status === "error"
-          ? `Couldn't read the task's pull requests: ${entry.error}`
+          ? `Couldn't read the domain's pull requests: ${entry.error}`
           : prs.length
             ? "Follow a PR to build whatever its branch has when this block runs."
-            : "The task has no pull requests to follow yet.";
+            : "The domain has no pull requests to follow yet.";
   return `<div class="insp-field">
       <label class="insp-label" for="inspFollow">Builds</label>
       <select class="filter-select insp-follow" id="inspFollow">${options}</select>
@@ -1671,13 +1671,13 @@ function branchFieldHtml(n: ChainNode): string {
 
 /**
  * The branch the block's YAML is read on ("" for the default branch): the typed one, or the
- * followed PR's source branch. Null while that PR isn't known yet (still reading, or not the task's).
+ * followed PR's source branch. Null while that PR isn't known yet (still reading, or not the domain's).
  */
 function readBranch(n: ChainNode): string | null {
   if (n.followRunner || !n.branchFrom) return normalizeBranch(n.branch);
   const owner = ownerOf(doc.id);
   const want = prValue(n.branchFrom);
-  const pr = owner ? ownerPrs.get(owner.taskId)?.prs.find((p) => prValue(p) === want) : undefined;
+  const pr = owner ? ownerPrs.get(owner.domainId)?.prs.find((p) => prValue(p) === want) : undefined;
   return pr ? normalizeBranch(pr.sourceRef) : null;
 }
 
@@ -1689,8 +1689,8 @@ const infoKey = (n: ChainNode): string =>
 function prPending(n: ChainNode): boolean {
   const owner = n.branchFrom ? ownerOf(doc.id) : null;
   if (!owner) return false;
-  const entry = ownerPrs.get(owner.taskId);
-  if (!entry) requestOwnerPrs(owner.taskId);
+  const entry = ownerPrs.get(owner.domainId);
+  if (!entry) requestOwnerPrs(owner.domainId);
   return !entry || (entry.status === "loading" && readBranch(n) === null);
 }
 
@@ -2331,7 +2331,7 @@ function onInspectorChange(e: Event): void {
   if (t instanceof HTMLSelectElement && t.classList.contains("insp-follow")) {
     const owner = ownerOf(doc.id);
     const runner = t.value === "runner";
-    const listed = owner && !runner ? ownerPrs.get(owner.taskId)?.prs.find((p) => prValue(p) === t.value) : undefined;
+    const listed = owner && !runner ? ownerPrs.get(owner.domainId)?.prs.find((p) => prValue(p) === t.value) : undefined;
     const n = nodeById(selection.id);
     const kept = n?.branchFrom && prValue(n.branchFrom) === t.value ? n.branchFrom : null;
     const pr = t.value && !runner ? (listed ? { org: listed.org, prId: listed.prId } : kept) : null;

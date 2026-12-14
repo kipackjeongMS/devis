@@ -1,12 +1,12 @@
-// Jarvis: the pull requests a task's work produced, linked to the task. They are
+// Jarvis: the pull requests a domain's work produced, linked to the domain. They are
 // found without asking the worker:
-//   - the work item's links in ADO (the source of truth for a work item task),
+//   - the work item's links in ADO (the source of truth for a work item domain),
 //   - the output of a command that created a PR (az repos pr create, the ADO tools),
-//   - the branches the task's workers were on: your PRs from them, opened after
-//     the task started.
-// A worker can also link one with task_link_pr, and the user from the task. Every
+//   - the branches the domain's workers were on: your PRs from them, opened after
+//     the domain started.
+// A worker can also link one with domain_link_pr, and the user from the domain. Every
 // link is checked against ADO first; workers can only link PRs you opened after
-// the task started. A PR the user unlinks stays unlinked.
+// the domain started. A PR the user unlinks stays unlinked.
 
 import { execFile } from "node:child_process";
 import {
@@ -25,24 +25,24 @@ import type { RunnerBranch } from "./pipeline-graph.mjs";
 import {
     JarvisError,
     clip,
-    describeTask,
+    describeDomain,
     dropWorkItemLinks,
-    getTask,
+    getDomain,
     getWorker,
-    hideTaskPr,
-    listTaskBranches,
-    listTaskPrs,
-    listTasks,
+    hideDomainPr,
+    listDomainBranches,
+    listDomainPrs,
+    listDomains,
     listWorkers,
     listWorktrees,
     recordEvent,
     recordWorkerBranch,
-    updateTaskPr,
-    upsertTaskPr,
-    type JarvisTask,
+    updateDomainPr,
+    upsertDomainPr,
+    type JarvisDomain,
     type PrSnapshot,
     type PrSource,
-    type TaskPr,
+    type DomainPr,
 } from "./jarvis-store.mjs";
 
 // ---- where the data comes from ------------------------------------------------------
@@ -93,7 +93,7 @@ export const PRS_LIMITS = {
     /** Clocks differ a little between this machine and ADO. */
     clockSlackMs: 5 * 60_000,
     concurrency: 3,
-    maxTasksPerTick: 30,
+    maxDomainsPerTick: 30,
 };
 
 // ---- reading PR links ---------------------------------------------------------------
@@ -302,34 +302,34 @@ async function checkRules(org: string, raw: any, rules: Rules): Promise<void> {
         }
     }
     if (createdTooEarly(raw, rules.notBefore)) {
-        throw new JarvisError(`Pull request ${raw.pullRequestId} was opened before this task started.`, 409);
+        throw new JarvisError(`Pull request ${raw.pullRequestId} was opened before this domain started.`, 409);
     }
 }
 
-/** Read the PR from ADO, check it, and link it to the task. */
-async function linkRef(task: JarvisTask, ref: PrRef, source: PrSource, rules: Rules): Promise<{ pr: TaskPr; created: boolean }> {
+/** Read the PR from ADO, check it, and link it to the domain. */
+async function linkRef(domain: JarvisDomain, ref: PrRef, source: PrSource, rules: Rules): Promise<{ pr: DomainPr; created: boolean }> {
     const org = await spelled(ref.org);
     const raw = await runtime.getPr(org, ref.project, ref.repo, ref.prId);
     if (!raw) throw new JarvisError(`Pull request ${ref.prId} wasn't found in ${org}/${ref.project}/${ref.repo}.`, 404);
     await checkRules(org, raw, rules);
-    return saveLink(task, org, raw, source);
+    return saveLink(domain, org, raw, source);
 }
 
-async function saveLink(task: JarvisTask, org: string, raw: any, source: PrSource): Promise<{ pr: TaskPr; created: boolean }> {
-    const result = await upsertTaskPr(task.id, org, raw.pullRequestId, source, snapshotOf(org, raw));
+async function saveLink(domain: JarvisDomain, org: string, raw: any, source: PrSource): Promise<{ pr: DomainPr; created: boolean }> {
+    const result = await upsertDomainPr(domain.id, org, raw.pullRequestId, source, snapshotOf(org, raw));
     if (result.created) {
-        await recordEvent("task.pr", `PR ${raw.pullRequestId} linked to ${describeTask(task)}: ${clip(String(raw.title || ""), 200)}`, {
-            taskId: task.id,
+        await recordEvent("domain.pr", `PR ${raw.pullRequestId} linked to ${describeDomain(domain)}: ${clip(String(raw.title || ""), 200)}`, {
+            domainId: domain.id,
             ref: { org, prId: raw.pullRequestId, source },
         });
     }
     return result;
 }
 
-async function requireTask(taskId: unknown): Promise<JarvisTask> {
-    const task = typeof taskId === "string" ? await getTask(taskId) : null;
-    if (!task) throw new JarvisError("Task not found.", 404);
-    return task;
+async function requireDomain(domainId: unknown): Promise<JarvisDomain> {
+    const domain = typeof domainId === "string" ? await getDomain(domainId) : null;
+    if (!domain) throw new JarvisError("Domain not found.", 404);
+    return domain;
 }
 
 /** The repo a worker's folder belongs to, from its git remote. */
@@ -338,7 +338,7 @@ async function workerRepo(cwd: string): Promise<RepoRef | null> {
 }
 
 /**
- * The git folders a worker works in and their repos: its worktrees on a task
+ * The git folders a worker works in and their repos: its worktrees on a domain
  * with a folder, else its own folder.
  */
 async function workerRepos(worker: { sessionId: string; cwd: string }): Promise<Array<{ path: string; repo: RepoRef | null }>> {
@@ -354,22 +354,22 @@ async function soleRepo(worker: { sessionId: string; cwd: string }): Promise<Rep
 }
 
 /** A PR link the user pasted. Any PR they can see, opened by anyone, any time. */
-export async function linkFromUser(taskId: unknown, input: unknown): Promise<TaskPr> {
-    const task = await requireTask(taskId);
+export async function linkFromUser(domainId: unknown, input: unknown): Promise<DomainPr> {
+    const domain = await requireDomain(domainId);
     const [ref] = parsePrRefs(input);
     if (!ref) throw new JarvisError("Paste the pull request's link from Azure DevOps.");
-    return (await linkRef(task, ref, "user", {})).pr;
+    return (await linkRef(domain, ref, "user", {})).pr;
 }
 
 /**
- * task_link_pr: a worker links a PR it opened. Its link, or its number in the
- * worker folder's repo. Only your PRs, opened after the task started.
+ * domain_link_pr: a worker links a PR it opened. Its link, or its number in the
+ * worker folder's repo. Only your PRs, opened after the domain started.
  */
 export async function linkFromWorker(sessionId: string, input: unknown): Promise<string> {
     const worker = await getWorker(sessionId);
     if (!worker) return "This session is not one of the Workspace's workers.";
     try {
-        const task = await requireTask(worker.taskId);
+        const domain = await requireDomain(worker.domainId);
         const text = String(input ?? "");
         let refs = parsePrRefs(text);
         if (!refs.length) {
@@ -387,8 +387,8 @@ export async function linkFromWorker(sessionId: string, input: unknown): Promise
         const lines: string[] = [];
         for (const ref of refs.slice(0, 5)) {
             try {
-                const { created } = await linkRef(task, ref, "worker", { mine: true, notBefore: task.createdAt });
-                lines.push(created ? `Linked PR ${ref.prId} to the task.` : `PR ${ref.prId} is already linked to the task.`);
+                const { created } = await linkRef(domain, ref, "worker", { mine: true, notBefore: domain.createdAt });
+                lines.push(created ? `Linked PR ${ref.prId} to the domain.` : `PR ${ref.prId} is already linked to the domain.`);
             } catch (error) {
                 lines.push(`PR ${ref.prId} not linked: ${(error as Error).message}`);
             }
@@ -404,13 +404,13 @@ export async function notePrCreated(sessionId: string, output: unknown, call: To
     try {
         const worker = await getWorker(sessionId);
         if (!worker) return;
-        const task = await getTask(worker.taskId);
-        if (!task) return;
+        const domain = await getDomain(worker.domainId);
+        if (!domain) return;
         const fromCall = callRepo(call);
         const folder = await soleRepo(worker);
         const where = fromCall.org && fromCall.project && fromCall.repo ? fromCall : { ...(folder || {}), ...stripEmpty(fromCall) };
         for (const ref of refsFromCreateOutput(output, where).slice(0, 5)) {
-            await linkRef(task, ref, "created", { mine: true, notBefore: task.createdAt }).catch((error: Error) =>
+            await linkRef(domain, ref, "created", { mine: true, notBefore: domain.createdAt }).catch((error: Error) =>
                 console.warn(`[jarvis] PR ${ref.prId} from ${worker.label} not linked: ${error.message}`),
             );
         }
@@ -423,14 +423,14 @@ function stripEmpty(r: Partial<RepoRef>): Partial<RepoRef> {
     return Object.fromEntries(Object.entries(r).filter(([, v]) => !!v)) as Partial<RepoRef>;
 }
 
-/** Branches every PR comes from, never a task's own. */
+/** Branches every PR comes from, never a domain's own. */
 const SHARED_BRANCH = /^(?:main|master|dev|develop|development|trunk|HEAD)$/i;
 
 const turnNotes = new Map<string, Promise<void>>();
 
 /**
  * A worker's turn ended: note the branch its folder is on, and link your PRs
- * from that branch opened since the task started. Never throws.
+ * from that branch opened since the domain started. Never throws.
  */
 export function noteWorkerTurn(sessionId: string): Promise<void> {
     const running = turnNotes.get(sessionId);
@@ -439,7 +439,7 @@ export function noteWorkerTurn(sessionId: string): Promise<void> {
         try {
             const worker = await getWorker(sessionId);
             if (!worker) return;
-            for (const b of await recordBranches(worker)) await linkBranchPrs(worker.taskId, b);
+            for (const b of await recordBranches(worker)) await linkBranchPrs(worker.domainId, b);
         } catch (error) {
             console.warn(`[jarvis] branch check after a turn failed: ${(error as Error).message}`);
         }
@@ -448,24 +448,24 @@ export function noteWorkerTurn(sessionId: string): Promise<void> {
     return job;
 }
 
-/** The task's branches the worker's folders are on now, noted. A shared branch or a folder with no ADO repo is left out. */
-async function recordBranches(worker: { sessionId: string; taskId: string; cwd: string }): Promise<Array<RepoRef & { branch: string }>> {
+/** The domain's branches the worker's folders are on now, noted. A shared branch or a folder with no ADO repo is left out. */
+async function recordBranches(worker: { sessionId: string; domainId: string; cwd: string }): Promise<Array<RepoRef & { branch: string }>> {
     const out: Array<RepoRef & { branch: string }> = [];
     for (const { path, repo } of await workerRepos(worker)) {
         const branch = await runtime.git(path, ["rev-parse", "--abbrev-ref", "HEAD"]);
         if (!branch || SHARED_BRANCH.test(branch) || /\s/.test(branch) || !repo) continue;
-        await recordWorkerBranch({ taskId: worker.taskId, sessionId: worker.sessionId, ...repo, branch });
+        await recordWorkerBranch({ domainId: worker.domainId, sessionId: worker.sessionId, ...repo, branch });
         out.push({ ...repo, branch });
     }
     return out;
 }
 
 /**
- * The task branches a worker is on now, one per repository, for a validation run that builds
+ * The domain branches a worker is on now, one per repository, for a validation run that builds
  * the runner's branch. A removed worker (or one whose folders can't be read) falls back to the
  * branches it was last seen on. Shared branches like main never count.
  */
-export async function workerBranches(sessionId: string, taskIdHint?: string): Promise<RunnerBranch[]> {
+export async function workerBranches(sessionId: string, domainIdHint?: string): Promise<RunnerBranch[]> {
     const worker = await getWorker(sessionId);
     if (worker) {
         try {
@@ -475,8 +475,8 @@ export async function workerBranches(sessionId: string, taskIdHint?: string): Pr
             /* fall back to what was recorded */
         }
     }
-    const taskId = worker?.taskId ?? taskIdHint;
-    const seen = taskId ? await listTaskBranches(taskId) : [];
+    const domainId = worker?.domainId ?? domainIdHint;
+    const seen = domainId ? await listDomainBranches(domainId) : [];
     const newest = new Map<string, RunnerBranch>();
     for (const b of seen.filter((x) => x.sessionId === sessionId)) {
         newest.set(`${b.org.toLowerCase()}/${b.project.toLowerCase()}/${b.repo.toLowerCase()}`, { org: b.org, project: b.project, repo: b.repo, branch: b.branch });
@@ -484,30 +484,30 @@ export async function workerBranches(sessionId: string, taskIdHint?: string): Pr
     return [...newest.values()];
 }
 
-async function linkBranchPrs(taskId: string, b: RepoRef & { branch: string }): Promise<void> {
-    const task = await getTask(taskId);
-    if (!task) return;
+async function linkBranchPrs(domainId: string, b: RepoRef & { branch: string }): Promise<void> {
+    const domain = await getDomain(domainId);
+    if (!domain) return;
     const org = await spelled(b.org);
     const me = await runtime.me(org);
     for (const raw of await runtime.branchPrs(org, b.project, b.repo, b.branch, me.id)) {
-        if (raw?.createdBy?.id !== me.id || createdTooEarly(raw, task.createdAt)) continue;
-        await saveLink(task, org, raw, "branch");
+        if (raw?.createdBy?.id !== me.id || createdTooEarly(raw, domain.createdAt)) continue;
+        await saveLink(domain, org, raw, "branch");
     }
 }
 
 /** Unlink a PR the app or the user linked. One linked in ADO stays: it's ADO's link. */
-export async function unlinkPr(taskId: unknown, org: unknown, prId: unknown): Promise<void> {
-    const task = await requireTask(taskId);
+export async function unlinkPr(domainId: unknown, org: unknown, prId: unknown): Promise<void> {
+    const domain = await requireDomain(domainId);
     const id = Number(prId);
-    const row = (await listTaskPrs(task.id, { includeHidden: true })).find(
+    const row = (await listDomainPrs(domain.id, { includeHidden: true })).find(
         (p) => p.org === String(org ?? "").toLowerCase() && p.prId === id,
     );
-    if (!row) throw new JarvisError("That pull request isn't linked to this task.", 404);
+    if (!row) throw new JarvisError("That pull request isn't linked to this domain.", 404);
     if (row.source === "workitem") {
-        throw new JarvisError("This pull request is linked to the work item in Azure DevOps. Remove the link there to take it off the task.", 409);
+        throw new JarvisError("This pull request is linked to the work item in Azure DevOps. Remove the link there to take it off the domain.", 409);
     }
-    await hideTaskPr(task.id, row.org, row.prId);
-    await recordEvent("task.pr", `PR ${row.prId} unlinked from ${describeTask(task)}.`, { taskId: task.id, ref: { org: row.org, prId: row.prId } });
+    await hideDomainPr(domain.id, row.org, row.prId);
+    await recordEvent("domain.pr", `PR ${row.prId} unlinked from ${describeDomain(domain)}.`, { domainId: domain.id, ref: { org: row.org, prId: row.prId } });
 }
 
 // ---- keeping them current -----------------------------------------------------------
@@ -522,11 +522,11 @@ interface SyncState {
 
 const syncs = new Map<string, SyncState>();
 
-function syncState(taskId: string): SyncState {
-    let s = syncs.get(taskId);
+function syncState(domainId: string): SyncState {
+    let s = syncs.get(domainId);
     if (!s) {
         s = { running: null, syncedAt: 0, detailAt: 0, error: null };
-        syncs.set(taskId, s);
+        syncs.set(domainId, s);
     }
     return s;
 }
@@ -540,23 +540,23 @@ async function mapLimit<T>(items: T[], limit: number, run: (item: T) => Promise<
 }
 
 /**
- * Find the task's PRs again and read them from ADO. With `detail`, also their
- * checks and open comments. One pass per task at a time: a second call joins it.
+ * Find the domain's PRs again and read them from ADO. With `detail`, also their
+ * checks and open comments. One pass per domain at a time: a second call joins it.
  */
-export function syncTaskPrs(taskId: string, options: { detail?: boolean } = {}): Promise<void> {
-    const s = syncState(taskId);
+export function syncDomainPrs(domainId: string, options: { detail?: boolean } = {}): Promise<void> {
+    const s = syncState(domainId);
     if (s.running) return s.running;
-    const job = runSync(taskId, !!options.detail, s).finally(() => {
+    const job = runSync(domainId, !!options.detail, s).finally(() => {
         s.running = null;
     });
     s.running = job;
     return job;
 }
 
-async function runSync(taskId: string, detail: boolean, s: SyncState): Promise<void> {
-    const task = await getTask(taskId);
-    if (!task) {
-        syncs.delete(taskId);
+async function runSync(domainId: string, detail: boolean, s: SyncState): Promise<void> {
+    const domain = await getDomain(domainId);
+    if (!domain) {
+        syncs.delete(domainId);
         return;
     }
     const problems: string[] = [];
@@ -564,25 +564,25 @@ async function runSync(taskId: string, detail: boolean, s: SyncState): Promise<v
     const key = (org: string, prId: number) => `${org.toLowerCase()}|${prId}`;
 
     // The work item's own links in ADO.
-    if (task.workItem && task.org) {
+    if (domain.workItem && domain.org) {
         try {
-            const org = await spelled(task.org);
-            const wi = await runtime.workItem(org, task.workItem.id);
-            const linked = new Set((await listTaskPrs(task.id, { includeHidden: true })).map((p) => key(p.org, p.prId)));
+            const org = await spelled(domain.org);
+            const wi = await runtime.workItem(org, domain.workItem.id);
+            const linked = new Set((await listDomainPrs(domain.id, { includeHidden: true })).map((p) => key(p.org, p.prId)));
             for (const link of wi?.prs || []) {
                 if (linked.has(key(org, link.prId))) {
-                    await upsertTaskPr(task.id, org, link.prId, "workitem");
+                    await upsertDomainPr(domain.id, org, link.prId, "workitem");
                     continue;
                 }
                 const raw = await runtime.getPr(org, link.projectId, link.repoId, link.prId).catch(() => null);
                 if (!raw) continue;
-                await saveLink(task, org, raw, "workitem");
+                await saveLink(domain, org, raw, "workitem");
                 read.add(key(org, link.prId));
             }
-            // Links removed in ADO come off the task too, unless the app also found the PR another way.
-            for (const gone of await dropWorkItemLinks(task.id, (wi?.prs || []).map((l) => ({ org, prId: l.prId })))) {
-                await recordEvent("task.pr", `PR ${gone.prId} is no longer linked to ${describeTask(task)}'s work item, so it was unlinked.`, {
-                    taskId: task.id,
+            // Links removed in ADO come off the domain too, unless the app also found the PR another way.
+            for (const gone of await dropWorkItemLinks(domain.id, (wi?.prs || []).map((l) => ({ org, prId: l.prId })))) {
+                await recordEvent("domain.pr", `PR ${gone.prId} is no longer linked to ${describeDomain(domain)}'s work item, so it was unlinked.`, {
+                    domainId: domain.id,
                     ref: { org: gone.org, prId: gone.prId },
                 });
             }
@@ -591,20 +591,20 @@ async function runSync(taskId: string, detail: boolean, s: SyncState): Promise<v
         }
     }
 
-    // Your PRs from the branches the task's workers were on, and the ones they're on now.
-    for (const w of await listWorkers(task.id)) {
+    // Your PRs from the branches the domain's workers were on, and the ones they're on now.
+    for (const w of await listWorkers(domain.id)) {
         await recordBranches(w).catch(() => null);
     }
-    for (const b of await listTaskBranches(task.id)) {
+    for (const b of await listDomainBranches(domain.id)) {
         try {
-            await linkBranchPrs(task.id, b);
+            await linkBranchPrs(domain.id, b);
         } catch (error) {
             problems.push(`Couldn't read PRs from ${b.branch}: ${(error as Error).message}`);
         }
     }
 
     // Everything linked, read again.
-    const prs = (await listTaskPrs(task.id)).filter((p) => p.snapshot);
+    const prs = (await listDomainPrs(domain.id)).filter((p) => p.snapshot);
     await mapLimit(prs, PRS_LIMITS.concurrency, async (p) => {
         const snap = p.snapshot!;
         try {
@@ -613,11 +613,11 @@ async function runSync(taskId: string, detail: boolean, s: SyncState): Promise<v
                 const org = await spelled(p.org);
                 const raw = await runtime.getPr(org, snap.projectId || snap.project, snap.repoId || snap.repo, p.prId);
                 if (!raw) {
-                    await updateTaskPr(task.id, p.org, p.prId, { error: "Not found in Azure DevOps anymore." });
+                    await updateDomainPr(domain.id, p.org, p.prId, { error: "Not found in Azure DevOps anymore." });
                     return;
                 }
                 current = snapshotOf(org, raw);
-                await updateTaskPr(task.id, p.org, p.prId, { snapshot: current, error: null });
+                await updateDomainPr(domain.id, p.org, p.prId, { snapshot: current, error: null });
             }
             if (detail && current.status === "active") {
                 const org = await spelled(p.org);
@@ -625,13 +625,13 @@ async function runSync(taskId: string, detail: boolean, s: SyncState): Promise<v
                     runtime.checks(org, current.projectId, p.prId).catch(() => null),
                     runtime.unresolved(org, current.projectId || current.project, current.repoId, p.prId).catch(() => null),
                 ]);
-                await updateTaskPr(task.id, p.org, p.prId, {
+                await updateDomainPr(domain.id, p.org, p.prId, {
                     ...(checks ? { checks } : {}),
                     ...(unresolved !== null ? { unresolved } : {}),
                 });
             }
         } catch (error) {
-            await updateTaskPr(task.id, p.org, p.prId, { error: (error as Error).message });
+            await updateDomainPr(domain.id, p.org, p.prId, { error: (error as Error).message });
         }
     });
 
@@ -641,25 +641,25 @@ async function runSync(taskId: string, detail: boolean, s: SyncState): Promise<v
     s.error = problems.length ? clip(problems.join(" "), 400) : null;
 }
 
-export interface TaskPrsView {
-    prs: TaskPr[];
+export interface DomainPrsView {
+    prs: DomainPr[];
     syncing: boolean;
     syncedAt: string | null;
     error: string | null;
 }
 
-/** The task's linked PRs as stored, starting a pass when they're due (or when asked). */
-export async function taskPrsView(taskId: unknown, options: { refresh?: boolean } = {}): Promise<TaskPrsView> {
-    const task = await requireTask(taskId);
-    const s = syncState(task.id);
+/** The domain's linked PRs as stored, starting a pass when they're due (or when asked). */
+export async function domainPrsView(domainId: unknown, options: { refresh?: boolean } = {}): Promise<DomainPrsView> {
+    const domain = await requireDomain(domainId);
+    const s = syncState(domain.id);
     const due = runtime.now() - s.detailAt > PRS_LIMITS.freshMs;
     if (!s.running && (options.refresh || due)) {
-        void syncTaskPrs(task.id, { detail: true }).catch((error: Error) => {
+        void syncDomainPrs(domain.id, { detail: true }).catch((error: Error) => {
             s.error = error.message;
         });
     }
     return {
-        prs: await listTaskPrs(task.id),
+        prs: await listDomainPrs(domain.id),
         syncing: !!s.running,
         syncedAt: s.syncedAt ? new Date(s.syncedAt).toISOString() : null,
         error: s.error,
@@ -680,31 +680,31 @@ const runner: { timer: ReturnType<typeof setInterval> | null; stopped: boolean; 
     ticking: null,
 };
 
-/** One pass over the tasks on Today that can have PRs, so their cards stay current. */
+/** One pass over the domains on Today that can have PRs, so their cards stay current. */
 export async function prsTick(): Promise<void> {
     if (runner.ticking) return runner.ticking;
     runner.ticking = (async () => {
         const since = new Date(runtime.now());
         since.setHours(0, 0, 0, 0);
-        const listed = await listTasks(since.toISOString());
-        // Tasks that left Today don't need their sync bookkeeping; opening one starts afresh.
+        const listed = await listDomains(since.toISOString());
+        // Domains that left Today don't need their sync bookkeeping; opening one starts afresh.
         const onToday = new Set(listed.map((t) => t.id));
         for (const [id, s] of [...syncs]) if (!s.running && !onToday.has(id)) syncs.delete(id);
-        const tasks = listed.slice(0, PRS_LIMITS.maxTasksPerTick);
+        const domains = listed.slice(0, PRS_LIMITS.maxDomainsPerTick);
         const due: string[] = [];
-        for (const task of tasks) {
+        for (const domain of domains) {
             if (runner.stopped) return;
-            const s = syncState(task.id);
+            const s = syncState(domain.id);
             if (s.running || runtime.now() - s.syncedAt < PRS_LIMITS.tickMs - 10_000) continue;
             const can =
-                !!task.workItem ||
-                (await listWorkers(task.id)).length > 0 ||
-                (await listTaskBranches(task.id)).length > 0 ||
-                (await listTaskPrs(task.id)).length > 0;
-            if (can) due.push(task.id);
+                !!domain.workItem ||
+                (await listWorkers(domain.id)).length > 0 ||
+                (await listDomainBranches(domain.id)).length > 0 ||
+                (await listDomainPrs(domain.id)).length > 0;
+            if (can) due.push(domain.id);
         }
         await mapLimit(due, 2, async (id) => {
-            if (!runner.stopped) await syncTaskPrs(id).catch(() => undefined);
+            if (!runner.stopped) await syncDomainPrs(id).catch(() => undefined);
         });
     })().finally(() => {
         runner.ticking = null;

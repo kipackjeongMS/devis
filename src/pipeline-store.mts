@@ -38,8 +38,8 @@ export interface ChainRow {
     graph: ChainGraph;
     createdAt: string;
     updatedAt: string;
-    /** Set for a Jarvis task's validation chain, which goes with its task. */
-    ownerTaskId: string | null;
+    /** Set for a Jarvis domain's validation chain, which goes with its domain. */
+    ownerDomainId: string | null;
 }
 
 export interface ChainSummary {
@@ -48,10 +48,10 @@ export interface ChainSummary {
     nodeCount: number;
     updatedAt: string;
     lastRun: { runId: string; status: RunStatus; createdAt: string; finishedAt: string | null } | null;
-    /** Runs going now; a task's chain can have several. */
+    /** Runs going now; a domain's chain can have several. */
     activeRuns: number;
-    /** The Jarvis task that owns the chain, when one does. */
-    owner: { taskId: string; title: string; status: string } | null;
+    /** The Jarvis domain that owns the chain, when one does. */
+    owner: { domainId: string; title: string; status: string } | null;
 }
 
 export interface RunRow {
@@ -105,7 +105,7 @@ function toChain(row: Row): ChainRow {
         graph: JSON.parse(String(row.graph_json)) as ChainGraph,
         createdAt: String(row.created_at),
         updatedAt: String(row.updated_at),
-        ownerTaskId: (row.owner_task_id as string | null) ?? null,
+        ownerDomainId: (row.owner_domain_id as string | null) ?? null,
     };
 }
 
@@ -152,22 +152,22 @@ function inTransaction<T>(db: DatabaseSync, work: () => T): T {
     }
 }
 
-/** Jarvis keeps its tasks in this database once it has run; until then no chain has an owner to name. */
-function hasTaskTable(db: DatabaseSync): boolean {
-    return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jarvis_tasks'").get();
+/** Jarvis keeps its domains in this database once it has run; until then no chain has an owner to name. */
+function hasDomainTable(db: DatabaseSync): boolean {
+    return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jarvis_domains'").get();
 }
 
 export async function listChains(): Promise<ChainSummary[]> {
     const db = await ensureDb();
-    const owners = hasTaskTable(db);
+    const owners = hasDomainTable(db);
     const rows = db
         .prepare(
-            `SELECT c.id, c.name, c.graph_json, c.updated_at, c.owner_task_id,
+            `SELECT c.id, c.name, c.graph_json, c.updated_at, c.owner_domain_id,
                     ${owners ? "t.title AS owner_title, t.status AS owner_status," : "NULL AS owner_title, NULL AS owner_status,"}
                     r.run_id, r.status AS run_status, r.created_at AS run_created, r.finished_at AS run_finished,
                     (SELECT COUNT(*) FROM pipeline_runs a WHERE a.chain_id = c.id AND a.status = 'running') AS active_runs
              FROM pipeline_chains c
-             ${owners ? "LEFT JOIN jarvis_tasks t ON t.id = c.owner_task_id" : ""}
+             ${owners ? "LEFT JOIN jarvis_domains t ON t.id = c.owner_domain_id" : ""}
              LEFT JOIN pipeline_runs r ON r.run_id = (
                  SELECT run_id FROM pipeline_runs WHERE chain_id = c.id
                  ORDER BY created_at DESC, rowid DESC LIMIT 1
@@ -189,36 +189,36 @@ export async function listChains(): Promise<ChainSummary[]> {
               }
             : null,
         activeRuns: Number(row.active_runs ?? 0),
-        owner: row.owner_task_id
+        owner: row.owner_domain_id
             ? {
-                  taskId: String(row.owner_task_id),
-                  title: String(row.owner_title ?? "A removed task"),
+                  domainId: String(row.owner_domain_id),
+                  title: String(row.owner_title ?? "A removed domain"),
                   status: String(row.owner_status ?? "removed"),
               }
             : null,
     }));
 }
 
-/** The chains a task owns (normally one). */
-export async function chainsOwnedBy(taskId: string): Promise<ChainRow[]> {
+/** The chains a domain owns (normally one). */
+export async function chainsOwnedBy(domainId: string): Promise<ChainRow[]> {
     const db = await ensureDb();
-    return (db.prepare("SELECT * FROM pipeline_chains WHERE owner_task_id = ? ORDER BY created_at").all(taskId) as Row[]).map(toChain);
+    return (db.prepare("SELECT * FROM pipeline_chains WHERE owner_domain_id = ? ORDER BY created_at").all(domainId) as Row[]).map(toChain);
 }
 
-/** Owned chains whose task is gone: what a removal left behind (it was running, or the app stopped). */
-export async function orphanedTaskChains(): Promise<ChainRow[]> {
+/** Owned chains whose domain is gone: what a removal left behind (it was running, or the app stopped). */
+export async function orphanedDomainChains(): Promise<ChainRow[]> {
     const db = await ensureDb();
-    if (!hasTaskTable(db)) return [];
+    if (!hasDomainTable(db)) return [];
     return (
         db
             .prepare(
-                "SELECT c.* FROM pipeline_chains c WHERE c.owner_task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jarvis_tasks t WHERE t.id = c.owner_task_id)",
+                "SELECT c.* FROM pipeline_chains c WHERE c.owner_domain_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jarvis_domains t WHERE t.id = c.owner_domain_id)",
             )
             .all() as Row[]
     ).map(toChain);
 }
 
-/** Checks that can refuse a new run, like a Jarvis task that's done. Each returns why, or null. */
+/** Checks that can refuse a new run, like a Jarvis domain that's done. Each returns why, or null. */
 type RunGuard = (chain: ChainRow) => string | null | Promise<string | null>;
 const runGuards = new Set<RunGuard>();
 
@@ -243,9 +243,9 @@ export async function getChain(id: string): Promise<ChainRow | null> {
 // The graph must already be validated (see validateGraph). While the chain runs, the
 // edit also goes to the runner as a "graph" command in the same transaction, so the
 // runner sees edits in order and never schedules from a graph that is out of date.
-// `ownerTaskId` only applies to a new chain: a chain's owner never changes. With
+// `ownerDomainId` only applies to a new chain: a chain's owner never changes. With
 // `expectedUpdatedAt`, an update made on an older version is refused (it was changed elsewhere).
-export async function saveChain(input: { id?: string; name: unknown; graph: ChainGraph; ownerTaskId?: string; expectedUpdatedAt?: string }): Promise<ChainRow> {
+export async function saveChain(input: { id?: string; name: unknown; graph: ChainGraph; ownerDomainId?: string; expectedUpdatedAt?: string }): Promise<ChainRow> {
     const db = await ensureDb();
     const name = cleanName(input.name);
     const graphJson = JSON.stringify(input.graph);
@@ -290,8 +290,8 @@ export async function saveChain(input: { id?: string; name: unknown; graph: Chai
     }
     const id = randomUUID();
     db.prepare(
-        "INSERT INTO pipeline_chains (id, name, graph_json, created_at, updated_at, owner_task_id) VALUES (?, ?, ?, ?, ?, ?)",
-    ).run(id, name, graphJson, at, at, input.ownerTaskId ?? null);
+        "INSERT INTO pipeline_chains (id, name, graph_json, created_at, updated_at, owner_domain_id) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(id, name, graphJson, at, at, input.ownerDomainId ?? null);
     return (await getChain(id))!;
 }
 
@@ -356,7 +356,7 @@ function needsTarget(graph: ChainGraph, states: NodeStates, opts: RunOptions): v
     const follower = graph.nodes.find((n) => n.followRunner && states[n.id]);
     if (follower) {
         throw new PipelineStoreError(
-            `"${follower.name}" builds the branch of whoever runs the chain. Run it from its task's Validation tab.`,
+            `"${follower.name}" builds the branch of whoever runs the chain. Run it from its domain's Validation tab.`,
             409,
         );
     }

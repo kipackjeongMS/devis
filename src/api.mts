@@ -939,7 +939,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             const id = q.get("id") || "";
             const chain = await getChain(id);
             if (!chain) return sendJson(res, 404, { error: "Chain not found" });
-            // A task's chain can run more than once at a time: `run` is the newest going, else the newest.
+            // A domain's chain can run more than once at a time: `run` is the newest going, else the newest.
             const runs = await chainRuns(id, 10);
             return sendJson(res, 200, { chain, run: runs.find((r) => r.status === "running") ?? (await latestRun(id)), runs });
         }
@@ -971,7 +971,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             return sendJson(res, 200, { chain });
         }
         // Runtime parameters and pipeline resources of one YAML pipeline on a branch,
-        // for the block inspector and the task card. The runner looks these up again, uncached,
+        // for the block inspector and the domain card. The runner looks these up again, uncached,
         // at queue time. `repos` (and `params`) are the block's overrides, as JSON: a YAML that
         // only compiles with its repository branches is compiled again with them.
         if (p === "/api/pipeline-definition-info" && req.method === "GET") {

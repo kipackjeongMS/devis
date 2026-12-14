@@ -1,4 +1,4 @@
-// The actual task modal and its IDE actions in a hidden Electron window.
+// The actual domain modal and its IDE actions in a hidden Electron window.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -36,11 +36,11 @@ async function inPage() {
             if (test()) return;
             await new Promise((r) => setTimeout(r, 10));
         }
-        throw new Error("Timed out waiting for the task modal");
+        throw new Error("Timed out waiting for the domain modal");
     };
     const at = new Date().toISOString();
     const makeWorker = (sessionId, label) => ({
-        sessionId, label, taskId: "task", cwd: `C:\\Tasks\\IDE actions\\${label}`,
+        sessionId, label, domainId: "domain", cwd: `C:\\Domains\\IDE actions\\${label}`,
         model: null, state: "turnDone", summary: "", autoApprove: false,
         createdAt: at, updatedAt: at, busy: false, partial: "", activity: "", requests: [], worktrees: [],
     });
@@ -59,13 +59,13 @@ async function inPage() {
     const messages = [];
     const stops = [];
     const pr = (prId, unresolved, isDraft) => ({
-        taskId: "task", org: "example", prId, source: "user", linkedAt: at, hidden: false, unresolved, checks: null,
-        snapshot: { project: "project", repoId: "repo", repo: "A-long-repository-name-for-a-narrow-task-pane",
+        domainId: "domain", org: "example", prId, source: "user", linkedAt: at, hidden: false, unresolved, checks: null,
+        snapshot: { project: "project", repoId: "repo", repo: "A-long-repository-name-for-a-narrow-domain-pane",
             title: "Report build results to the team", status: "active", isDraft, reviewers: [] },
     });
     const prs = [pr(12345678, 2, true), pr(12345679, 0, true), pr(12345680, 1, false)];
-    const task = {
-        id: "task", title: "Worker workspace", folder: "C:\\Tasks\\IDE actions",
+    const domain = {
+        id: "domain", title: "Worker workspace", folder: "C:\\Domains\\IDE actions",
         org: null, project: null, workItem: null, status: "open", createdAt: at, updatedAt: at,
         doneAt: null, workers: [atlas, birch], updates: { latest: null, today: [] }, prs: [],
     };
@@ -80,14 +80,14 @@ async function inPage() {
         switch (url.pathname) {
             case "/api/models": data = { models: [] }; break;
             case "/api/jarvis/statuses": data = { statuses: [], hasMore: false }; break;
-            case "/api/jarvis/task-prs": data = { prs, syncedAt: at }; break;
+            case "/api/jarvis/domain-prs": data = { prs, syncedAt: at }; break;
             case "/api/jarvis/pr-comments":
             case "/api/jarvis/pr-builds": data = { prs: [], auto: false }; break;
             case "/api/jarvis/artifacts": data = { artifacts: [], dir: "C:\\Artifacts" }; break;
             case "/api/jarvis/workers/log": data = { messages: [] }; break;
             case "/api/jarvis/workers/commands": data = { commands: [] }; break;
             case "/api/jarvis/validation":
-                data = { taskStatus: "open", chains: [chain], limits: { chains: 12 }, proposals: [], targets: [], templates: [], prs: [] }; break;
+                data = { domainStatus: "open", chains: [chain], limits: { chains: 12 }, proposals: [], targets: [], templates: [], prs: [] }; break;
             case "/api/jarvis/workers/message": messages.push(JSON.parse(opts.body)); data = { result: "sent" }; break;
             case "/api/jarvis/workers/stop": stops.push(JSON.parse(opts.body)); data = {}; break;
             case "/api/jarvis/workers/live": data = { live: { ...atlas, turn: [] } }; break;
@@ -101,8 +101,8 @@ async function inPage() {
         }
         return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
     };
-    const { openTaskModal, closeTaskModal, updateTaskModal } = await import("/jarvisTask.js");
-    const host = { task: () => task, todayAt: () => Date.now(), refresh: async () => {}, startWorker() {}, deleteTask() {}, openPr: async () => {} };
+    const { openDomainModal, closeDomainModal, updateDomainModal } = await import("/jarvisDomain.js");
+    const host = { domain: () => domain, todayAt: () => Date.now(), refresh: async () => {}, startWorker() {}, deleteDomain() {}, openPr: async () => {} };
     const button = (ide) => document.querySelector(`[data-act="open-workspace"][data-ide="${ide}"]`);
     const trigger = () => document.querySelector('[popovertarget="tm-open-in"]');
     const panel = () => document.querySelector("#tm-open-in");
@@ -111,7 +111,7 @@ async function inPage() {
     const changes = () => document.querySelector('[data-act="view-changes"]');
     const opened = [];
     window.open = (url, name) => { opened.push({ url, name }); return null; };
-    openTaskModal(task.id, host);
+    openDomainModal(domain.id, host);
     await until(() => button("vscode") && !document.querySelector(".chat-loading"));
     await new Promise(requestAnimationFrame);
     check("worker tabs separate visible names from stable IDs", document.querySelector('[data-tab="birch-id"] .wname').textContent === "worker-2" &&
@@ -171,7 +171,7 @@ async function inPage() {
     document.querySelector('[data-ltab="status"]').click();
     const toggle = document.querySelector(".tm-fold");
     toggle.click();
-    check("collapse keeps the four task icons and the expand control", toggle.getAttribute("aria-expanded") === "false" &&
+    check("collapse keeps the four domain icons and the expand control", toggle.getAttribute("aria-expanded") === "false" &&
         document.querySelector(".tm-lmain").getClientRects().length === 0 && document.querySelectorAll(".tm-ltabs [data-ltab]").length === 4);
     toggle.click();
     check("expand restores the same tab", toggle.getAttribute("aria-expanded") === "true" && !document.querySelector("#tm-lp-status").hidden);
@@ -206,7 +206,7 @@ async function inPage() {
     check("the stable action sends the selected worker ID", calls[0].sessionId === atlas.sessionId && calls[0].ide === "vscode");
     atlas.updatedAt = new Date(Date.now() + 1000).toISOString();
     const originalPanel = panel();
-    updateTaskModal();
+    updateDomainModal();
     check("polling keeps an in-flight launch disabled", button("vscode").disabled);
     check("polling preserves the open panel", isOpen() && panel() === originalPanel);
     release(); release = null;
@@ -282,26 +282,26 @@ async function inPage() {
         chat.style.removeProperty("width");
         chat.style.removeProperty("flex");
     }
-    task.status = "done";
-    updateTaskModal();
-    check("done tasks keep workspace access", !!button("vscode") && !button("vscode").disabled);
-    check("done tasks keep View changes", !changes().disabled);
-    task.folder = null;
-    updateTaskModal();
-    check("a task with no folder disables View changes", changes().disabled && /no folder/.test(changes().title));
-    check("a task with no folder keeps the IDE buttons", !button("vscode").disabled);
+    domain.status = "done";
+    updateDomainModal();
+    check("done domains keep workspace access", !!button("vscode") && !button("vscode").disabled);
+    check("done domains keep View changes", !changes().disabled);
+    domain.folder = null;
+    updateDomainModal();
+    check("a domain with no folder disables View changes", changes().disabled && /no folder/.test(changes().title));
+    check("a domain with no folder keeps the IDE buttons", !button("vscode").disabled);
     changes().click();
     check("a disabled View changes opens nothing", opened.length === 2);
-    task.folder = "C:\\Tasks\\IDE actions";
-    closeTaskModal();
-    task.workers = [];
-    openTaskModal(task.id, host);
-    check("a task with no workers has no IDE actions", !button("vscode") && !button("vscode-insiders") && !changes());
-    closeTaskModal();
+    domain.folder = "C:\\Domains\\IDE actions";
+    closeDomainModal();
+    domain.workers = [];
+    openDomainModal(domain.id, host);
+    check("a domain with no workers has no IDE actions", !button("vscode") && !button("vscode-insiders") && !changes());
+    closeDomainModal();
     check("no unrelated API actions were triggered", unexpected.length === 0);
-    task.workers = [atlas, birch];
-    task.status = "open";
-    openTaskModal(task.id, host);
+    domain.workers = [atlas, birch];
+    domain.status = "open";
+    openDomainModal(domain.id, host);
     await new Promise(requestAnimationFrame);
     return { failures, calls };
 }

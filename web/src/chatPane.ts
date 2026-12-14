@@ -1,7 +1,7 @@
-// The chat UI shared by the Lead (Devis) and a task's workers: one pane (head,
+// The chat UI shared by the Lead (Devis) and a domain's workers: one pane (head,
 // conversation, request cards, composer), one message look, one set of
 // helpers for painting the log and the composer. A host (the Lead pane, the
-// task modal) supplies the data and decides when to repaint; it never writes
+// domain modal) supplies the data and decides when to repaint; it never writes
 // chat markup of its own, so the two chats can't drift apart.
 //
 // The builders are pure strings so harnesses can import the compiled module;
@@ -11,7 +11,7 @@ import { esc } from "./util.js";
 import { icon } from "./icons.js";
 import { renderMarkdown, renderMarkdownMemo } from "./markdown.js";
 import { patchHtml } from "./patch.js";
-import { groupOptions, type ChatNote } from "./taskChatModel.js";
+import { groupOptions, type ChatNote } from "./domainChatModel.js";
 import { pickerView, type PickerOption, type PickerState } from "./modelChoice.js";
 import { IMAGE_TYPES, messageImagesHtml, type ChatImage } from "./chatImages.js";
 import { stepsHtml, stepsSig, wireSteps, type ChatStep } from "./chatSteps.js";

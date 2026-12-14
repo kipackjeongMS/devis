@@ -1,4 +1,4 @@
-// Pure rules for a task's worker chat: finding and ranking slash commands, and
+// Pure rules for a domain's worker chat: finding and ranking slash commands, and
 // the transcript merged with command output. No DOM, so harnesses can import
 // the compiled module directly.
 

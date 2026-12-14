@@ -70,7 +70,7 @@ async function inPage() {
     });
     // A hide or a detach the browser never lays out is never seen, by the page or by a person: wait
     // until a frame has taken it in (the pane's own observers, made first, hear of it in that frame),
-    // then act on it from a task of its own, as a person would, not from inside the observer's turn.
+    // then act on it from a domain of its own, as a person would, not from inside the observer's turn.
     const laidOut = (name, Observer, test) => new Promise((resolve) => {
         const done = (ok) => { observer.disconnect(); clearTimeout(late); if (!ok) failures.push(`the test window never laid out ${name}`); setTimeout(resolve); };
         const observer = new Observer((entries) => { if (entries.some(test)) done(true); });

@@ -40,7 +40,7 @@ const todo = (id, text, more = {}) => ({
   parentId: null,
   due: null,
   priority: 0,
-  taskId: null,
+  domainId: null,
   ...more,
 });
 
@@ -180,7 +180,7 @@ assert.deepEqual(rowIds(rows.open), [], "a filter and a search both have to matc
 rows = visibleRows(list, view({ filter: "today", query: "ship" }));
 assert.deepEqual(rowIds(rows.open), [1]);
 
-// ---- starting a task ----
+// ---- starting a domain ----
 const five = [1, 2, 3, 4, 5];
 assert.deepEqual(splitGroups(five, "one"), [five]);
 assert.deepEqual(splitGroups(five, "each"), [[1], [2], [3], [4], [5]]);

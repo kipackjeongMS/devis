@@ -1,8 +1,8 @@
 // Jarvis' codebase: the repos chosen in Settings, each cloned once under the
 // Jarvis folder (codebase/<org>/<project>/<repo>), and the git worktrees that
-// workers get of them. A worker on a task with a folder works in
-// <task folder>/<worker>/<repo>, one worktree per repo, on its own branch
-// (<you>/<task>/<worker>) off the repo's default branch, fetched fresh.
+// workers get of them. A worker on a domain with a folder works in
+// <domain folder>/<worker>/<repo>, one worktree per repo, on its own branch
+// (<you>/<domain>/<worker>) off the repo's default branch, fetched fresh.
 // Every git step here is deterministic and run by the app, never by an agent.
 
 import { execFile } from "node:child_process";
@@ -302,8 +302,8 @@ export interface NewWorktree {
     repo: CodebaseRepo;
     /** The worker's folder; the worktree goes in a folder named after the repo. */
     workerFolder: string;
-    /** The task folder's name, for the branch. */
-    taskName: string;
+    /** The domain folder's name, for the branch. */
+    domainName: string;
     workerName: string;
     /** Repo folder names already used in the worker's folder. */
     taken?: string[];
@@ -318,7 +318,7 @@ export interface MadeWorktree {
 
 /**
  * A worktree of the repo in the worker's folder, on a new branch
- * <you>/<task>/<worker> off origin's default branch, fetched first.
+ * <you>/<domain>/<worker> off origin's default branch, fetched first.
  */
 export async function addWorktree(input: NewWorktree): Promise<MadeWorktree> {
     const clone = await ensureClone(input.repo);
@@ -327,7 +327,7 @@ export async function addWorktree(input: NewWorktree): Promise<MadeWorktree> {
     let name = folder;
     for (let n = 2; taken.has(name.toLowerCase()) || existsSync(join(input.workerFolder, name)); n++) name = `${folder}-${n}`;
     const path = join(input.workerFolder, name);
-    const wanted = await validBranch([await branchOwner(input.repo.org), input.taskName, input.workerName]);
+    const wanted = await validBranch([await branchOwner(input.repo.org), input.domainName, input.workerName]);
     return serial(clone, async () => {
         await remoteGit(["fetch", "origin", "--prune", "--quiet"], clone, GIT_LIMITS.fetchMs);
         const base = await defaultBase(clone);

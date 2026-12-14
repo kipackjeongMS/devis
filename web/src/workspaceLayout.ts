@@ -14,16 +14,16 @@
 //              something there; until then it reads the columns left to right, top to bottom.
 // Kept per device in localStorage. The first read takes over the rail's order and the
 // Devis/rail split that step 1 saved, then drops those keys. A section new since the layout
-// was saved goes in under the section before it, so Pull Requests lands under Tasks and S360 under
+// was saved goes in under the section before it, so Pull Requests lands under Domains and S360 under
 // Meetings; Needs you, back after a layout saved without it, goes over To-dos (or first, in the
 // flat list). With what needs you in Devis's chat, a layout's Needs you panel is dropped on read.
 import { savedShare } from "./splitter.js";
 
-export type Section = "needs" | "tasks" | "prs" | "comms" | "meetings" | "s360" | "todos" | "note";
+export type Section = "needs" | "domains" | "prs" | "comms" | "meetings" | "s360" | "todos" | "note";
 export type PanelId = "devis" | Section;
 
 /** Every section there can be, Needs you included. */
-export const ALL_SECTIONS: readonly Section[] = ["needs", "tasks", "prs", "comms", "meetings", "s360", "todos", "note"];
+export const ALL_SECTIONS: readonly Section[] = ["needs", "domains", "prs", "comms", "meetings", "s360", "todos", "note"];
 const CHAT_SECTIONS: readonly Section[] = ALL_SECTIONS.filter((s) => s !== "needs");
 
 let needsPanel = true;
@@ -38,7 +38,7 @@ export const sections = (): readonly Section[] => (needsPanel ? ALL_SECTIONS : C
 export const PANEL_NAME: Record<PanelId, string> = {
   devis: "Devis",
   needs: "Needs you",
-  tasks: "Tasks",
+  domains: "Domains",
   prs: "Pull Requests",
   comms: "Communication",
   meetings: "Meetings",
@@ -49,6 +49,8 @@ export const PANEL_NAME: Record<PanelId, string> = {
 
 export const isSection = (value: unknown): value is Section => sections().includes(value as Section);
 export const isPanelId = (value: unknown): value is PanelId => value === "devis" || isSection(value);
+/** A section id as saved before Tasks were renamed Domains, read as today's. */
+export const renamedSection = (value: unknown): unknown => (value === "tasks" ? "domains" : value);
 
 export interface PanelSlot {
   /** The panel, or in a tab group the tab that shows. */
@@ -101,7 +103,7 @@ const clampG = (g: number): number => Math.min(G_MAX, Math.max(G_MIN, g));
 
 /**
  * Three columns: what's yours to do on the left (Needs you, To-dos and Note; or To-dos and Note
- * when what needs you shows in Devis's chat), Devis in the middle, and the work you watch (Tasks,
+ * when what needs you shows in Devis's chat), Devis in the middle, and the work you watch (Domains,
  * Pull Requests, Meetings, Communication, S360) on the right.
  */
 export function defaultLayout(): Layout {
@@ -114,7 +116,7 @@ export function defaultLayout(): Layout {
           : [{ id: "todos", g: 1.4 }, { id: "note", g: 1 }],
       },
       { w: 0.54, panels: [{ id: "devis" }] },
-      { w: 0.21, panels: [{ id: "tasks", g: 1.1 }, { id: "prs", g: 0.9 }, { id: "meetings", g: 1 }, { id: "comms", g: 1 }, { id: "s360", g: 0.8 }] },
+      { w: 0.21, panels: [{ id: "domains", g: 1.1 }, { id: "prs", g: 0.9 }, { id: "meetings", g: 1 }, { id: "comms", g: 1 }, { id: "s360", g: 0.8 }] },
     ],
   };
 }
@@ -171,11 +173,11 @@ export function normalize(raw: unknown): Layout {
     const { w, panels } = c as { w?: unknown; panels?: unknown };
     const slots: PanelSlot[] = [];
     for (const p of Array.isArray(panels) ? panels : []) {
-      const id = typeof p === "string" ? p : (p as { id?: unknown } | null)?.id;
+      const id = renamedSection(typeof p === "string" ? p : (p as { id?: unknown } | null)?.id);
       const rawTabs = p && typeof p === "object" ? (p as { tabs?: unknown }).tabs : undefined;
       let slot: PanelSlot | null = null;
       if (Array.isArray(rawTabs) && id !== "devis") {
-        const tabs = [...new Set([...rawTabs, id].filter(isSection))].filter((t) => !seen.has(t));
+        const tabs = [...new Set([...rawTabs.map(renamedSection), id].filter(isSection))].filter((t) => !seen.has(t));
         for (const t of tabs) seen.add(t);
         if (tabs.length > 1) slot = { id: tabs.includes(id as Section) ? (id as Section) : tabs[0]!, tabs };
         else if (tabs.length) slot = { id: tabs[0]! };
@@ -227,7 +229,7 @@ export function normalize(raw: unknown): Layout {
   fixWidths(columns);
   const layout: Layout = { columns };
   if (Array.isArray(src.flat)) {
-    const flat = [...new Set(src.flat.filter(isSection))];
+    const flat = [...new Set(src.flat.map(renamedSection).filter(isSection))];
     for (const id of order) {
       if (flat.includes(id)) continue;
       const before = order.slice(0, order.indexOf(id)).reverse().find((s) => flat.includes(s));
@@ -429,7 +431,7 @@ export function readLayout(): Layout {
   }
   const share = savedShare("workspace");
   if (!hadOrder && share === null) return defaultLayout();
-  const sections = Array.isArray(order) ? order.filter(isSection) : [];
+  const sections = Array.isArray(order) ? order.map(renamedSection).filter(isSection) : [];
   const layout = normalize({
     columns: [
       { w: share, panels: [{ id: "devis" }] },

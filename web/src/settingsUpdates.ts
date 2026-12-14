@@ -259,7 +259,7 @@ export function updatesCard(card: CardFactory): HTMLElement {
         paint(res.updates);
         toast(
           res.workerError
-            ? `Added a task to bring Devis ${version} into your source, but its worker didn't start: ${res.workerError}`
+            ? `Added a domain to bring Devis ${version} into your source, but its worker didn't start: ${res.workerError}`
             : `A worker is bringing Devis ${version} into your source. It ships like any change, after you click Ship.`,
           res.workerError ? "err" : "ok"
         );

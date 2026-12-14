@@ -44,7 +44,7 @@ export function noticeLine(n: NeedItem): NoticePart[] {
     if (why === "soon") return ["The S360 item ", title, " is ", { strong: "approaching its SLA" }, "."];
     return ["S360 has a new item for you: ", title, "."];
   }
-  const title = { em: n.task.title };
+  const title = { em: n.domain.title };
   if (n.kind === "failed") return [{ strong: n.worker.label }, "'s turn failed on ", title, ". A message to it tries again."];
   if (n.kind === "validation") {
     const name = { em: n.need.name };
@@ -236,7 +236,7 @@ export function noticeContext(n: NeedItem): string {
     for (const [what, url] of [["In S360", i.link], ["Guidance", i.url], ["ADO work item", i.adoUrl]] as const) if (url) lines.push(`${what}: ${url}`);
     return lines.join("\n");
   }
-  lines.push(`Task "${oneLine(n.task.title, 160)}" (id ${n.task.id}).`);
+  lines.push(`Domain "${oneLine(n.domain.title, 160)}" (id ${n.domain.id}).`);
   if (n.kind === "request" || n.kind === "failed") lines.push(`Worker ${n.worker.label} (session ${n.worker.sessionId}).`);
   if (n.kind === "failed" && n.worker.summary) lines.push(`Its turn failed: ${oneLine(n.worker.summary, 300)}`);
   if (n.kind === "validation" || n.kind === "prComments" || n.kind === "prBuilds") lines.push(n.text);

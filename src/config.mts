@@ -30,9 +30,9 @@ export interface Config {
     // Repos Jarvis workers can work in. Each is cloned once under the Jarvis
     // folder (codebase/<org>/<project>/<repo>); workers get worktrees of them.
     codebase: CodebaseRepo[];
-    // The default folder new Jarvis tasks get their own folder in. A task can
+    // The default folder new Jarvis domains get their own folder in. A domain can
     // name another one when it's created.
-    taskRoot: string;
+    domainRoot: string;
     // Where what needs the user shows in the Workspace: its own Needs you panel
     // (the default) or notices in Devis's chat. The Lead's brief follows it.
     needsIn: NeedsIn;
@@ -149,13 +149,16 @@ export async function readConfig(): Promise<Config> {
         if (typeof c.reviewModel !== "string") c.reviewModel = "";
         if (typeof c.reviewsDir !== "string") c.reviewsDir = "";
         c.codebase = normalizeCodebase(c.codebase);
-        if (typeof c.taskRoot !== "string") c.taskRoot = "";
+        // Saved before tasks were renamed to domains.
+        if (typeof c.domainRoot !== "string" && typeof c.taskRoot === "string") c.domainRoot = c.taskRoot;
+        delete c.taskRoot;
+        if (typeof c.domainRoot !== "string") c.domainRoot = "";
         c.needsIn = normalizeNeedsIn(c.needsIn);
         return c as Config;
     } catch {
         // First run: seed with the primary org.
         const seed: Config = {
-            organizations: ["msazure"], projects: {}, repos: {}, reviewModel: "", reviewsDir: "", codebase: [], taskRoot: "", needsIn: "panel",
+            organizations: ["msazure"], projects: {}, repos: {}, reviewModel: "", reviewsDir: "", codebase: [], domainRoot: "", needsIn: "panel",
         };
         await writeConfig(seed).catch(() => {});
         return seed;
@@ -169,14 +172,14 @@ export async function writeConfig(cfg: {
     reviewModel?: unknown;
     reviewsDir?: unknown;
     codebase?: unknown;
-    taskRoot?: unknown;
+    domainRoot?: unknown;
     needsIn?: unknown;
 }): Promise<Config> {
     const arr = Array.isArray(cfg.organizations) ? cfg.organizations : [];
     const organizations = [...new Set(arr.map((s) => String(s).trim()).filter(Boolean))];
     // A save that leaves out the repo scopes or the Jarvis workspace settings keeps them.
     const keep =
-        cfg.repos === undefined || cfg.codebase === undefined || cfg.taskRoot === undefined || cfg.needsIn === undefined
+        cfg.repos === undefined || cfg.codebase === undefined || cfg.domainRoot === undefined || cfg.needsIn === undefined
             ? await readStored()
             : null;
     const projects = normalizeProjects(organizations, cfg.projects);
@@ -187,7 +190,15 @@ export async function writeConfig(cfg: {
         reviewModel: typeof cfg.reviewModel === "string" ? cfg.reviewModel.trim() : "",
         reviewsDir: typeof cfg.reviewsDir === "string" ? cfg.reviewsDir.trim() : "",
         codebase: normalizeCodebase(cfg.codebase === undefined ? keep?.codebase : cfg.codebase),
-        taskRoot: (typeof cfg.taskRoot === "string" ? cfg.taskRoot : typeof keep?.taskRoot === "string" ? keep.taskRoot : "").trim(),
+        domainRoot: (
+            typeof cfg.domainRoot === "string"
+                ? cfg.domainRoot
+                : typeof keep?.domainRoot === "string"
+                  ? keep.domainRoot
+                  : typeof keep?.taskRoot === "string"
+                    ? keep.taskRoot
+                    : ""
+        ).trim(),
         needsIn: normalizeNeedsIn(cfg.needsIn === undefined ? keep?.needsIn : cfg.needsIn),
     };
     await writeFile(CONFIG_PATH, JSON.stringify(clean, null, 2), "utf8");

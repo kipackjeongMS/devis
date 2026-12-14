@@ -80,7 +80,7 @@ function openOutside(url: string): void {
 /**
  * Keep the window on the service's origin (it can change when the service restarts); everything else opens in the browser.
  * The page's own window.opens are a worker's code window, the one pull request window, the one to-dos window and a
- * task's Artifacts window (the shell builds each, not the page) and "back to the main window" (`/?focus=main`), which
+ * domain's Artifacts window (the shell builds each, not the page) and "back to the main window" (`/?focus=main`), which
  * only brings that window forward.
  */
 function confineToOrigin(contents: WebContents): void {
@@ -487,11 +487,11 @@ const todosWindow = createTodosWindowController({
 
 // ---- Artifacts windows ---------------------------------------------------------------
 
-/** A task's Artifacts, one window per task; opening a file from the task's Artifacts tab brings it forward on that file. */
+/** A domain's Artifacts, one window per domain; opening a file from the domain's Artifacts tab brings it forward on that file. */
 const artifactsBrowserWindows = new Set<BrowserWindow>();
 const artifactsWindow = createArtifactsWindowController({
     origin: () => origin,
-    create: (task) => {
+    create: (domain) => {
         const mainArea = (mainWindow && !mainWindow.isDestroyed() ? screen.getDisplayMatching(mainWindow.getBounds()) : screen.getPrimaryDisplay()).workArea;
         const open = [...artifactsBrowserWindows].filter((w) => !w.isDestroyed()).map((w) => w.getNormalBounds());
         const window = new BrowserWindow({
@@ -531,7 +531,7 @@ const artifactsWindow = createArtifactsWindowController({
         };
         window.on("closed", () => {
             artifactsBrowserWindows.delete(window);
-            artifactsWindow.closed(task, handle);
+            artifactsWindow.closed(domain, handle);
         });
         return handle;
     },

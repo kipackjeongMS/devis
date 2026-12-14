@@ -1,6 +1,6 @@
 // A pipeline block's repository branches, in a dialog: the branch each repository its YAML
 // takes templates from or checks out is read from, instead of the ref the YAML names.
-// The task sheet's Validation tab and the Pipelines inspector both open it. It reads the
+// The domain sheet's Validation tab and the Pipelines inspector both open it. It reads the
 // YAML and lists its repositories; when the YAML can't be read (often: it compiles only
 // with these branches, and none are set yet), the user names each repository by alias.
 
@@ -55,7 +55,7 @@ export function checkRepoRows(rows: RepoRow[]): RepoCheck {
   return { ok: true, repos: kept.length ? (Object.fromEntries(kept) as Record<string, string>) : undefined };
 }
 
-/** The block the dialog edits: a Pipelines chain node or a task's validation block. */
+/** The block the dialog edits: a Pipelines chain node or a domain's validation block. */
 export interface RepoBranchesBlock {
   org: string;
   project: string;

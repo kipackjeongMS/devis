@@ -18,7 +18,7 @@ export interface QuoteSource {
   name(): string;
   /** Hold the passage for the next message and put the cursor in the box. */
   quote(text: string): void;
-  /** Quoting is off for now, such as on a finished task. */
+  /** Quoting is off for now, such as on a finished domain. */
   enabled?(): boolean;
 }
 

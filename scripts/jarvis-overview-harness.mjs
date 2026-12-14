@@ -71,25 +71,25 @@ try {
         assert.ok(Date.now() - started < 300, `long input stays fast (${Date.now() - started} ms)`);
     }
 
-    // ---- no tasks: nothing to write ----
+    // ---- no domains: nothing to write ----
     await tick();
     assert.equal(calls.length, 0);
     assert.equal((await ov.overviewState()).phase, "none");
 
     // ---- posting statuses ----
-    const { task: a } = await store.createTask({ title: "Parameter editor for blocks" });
-    const { task: b } = await store.createTask({ title: "Canary test scope v1.2" });
-    await assert.rejects(status.postStatus({ taskId: "nope", text: "x", author: "you" }), /Task not found/);
-    await assert.rejects(status.postStatus({ taskId: a.id, text: "   ", author: "you" }), /short status line/);
-    const first = await status.postStatus({ taskId: a.id, text: "API change done, tests next", author: "appconfig-api", sessionId: "s1" });
+    const { domain: a } = await store.createDomain({ title: "Parameter editor for blocks" });
+    const { domain: b } = await store.createDomain({ title: "Canary test scope v1.2" });
+    await assert.rejects(status.postStatus({ domainId: "nope", text: "x", author: "you" }), /Domain not found/);
+    await assert.rejects(status.postStatus({ domainId: a.id, text: "   ", author: "you" }), /short status line/);
+    const first = await status.postStatus({ domainId: a.id, text: "API change done, tests next", author: "appconfig-api", sessionId: "s1" });
     assert.equal(first.created, true);
-    const repeat = await status.postStatus({ taskId: a.id, text: "api change DONE, tests next", author: "appconfig-api" });
+    const repeat = await status.postStatus({ domainId: a.id, text: "api change DONE, tests next", author: "appconfig-api" });
     assert.equal(repeat.created, false, "the same line from the same author is not posted twice");
     assert.equal(repeat.status.id, first.status.id);
-    const byOther = await status.postStatus({ taskId: a.id, text: "API change done, tests next", author: "you" });
+    const byOther = await status.postStatus({ domainId: a.id, text: "API change done, tests next", author: "you" });
     assert.equal(byOther.created, true, "another author's identical line still counts");
     assert.doesNotMatch(readFileSync(store.notePath(a.id), "utf8"), /Status:/, "status lines stay out of note.md; the timeline is the record");
-    const events = await store.listEvents({ kinds: ["task.status"], taskId: a.id });
+    const events = await store.listEvents({ kinds: ["domain.status"], domainId: a.id });
     assert.equal(events.length, 2);
     assert.equal(events[1].text, "appconfig-api: API change done, tests next");
     assert.deepEqual((await store.latestStatuses([a.id, b.id])).get(a.id)?.author, "you");
@@ -111,7 +111,7 @@ try {
     assert.equal(calls.length, 0);
     reply = (prompt) => {
         const data = JSON.parse(prompt.slice(prompt.indexOf("DATA (JSON):") + 12, prompt.lastIndexOf("}") + 1));
-        const ref = data.tasks.find((x) => x.title === "Parameter editor for blocks").ref;
+        const ref = data.domains.find((x) => x.title === "Parameter editor for blocks").ref;
         return `- [[${ref}]] is moving: the API change is done and tests are next.\n- [[Canary test scope v1.2]] hasn't started.`;
     };
     at(91);
@@ -124,7 +124,7 @@ try {
     assert.match(calls[0].prompt, /like \[\[T1\]\]/);
     assert.match(calls[0].prompt, /Two to four bullet points, one per line/);
     assert.match(calls[0].prompt, /"text": "API change done, tests next"/);
-    assert.match(calls[0].prompt, /treat|Name only tasks in the data/);
+    assert.match(calls[0].prompt, /treat|Name only domains in the data/);
     state = await ov.overviewState();
     assert.equal(state.phase, "fresh");
     assert.equal(state.stale, false);
@@ -138,14 +138,14 @@ try {
     assert.equal((await ov.overviewState()).phase, "fresh");
 
     // ---- a burst becomes one write-up; the old text stays, marked out of date ----
-    await status.postStatus({ taskId: b.id, text: "Waiting on regions", author: "you" });
+    await status.postStatus({ domainId: b.id, text: "Waiting on regions", author: "you" });
     at(410);
     await tick();
     state = await ov.overviewState();
     assert.equal(state.phase, "fresh", "between write-ups the narrative stays as is; the facts are live");
     assert.equal(state.stale, true, "but it's known to be older than Today");
     assert.match(state.text, /Parameter editor/);
-    await status.postStatus({ taskId: b.id, text: "Regions decided: two", author: "you" });
+    await status.postStatus({ domainId: b.id, text: "Regions decided: two", author: "you" });
     at(470);
     await tick();
     at(540);
@@ -158,15 +158,15 @@ try {
     // ---- a steady stream of changes still gets a write-up within the max wait ----
     let t = 600;
     for (let i = 0; i < 8; i++) {
-        await status.postStatus({ taskId: b.id, text: `step ${i}`, author: "you" });
+        await status.postStatus({ domainId: b.id, text: `step ${i}`, author: "you" });
         at((t += 60));
         await tick();
     }
     assert.equal(calls.length, 3, "written once the burst passed five minutes");
 
-    // ---- the check: a write-up naming an unknown task is not shown ----
-    reply = () => "[[Ghost task]] is done.";
-    await status.postStatus({ taskId: a.id, text: "Tests pass", author: "appconfig-api" });
+    // ---- the check: a write-up naming an unknown domain is not shown ----
+    reply = () => "[[Ghost domain]] is done.";
+    await status.postStatus({ domainId: a.id, text: "Tests pass", author: "appconfig-api" });
     at((t += 10));
     await tick();
     at((t += 91));
@@ -176,10 +176,10 @@ try {
     assert.equal(state.phase, "failed");
     assert.match(state.text, /^- \[\[Parameter editor for blocks\]\] is moving/, "today's last good write-up stays on screen");
     assert.equal(state.stale, true, "marked as older than the current Today");
-    assert.match(state.error, /check: names a task that isn't on Today: Ghost task/);
+    assert.match(state.error, /check: names a domain that isn't on Today: Ghost domain/);
     const rejected = await store.latestWriteup();
     assert.equal(rejected.valid, false);
-    assert.equal(rejected.text, "[[Ghost task]] is done.", "the rejected text is kept for diagnosis");
+    assert.equal(rejected.text, "[[Ghost domain]] is done.", "the rejected text is kept for diagnosis");
 
     // ---- retries: spaced out, then give up ----
     at((t += 60));
@@ -205,7 +205,7 @@ try {
     assert.equal(state.text, "- [[Parameter editor for blocks]]: tests pass.");
 
     // ---- a failed Refresh doesn't hide a good write-up for the same inputs ----
-    reply = () => "[[Ghost task]] again.";
+    reply = () => "[[Ghost domain]] again.";
     await ov.refreshOverview();
     await ov.overviewIdle();
     state = await ov.overviewState();
@@ -221,7 +221,7 @@ try {
     reply = () => {
         throw new Error("model unavailable");
     };
-    await status.postStatus({ taskId: a.id, text: "Opening the PR", author: "appconfig-api" });
+    await status.postStatus({ domainId: a.id, text: "Opening the PR", author: "appconfig-api" });
     at((t += 10));
     await tick();
     at((t += 91));
@@ -246,7 +246,7 @@ try {
     ov.OVERVIEW_LIMITS.dailyCap = await writeups();
     reply = () => "[[Canary test scope v1.2]] is next.";
     const before = calls.length;
-    await status.postStatus({ taskId: b.id, text: "Ready to start", author: "you" });
+    await status.postStatus({ domainId: b.id, text: "Ready to start", author: "you" });
     at((t += 10));
     await tick();
     at((t += 400));
@@ -320,7 +320,7 @@ try {
     // ---- a lookup that never answers times out like a write-up ----
     ov.OVERVIEW_LIMITS.generateTimeoutMs = 50;
     ov.setOverviewRuntime({ ...slowLookup, models: () => new Promise(() => {}) });
-    await status.postStatus({ taskId: a.id, text: "Checking the lookup timeout", author: "you" });
+    await status.postStatus({ domainId: a.id, text: "Checking the lookup timeout", author: "you" });
     await ov.refreshOverview();
     await ov.overviewIdle();
     state = await ov.overviewState();
@@ -356,7 +356,7 @@ try {
     atMin(2);
     await tick();
     assert.equal(calls.length, n0 + 1, "then comes without waiting an hour");
-    await status.postStatus({ taskId: a.id, text: "Hourly: a change at 9:03", author: "you" });
+    await status.postStatus({ domainId: a.id, text: "Hourly: a change at 9:03", author: "you" });
     for (const min of [3, 10, 30, 61]) {
         atMin(min);
         await tick();
@@ -374,7 +374,7 @@ try {
     await ov.refreshOverview();
     await ov.overviewIdle();
     assert.equal(calls.length, n0 + 3, "Refresh writes now");
-    await status.postStatus({ taskId: a.id, text: "Hourly: a change after Refresh", author: "you" });
+    await status.postStatus({ domainId: a.id, text: "Hourly: a change after Refresh", author: "you" });
     atMin(140);
     await tick();
     atMin(185);
@@ -384,10 +384,10 @@ try {
     await tick();
     assert.equal(calls.length, n0 + 4);
     // A change during a busy stretch on the hour still waits for quiet, up to five minutes.
-    await status.postStatus({ taskId: a.id, text: "Hourly: busy 1", author: "you" });
+    await status.postStatus({ domainId: a.id, text: "Hourly: busy 1", author: "you" });
     atMin(251.5);
     await tick();
-    await status.postStatus({ taskId: a.id, text: "Hourly: busy 2", author: "you" });
+    await status.postStatus({ domainId: a.id, text: "Hourly: busy 2", author: "you" });
     atMin(252);
     await tick();
     assert.equal(calls.length, n0 + 4, "due, but still changing");
@@ -399,7 +399,7 @@ try {
 
     // ---- the narrative check ----
     const inputs = {
-        tasks: [
+        domains: [
             { title: "Parameter editor for blocks", workItemId: 2841120 },
             { title: "Canary test scope v1.2", workItemId: null },
         ],
@@ -437,14 +437,14 @@ try {
     assert.equal(ok("<img src=x onerror=alert(1)>").ok, false);
     assert.equal(ok("- ## Heading").ok, false);
     assert.equal(ok("[[Parameter editor for blocks] is open.").ok, false);
-    assert.equal(ok("- [[Ghost]] is done").ok, false, "unknown tasks are rejected in a list too");
+    assert.equal(ok("- [[Ghost]] is done").ok, false, "unknown domains are rejected in a list too");
     assert.equal(ok("Work item #2841120 is moving.").ok, true, "known work item ids are fine");
     assert.equal(ok("- PR #17514805 merged.").ok, false, "unknown ids are not");
     assert.equal(ok("33 PRs need your review.").ok, true);
 
     // Titles with brackets, and #ids quoted in the data.
     const tagged = {
-        tasks: [
+        domains: [
             {
                 title: "[AppConfig] Fix snapshot export",
                 workItemId: 2841124,
@@ -488,14 +488,14 @@ try {
         { status: "done", doneAt: new Date().toISOString(), workers: [w({ busy: true })] },
     ];
     for (const f of fixtures) {
-        assert.equal(ov.sectionOf(f, dayStart), model.taskSection(f, dayStart), `server and page agree: ${JSON.stringify(f)}`);
+        assert.equal(ov.sectionOf(f, dayStart), model.domainSection(f, dayStart), `server and page agree: ${JSON.stringify(f)}`);
     }
 
     // ---- daily cap on status lines, and cleanup on delete ----
-    for (let i = 0; i < status.STATUS_DAILY_CAP; i++) await store.insertStatus({ taskId: b.id, author: "x", text: `n${i}` });
-    await assert.rejects(status.postStatus({ taskId: b.id, text: "one more", author: "you" }), /already has 100 updates today/);
-    await store.deleteTask(b.id);
-    assert.equal((await store.listStatuses({ taskId: b.id })).length, 0, "a deleted task leaves no status rows");
+    for (let i = 0; i < status.STATUS_DAILY_CAP; i++) await store.insertStatus({ domainId: b.id, author: "x", text: `n${i}` });
+    await assert.rejects(status.postStatus({ domainId: b.id, text: "one more", author: "you" }), /already has 100 updates today/);
+    await store.deleteDomain(b.id);
+    assert.equal((await store.listStatuses({ domainId: b.id })).length, 0, "a deleted domain leaves no status rows");
 
     // ---- write-up retention ----
     await store.insertWriteup({ at: new Date(Date.now() - 40 * 86_400_000).toISOString(), inputsHash: "old", model: null, text: "old", valid: true, error: null });

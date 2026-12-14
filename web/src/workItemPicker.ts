@@ -1,4 +1,4 @@
-// The New task dialog's work item picker: the Work item field as a combobox (the APG "list
+// The New domain dialog's work item picker: the Work item field as a combobox (the APG "list
 // autocomplete" pattern) over GET /api/jarvis/workitems. Empty, it lists the open items assigned to
 // you; typed words search the titles in the projects opted in under Settings; a number or link
 // closes the list and is looked up as it is. The rules are in workItemPickerModel.ts.

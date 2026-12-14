@@ -125,7 +125,7 @@ assert.equal(s.enabled, true);
 assert.equal(await devis.requireDevis(), source);
 
 // ---- a worker's worktree -------------------------------------------------------------
-const workerFolder = join(root, "tasks", "fix-the-banner", "w1");
+const workerFolder = join(root, "domains", "fix-the-banner", "w1");
 const wt = await devis.addDevisWorktree({ source, workerFolder, title: "Fix the banner" });
 assert.equal(wt.path, join(workerFolder, "devis"));
 assert.equal(wt.branch, "harness.user/devis/fix-the-banner");
@@ -133,7 +133,7 @@ assert.equal(wt.base, "master");
 assert.equal(git(wt.path, "rev-parse", "--abbrev-ref", "HEAD"), wt.branch);
 assert.ok(lstatSync(join(wt.path, "node_modules")).isSymbolicLink(), "node_modules is a junction to the source's");
 assert.ok(existsSync(join(wt.path, "node_modules", "typescript", "package.json")));
-const wt2 = await devis.addDevisWorktree({ source, workerFolder: join(root, "tasks", "again", "w1"), title: "Fix the banner" });
+const wt2 = await devis.addDevisWorktree({ source, workerFolder: join(root, "domains", "again", "w1"), title: "Fix the banner" });
 assert.equal(wt2.branch, "harness.user/devis/fix-the-banner-2", "a taken branch name gets a number");
 
 // ---- what the branch changes ---------------------------------------------------------
@@ -219,7 +219,7 @@ const masterBefore = git(source, "rev-parse", "master");
 const shipInput = {
     source,
     branch: wt.branch,
-    taskId: "task-1",
+    domainId: "domain-1",
     sessionId: "session-1",
     worker: "w1",
     title: "Fix the banner",
@@ -308,7 +308,7 @@ assert.equal(banner.state, "rolled-back");
 assert.equal(devis.devisBanner(Date.now() + 8 * 86_400_000), null, "an old failure drops off");
 devis.dismissShip(1);
 assert.equal(devis.devisBanner(), null);
-assert.throws(() => devis.undoTask(1), /isn't live/);
+assert.throws(() => devis.undoDomain(1), /isn't live/);
 assert.throws(() => devis.dismissShip(99), /There's no ship 99/);
 const events = await store.listEvents({ kinds: ["devisShip"] });
 assert.ok(events.some((e) => /Ship 1 \(Fix the banner\) is deploying once the workers are done/.test(e.text)));
@@ -336,19 +336,19 @@ assert.equal(overview.busy, false);
 assert.equal(overview.enabled, true);
 
 // ---- undo ----------------------------------------------------------------------------
-const undo = devis.undoTask(2);
+const undo = devis.undoDomain(2);
 assert.equal(undo.title, "Undo ship 2: Fix the banner");
 assert.ok(undo.description.includes(`git revert --no-edit ${ship2.before}..${ship2.commit}`));
-devis.markUndo(2, "task-undo");
-assert.equal(devis.getShip(2).undoTaskId, "task-undo");
-const wt3 = await devis.addDevisWorktree({ source, workerFolder: join(root, "tasks", "undo", "w1"), title: "Undo ship 2" });
+devis.markUndo(2, "domain-undo");
+assert.equal(devis.getShip(2).undoDomainId, "domain-undo");
+const wt3 = await devis.addDevisWorktree({ source, workerFolder: join(root, "domains", "undo", "w1"), title: "Undo ship 2" });
 git(wt3.path, "revert", "--no-edit", `${ship2.before}..${ship2.commit}`);
 const ship3 = await devis.withShipLock(() =>
-    devis.completeShip({ ...shipInput, branch: wt3.branch, taskId: "task-undo", title: "Undo ship 2" }),
+    devis.completeShip({ ...shipInput, branch: wt3.branch, domainId: "domain-undo", title: "Undo ship 2" }),
 );
 assert.equal(ship3.n, 3);
-assert.equal(devis.getShip(2).revertedBy, 3, "shipping the undo task marks the ship undone");
-assert.throws(() => devis.undoTask(2), /already undone by ship 3/);
+assert.equal(devis.getShip(2).revertedBy, 3, "shipping the undo domain marks the ship undone");
+assert.throws(() => devis.undoDomain(2), /already undone by ship 3/);
 
 // The updater quits without a result: not the running build, so it failed.
 alive.delete(4242);
@@ -358,13 +358,13 @@ assert.equal(settled[0].state, "failed");
 assert.match(settled[0].note, /stopped without saying how it went/);
 
 // ---- an updater that doesn't start ---------------------------------------------------
-const wt4 = await devis.addDevisWorktree({ source, workerFolder: join(root, "tasks", "four", "w1"), title: "Small tweak" });
+const wt4 = await devis.addDevisWorktree({ source, workerFolder: join(root, "domains", "four", "w1"), title: "Small tweak" });
 write(wt4.path, "docs/tweak.md", "tweak\n");
 commitAll(wt4.path, "tweak");
 const masterNow = git(source, "rev-parse", "master");
 launchError = "Access is denied.";
 const ship4 = await devis.withShipLock(() =>
-    devis.completeShip({ ...shipInput, branch: wt4.branch, taskId: "task-4", title: "Small tweak" }),
+    devis.completeShip({ ...shipInput, branch: wt4.branch, domainId: "domain-4", title: "Small tweak" }),
 );
 assert.equal(ship4.state, "failed");
 assert.match(ship4.note, /The updater didn't start: Access is denied\. Master is back at/);
@@ -375,7 +375,7 @@ launchError = null;
 
 // ---- a ship that only met a busy Devis -----------------------------------------------
 const ship5 = await devis.withShipLock(() =>
-    devis.completeShip({ ...shipInput, branch: wt4.branch, taskId: "task-4", title: "Small tweak" }),
+    devis.completeShip({ ...shipInput, branch: wt4.branch, domainId: "domain-4", title: "Small tweak" }),
 );
 assert.equal(ship5.n, 5);
 alive.add(4242);
@@ -406,18 +406,18 @@ alive.delete(4242);
 alive.add(4242);
 const dropped = [];
 const queueHooks = { ...hooks, queueDropped: (queued, message) => dropped.push({ queued, message }) };
-const wt5 = await devis.addDevisWorktree({ source, workerFolder: join(root, "tasks", "ahead", "w1"), title: "Ahead" });
+const wt5 = await devis.addDevisWorktree({ source, workerFolder: join(root, "domains", "ahead", "w1"), title: "Ahead" });
 write(wt5.path, "docs/ahead.md", "ahead\n");
 commitAll(wt5.path, "ahead");
-const ship6 = await devis.withShipLock(() => devis.completeShip({ ...shipInput, branch: wt5.branch, sessionId: "session-5", taskId: "task-5", title: "Ahead" }));
+const ship6 = await devis.withShipLock(() => devis.completeShip({ ...shipInput, branch: wt5.branch, sessionId: "session-5", domainId: "domain-5", title: "Ahead" }));
 assert.equal(ship6.state, "deploying");
 // The next worker's branch starts from master with ship 6 in it.
-const wt6 = await devis.addDevisWorktree({ source, workerFolder: join(root, "tasks", "behind", "w1"), title: "Behind" });
+const wt6 = await devis.addDevisWorktree({ source, workerFolder: join(root, "domains", "behind", "w1"), title: "Behind" });
 write(wt6.path, "docs/behind.md", "behind\n");
 const behindCommit = commitAll(wt6.path, "behind");
 const entry = {
     sessionId: "session-6",
-    taskId: "task-6",
+    domainId: "domain-6",
     worker: "w6",
     branch: wt6.branch,
     commit: behindCommit,
@@ -460,15 +460,15 @@ assert.deepEqual(devis.devisBanner().next, []);
 assert.equal(dropped.length, 0);
 
 // Two changes wait behind ship 7: one built on it, one not. Ship 7 is rolled back.
-const wt7 = await devis.addDevisWorktree({ source, workerFolder: join(root, "tasks", "on-top", "w1"), title: "On top" });
+const wt7 = await devis.addDevisWorktree({ source, workerFolder: join(root, "domains", "on-top", "w1"), title: "On top" });
 write(wt7.path, "docs/top.md", "top\n");
 const topCommit = commitAll(wt7.path, "on top");
-const wt8 = await devis.addDevisWorktree({ source, workerFolder: join(root, "tasks", "beside", "w1"), title: "Beside" });
+const wt8 = await devis.addDevisWorktree({ source, workerFolder: join(root, "domains", "beside", "w1"), title: "Beside" });
 git(wt8.path, "reset", "-q", "--hard", ship7.before);
 write(wt8.path, "docs/beside.md", "beside\n");
 const besideCommit = commitAll(wt8.path, "beside");
-await devis.queueShip({ ...entry, sessionId: "session-7", taskId: "task-7", branch: wt7.branch, commit: topCommit, title: "On top", mode: "idle" });
-await devis.queueShip({ ...entry, sessionId: "session-8", taskId: "task-8", branch: wt8.branch, commit: besideCommit, title: "Beside", mode: "idle" });
+await devis.queueShip({ ...entry, sessionId: "session-7", domainId: "domain-7", branch: wt7.branch, commit: topCommit, title: "On top", mode: "idle" });
+await devis.queueShip({ ...entry, sessionId: "session-8", domainId: "domain-8", branch: wt8.branch, commit: besideCommit, title: "Beside", mode: "idle" });
 assert.deepEqual(devis.devisBanner().next, ["On top", "Beside"], "in the order you said yes");
 writeFileSync(join(devis.devisDir(), "ship-7.result.json"), JSON.stringify({ state: "rolled-back", logTail: "", note: "It didn't answer." }));
 git(source, "reset", "-q", "--keep", ship7.before);
@@ -492,7 +492,7 @@ assert.deepEqual(devis.listQueuedShips(), []);
 git(wt8.path, "checkout", "-q", "-B", "stale", ship7.before);
 write(wt8.path, "docs/stale.md", "stale\n");
 const staleCommit = commitAll(wt8.path, "stale");
-await devis.queueShip({ ...entry, sessionId: "session-9", taskId: "task-9", branch: "stale", commit: staleCommit, title: "Stale", mode: "idle" });
+await devis.queueShip({ ...entry, sessionId: "session-9", domainId: "domain-9", branch: "stale", commit: staleCommit, title: "Stale", mode: "idle" });
 running = ship8.commit;
 await devis.settleShips(hooks, Date.now() - 6 * 60_000);
 assert.equal(devis.getShip(8).state, "live");

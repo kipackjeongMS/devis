@@ -70,15 +70,15 @@ assert.match(panel, /export function clearSelection\(\): void \{\s*selected = ne
 const app = await readFile(new URL("../web/src/app.ts", import.meta.url), "utf8");
 assert.match(app, /onPrUpdatedElsewhere\(\(\) => \{\s*if \(document\.body\.dataset\.feature === "pr"\) return;/);
 
-// Task cards: no visible ⋯; the menu opens from right-click or the keyboard, with every entry kept.
-assert.doesNotMatch(jarvis, /task-more|rr-more/, "the ⋯ button is gone");
-assert.match(jarvis, /aria-haspopup="menu" aria-keyshortcuts="Shift\+F10" title="\$\{esc\(tip\)\}"/, "task rows advertise the keyboard path");
-const taskMenu = jarvis.match(/function taskMenu\([\s\S]*?\r?\n}\r?\n/)[0];
+// Domain cards: no visible ⋯; the menu opens from right-click or the keyboard, with every entry kept.
+assert.doesNotMatch(jarvis, /domain-more|rr-more/, "the ⋯ button is gone");
+assert.match(jarvis, /aria-haspopup="menu" aria-keyshortcuts="Shift\+F10" title="\$\{esc\(tip\)\}"/, "domain rows advertise the keyboard path");
+const domainMenu = jarvis.match(/function domainMenu\([\s\S]*?\r?\n}\r?\n/)[0];
 for (const label of ["Show what it needs", "Open", "Artifacts", "Status updates", "Pull requests", "Validation", "Reopen", "Start a worker", "Mark done", "Open in Azure DevOps", "Remove"]) {
-  assert.ok(taskMenu.includes(`label: "${label}"`), `the task menu keeps "${label}"`);
+  assert.ok(domainMenu.includes(`label: "${label}"`), `the domain menu keeps "${label}"`);
 }
-assert.match(taskMenu, /if \(taskNeeds\(\[task\]\)\.length\)/);
-assert.match(taskMenu, /const url = task\.workItem\?\.url;\s*if \(url\)/, "Open in Azure DevOps only with a work item URL");
+assert.match(domainMenu, /if \(domainNeeds\(\[domain\]\)\.length\)/);
+assert.match(domainMenu, /const url = domain\.workItem\?\.url;\s*if \(url\)/, "Open in Azure DevOps only with a work item URL");
 
 // Keyboard: Shift+F10 / the Menu key fire `contextmenu` on the focused row; the menu anchors to it.
 assert.match(menu, /export function menuPoint\(/);

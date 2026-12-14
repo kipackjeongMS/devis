@@ -185,8 +185,8 @@ export interface Config {
   reviewsDir: string;
   /** Repos Jarvis workers can work in, cloned under the Jarvis folder. */
   codebase?: CodebaseRepo[];
-  /** The default folder new Jarvis tasks get their own folder in. */
-  taskRoot?: string;
+  /** The default folder new Jarvis domains get their own folder in. */
+  domainRoot?: string;
   /** Where what needs the user shows in the Workspace: its own panel (the default) or Devis's chat. */
   needsIn?: NeedsIn;
 }

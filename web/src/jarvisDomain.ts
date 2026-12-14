@@ -1,7 +1,7 @@
-// A task: on the left, tabs for its status timeline, its details and its
+// A domain: on the left, tabs for its status timeline, its details and its
 // Artifacts (note.md, recap.md and any other notes); on the right, a chat with
 // its workers. It opens in the Workspace drawer, or as a modal over the page.
-// On a narrow surface the two sides take turns behind a Task / Workers switch.
+// On a narrow surface the two sides take turns behind a Domain / Workers switch.
 // The chat runs the Copilot CLI's slash commands and the user's skills behind
 // "/". Today's polling keeps it live; it re-renders only the regions whose data
 // changed, so typing and focus survive every poll.
@@ -51,15 +51,15 @@ import {
   recapLine,
   shipToastText,
   statusDays,
-  taskMeta,
+  domainMeta,
   withLive,
   workerState,
   type Artifact,
   type ArtifactInfo,
   type LiveRead,
   type StatusUpdate,
-  type TaskPr,
-  type TodayTask,
+  type DomainPr,
+  type TodayDomain,
   type TodayWorker,
   type WorkerLive,
   type WorkerRequest,
@@ -81,32 +81,33 @@ import {
   type ChatNote,
   type CommandOutcome,
   type SeenMessage,
-} from "./taskChatModel.js";
-import { createValidationPanel, type ValidationPanel } from "./taskValidation.js";
+} from "./domainChatModel.js";
+import { createValidationPanel, type ValidationPanel } from "./domainValidation.js";
 import { SideChat, pruneSideChats, type SideChatTarget } from "./sideChat.js";
 import { asideQuestion } from "./sideChatModel.js";
 import { withQuote } from "./chatQuote.js";
 import { QuoteDraft, quoteReplies } from "./chatQuoteUi.js";
-import { createPrCommentsPanel, type PrCommentsPanel } from "./taskPrComments.js";
+import { createPrCommentsPanel, type PrCommentsPanel } from "./domainPrComments.js";
 import { attachSplitter } from "./splitter.js";
+import { storedItem } from "./renamedStorage.js";
 import { ImageDraft, paintTray, trayNote, uploadWith, wireImages, type ChatImage } from "./chatImages.js";
 
-/** The narrowest the task panel (with its tab strip) and the chat get when the border between them is dragged. */
+/** The narrowest the domain panel (with its tab strip) and the chat get when the border between them is dragged. */
 const SPLIT_MIN_LEFT = 384;
 const SPLIT_MIN_CHAT = 380;
 
-export interface TaskModalHost {
-  /** The task as of Today's latest poll. */
-  task(id: string): TodayTask | undefined;
+export interface DomainModalHost {
+  /** The domain as of Today's latest poll. */
+  domain(id: string): TodayDomain | undefined;
   /** When Today's latest poll was asked for: a live read of a worker asked for later is fresher. */
   todayAt(): number;
   /** Reload Today now; the modal repaints from it. */
   refresh(): Promise<void>;
-  startWorker(task: TodayTask): void;
-  deleteTask(task: TodayTask): void;
-  /** Close the task and open the PR in the app's own PR view. */
+  startWorker(domain: TodayDomain): void;
+  deleteDomain(domain: TodayDomain): void;
+  /** Close the domain and open the PR in the app's own PR view. */
   openPr(ref: { org: string; project: string; repoId: string; prId: number }): Promise<void>;
-  /** Close the task when it's mounted in the host's own surface (the Workspace drawer); the host then calls closeTaskModal. */
+  /** Close the domain when it's mounted in the host's own surface (the Workspace drawer); the host then calls closeDomainModal. */
   close?(): void;
 }
 
@@ -213,7 +214,7 @@ export function shipFileHtml(f: { path: string; added: number | null; removed: n
 }
 
 /**
- * A worker on a Devis task asks to ship its change to Devis itself. The whole card is pinned by
+ * A worker on a Devis domain asks to ship its change to Devis itself. The whole card is pinned by
  * data-v (the request never changes), so a poll keeps the tick, the open Send back and its note.
  */
 function shipCardHtml(label: string, r: WorkerRequest, draft: string): string {
@@ -281,7 +282,7 @@ export async function warnUnsaved(dialog: HTMLElement, query: string): Promise<v
   if (!note) return;
   try {
     const res: { changes: Array<{ repo: string; path: string; uncommitted: number; unpushed: number }> } = await getJSON(
-      `/api/jarvis/tasks/changes?${query}`
+      `/api/jarvis/domains/changes?${query}`
     );
     if (!res.changes.length || !dialog.isConnected) return;
     const lines = res.changes.map((c) => {
@@ -333,12 +334,12 @@ function keepQuote(quote: string): void {
   else quotesBySession.delete(id);
 }
 const answerDrafts = new Map<string, string>();
-const selectedByTask = new Map<string, string>();
-const leftTabByTask = new Map<string, LeftTab>();
+const selectedByDomain = new Map<string, string>();
+const leftTabByDomain = new Map<string, LeftTab>();
 let noteSeq = 0;
 
-/** Forget chat notes, drafts and tab choices for workers, questions and tasks that left Today. */
-export function pruneTaskModalState(taskIds: Set<string>, sessionIds: Set<string>, requestIds: Set<string>): void {
+/** Forget chat notes, drafts and tab choices for workers, questions and domains that left Today. */
+export function pruneDomainModalState(domainIds: Set<string>, sessionIds: Set<string>, requestIds: Set<string>): void {
   for (const id of [...notesBySession.keys()]) if (!sessionIds.has(id)) notesBySession.delete(id);
   for (const id of [...draftsBySession.keys()]) if (!sessionIds.has(id)) draftsBySession.delete(id);
   for (const id of [...quotesBySession.keys()]) if (!sessionIds.has(id)) quotesBySession.delete(id);
@@ -349,8 +350,8 @@ export function pruneTaskModalState(taskIds: Set<string>, sessionIds: Set<string
     imageDrafts.delete(id);
   }
   for (const key of [...answerDrafts.keys()]) if (!requestIds.has(key.replace(/^ans:/, ""))) answerDrafts.delete(key);
-  for (const id of [...selectedByTask.keys()]) if (!taskIds.has(id)) selectedByTask.delete(id);
-  for (const id of [...leftTabByTask.keys()]) if (!taskIds.has(id)) leftTabByTask.delete(id);
+  for (const id of [...selectedByDomain.keys()]) if (!domainIds.has(id)) selectedByDomain.delete(id);
+  for (const id of [...leftTabByDomain.keys()]) if (!domainIds.has(id)) leftTabByDomain.delete(id);
   pruneSideChats((key) => !key.startsWith(WORKER_SIDE) || sessionIds.has(key.slice(WORKER_SIDE.length)));
 }
 
@@ -361,11 +362,11 @@ export type LeftTab = "status" | "prs" | "validation" | "artifacts";
 const LEFT_TABS: readonly LeftTab[] = ["status", "prs", "validation", "artifacts"];
 const LEFT_TAB_NAMES: Record<LeftTab, string> = { status: "Details", prs: "Pull requests", validation: "Validation", artifacts: "Artifacts" };
 
-/** The left panel folded away to its tab strip (Ctrl+B, or clicking the open tab): one setting for every task, kept across restarts. */
-const FOLD_KEY = "adoPrOps.taskLeftFolded";
+/** The left panel folded away to its tab strip (Ctrl+B, or clicking the open tab): one setting for every domain, kept across restarts. */
+const FOLD_KEY = "adoPrOps.domainLeftFolded";
 let leftFolded = ((): boolean => {
   try {
-    return localStorage.getItem(FOLD_KEY) === "1";
+    return storedItem(FOLD_KEY) === "1";
   } catch {
     return false;
   }
@@ -378,8 +379,8 @@ function leftTabOf(tab: string | undefined): LeftTab | undefined {
 }
 
 interface Devops {
-  /** The task's PRs as last read; Today's copy until the first read. */
-  prs: TaskPr[] | null;
+  /** The domain's PRs as last read; Today's copy until the first read. */
+  prs: DomainPr[] | null;
   syncing: boolean;
   syncedAt: string | null;
   error: string;
@@ -391,7 +392,7 @@ interface Devops {
 }
 
 interface Timeline {
-  /** The task's updates over its life, newest first, as far back as loaded. */
+  /** The domain's updates over its life, newest first, as far back as loaded. */
   items: StatusUpdate[] | null;
   hasMore: boolean;
   /** Older pages were read; from then on they decide whether more remain. */
@@ -408,7 +409,7 @@ interface Arts {
   /** What the list was last read for; a change reads it again. */
   sig: string;
   token: number;
-  /** "new" keeps the new-note form as typed: polls don't repaint it. Files open in the task's Artifacts window. */
+  /** "new" keeps the new-note form as typed: polls don't repaint it. Files open in the domain's Artifacts window. */
   mode: "view" | "new";
 }
 
@@ -430,8 +431,8 @@ interface Commands {
 type Popup = SlashPopup;
 
 interface Modal {
-  taskId: string;
-  host: TaskModalHost;
+  domainId: string;
+  host: DomainModalHost;
   /** The overlay over the page, or the holder inside the host's surface when mounted there. */
   overlay: HTMLElement;
   /** Mounted inside the host's surface: no overlay, focus trap or page-wide keys; the host closes it. */
@@ -446,7 +447,7 @@ interface Modal {
   statusList: HTMLElement;
   statusInput: HTMLInputElement;
   timeline: Timeline;
-  /** The task's facts atop Status: work item, service, folder, worktrees, description. */
+  /** The domain's facts atop Status: work item, service, folder, worktrees, description. */
   facts: HTMLElement;
   dvCount: HTMLElement;
   dvLink: HTMLFormElement;
@@ -501,26 +502,26 @@ let logToken = 0;
 
 const nowIso = (): string => new Date().toISOString();
 
-// A change made in the task's Artifacts window shows in the drawer's list at once.
-onArtifactsChanged((taskId) => {
-  if (modal && modal.taskId.toLowerCase() === taskId.toLowerCase()) void loadArtifacts();
+// A change made in the domain's Artifacts window shows in the drawer's list at once.
+onArtifactsChanged((domainId) => {
+  if (modal && modal.domainId.toLowerCase() === domainId.toLowerCase()) void loadArtifacts();
 });
 
-export function isTaskModalOpen(): boolean {
+export function isDomainModalOpen(): boolean {
   return !!modal;
 }
 
 // ---- open and close -----------------------------------------------------------------
 
 /**
- * Open a task: over the page by default, or inside `mountIn` (the Workspace drawer), which
- * then owns closing it, its focus and its keys. On a narrow surface the task panel and the
- * worker chat take turns, behind a Task / Workers switch.
+ * Open a domain: over the page by default, or inside `mountIn` (the Workspace drawer), which
+ * then owns closing it, its focus and its keys. On a narrow surface the domain panel and the
+ * worker chat take turns, behind a Domain / Workers switch.
  */
-export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab, mountIn?: HTMLElement): void {
-  const task = host.task(taskId);
-  if (!task) return;
-  if (modal) closeTaskModal();
+export function openDomainModal(domainId: string, host: DomainModalHost, tab?: LeftTab, mountIn?: HTMLElement): void {
+  const domain = host.domain(domainId);
+  if (!domain) return;
+  if (modal) closeDomainModal();
   const embedded = !!mountIn;
   const returnFocus = embedded ? null : (document.activeElement as HTMLElement | null);
   const overlay = document.createElement("div");
@@ -532,14 +533,14 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     <div class="tm${embedded ? " is-embedded" : ""}" ${embedded ? 'role="region"' : 'role="dialog" aria-modal="true"'} aria-labelledby="tm-title" tabindex="-1">
       <header class="tm-head"></header>
       <div class="tm-switch" role="group" aria-label="Show">
-        <button type="button" class="tm-switch-btn" data-act="tm-side" data-side="left" aria-pressed="true">Task</button>
+        <button type="button" class="tm-switch-btn" data-act="tm-side" data-side="left" aria-pressed="true">Domain</button>
         <button type="button" class="tm-switch-btn" data-act="tm-side" data-side="chat" aria-pressed="false">Workers<span class="tm-switch-n"></span></button>
       </div>
       <div class="tm-body" data-side="left">
-        <section class="tm-left" aria-label="Task">
+        <section class="tm-left" aria-label="Domain">
           <div class="tm-lrail">
           <button type="button" class="icon-btn tm-fold" data-act="tm-fold" aria-controls="tm-left-content" aria-keyshortcuts="Control+B Meta+B">${svg("panelClose")}</button>
-          <div class="tm-ltabs" role="tablist" aria-label="Task" aria-orientation="vertical">
+          <div class="tm-ltabs" role="tablist" aria-label="Domain" aria-orientation="vertical">
             ${tabButton("status", "checklist")}${tabButton("prs", "pullRequest", '<span class="tm-ltab-count tm-dv-count"></span><span class="tm-ltab-dot tm-prc-dot" hidden></span>')}${tabButton("validation", "pipeline", '<span class="tm-ltab-dot tm-val-dot" hidden></span>')}${tabButton("artifacts", "files")}
           </div>
           </div>
@@ -564,7 +565,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
             <div class="tm-lpanel tm-val" role="tabpanel" id="tm-lp-validation" aria-labelledby="tm-lt-validation" hidden></div>
             <div class="tm-lpanel tm-arts" role="tabpanel" id="tm-lp-artifacts" aria-labelledby="tm-lt-artifacts" hidden></div>
           </div>
-          <div class="tm-split" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the task and chat panels" title="Drag to resize · double-click to reset"></div>
+          <div class="tm-split" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the domain and chat panels" title="Drag to resize · double-click to reset"></div>
         </section>
         <section class="tm-chat" aria-label="Worker chat">
           <div class="tm-tabs" role="tablist" aria-label="Workers"></div>
@@ -576,7 +577,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
   const q = <T extends Element>(sel: string): T => overlay.querySelector<T>(sel)!;
   const pane = chatPaneRefs(overlay);
   modal = {
-    taskId,
+    domainId,
     host,
     overlay,
     embedded,
@@ -594,7 +595,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     dvCount: q(".tm-dv-count"),
     dvLink: q(".tm-dv-link"),
     dvLinkInput: q(".tm-dv-link input"),
-    devops: { prs: task.prs ? [...task.prs] : null, syncing: false, syncedAt: null, error: "", token: 0, loadedAt: 0, todaySig: "", showFinished: false },
+    devops: { prs: domain.prs ? [...domain.prs] : null, syncing: false, syncedAt: null, error: "", token: 0, loadedAt: 0, todaySig: "", showFinished: false },
     artsEl: q(".tm-arts"),
     arts: {
       list: null,
@@ -616,7 +617,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     popupEl: pane.popup,
     sr: pane.sr,
     sessionId: null,
-    workerIds: task.workers.map((w) => w.sessionId),
+    workerIds: domain.workers.map((w) => w.sessionId),
     logs: new Map(),
     commands: new Map(),
     pending: new Map(),
@@ -657,7 +658,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     container: body,
     handle: q<HTMLElement>(".tm-split"),
     left: q<HTMLElement>(".tm-left"),
-    view: "task",
+    view: "domain",
     minLeft: SPLIT_MIN_LEFT,
     minRight: SPLIT_MIN_CHAT,
     apply: (share) =>
@@ -666,19 +667,19 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
         : body.style.setProperty("--tm-left", `clamp(${SPLIT_MIN_LEFT}px, ${(share * 100).toFixed(2)}%, calc(100% - ${SPLIT_MIN_CHAT}px))`),
   });
   m.validation = createValidationPanel({
-    taskId,
+    domainId,
     panel: m.panels.validation,
     badge: q(".tm-val-dot"),
     refresh: () => m.host.refresh(),
     close: () => modal === m && dismiss(),
     askRun: (chain, run) => {
-      const task = currentTask();
-      if (!task || task.status !== "open") return;
+      const domain = currentDomain();
+      if (!domain || domain.status !== "open") return;
       const worker = [run.trigger?.sessionId, run.target?.sessionId, m.sessionId]
-        .map(id => task.workers.find(w => w.sessionId === id)).find(Boolean) ?? task.workers[0];
+        .map(id => domain.workers.find(w => w.sessionId === id)).find(Boolean) ?? domain.workers[0];
       if (!worker) return toast("Start a worker to ask about this run.", "warn");
       selectWorker(worker.sessionId);
-      if (narrowTask()) setSide("chat");
+      if (narrowDomain()) setSide("chat");
       m.runContext.set(`${chain.chain.name} · ${run.status} · ${new Date(run.startedAt).toLocaleString()}\nChain: ${chain.chain.id}\nRun: ${run.runId}`);
       m.input.focus();
     },
@@ -687,7 +688,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
   // The Pull requests tab: reading Azure DevOps, linking and unlinking happen here; the panel
   // draws the tab, its head row included, and each PR with its comments and builds.
   m.prComments = createPrCommentsPanel({
-    taskId,
+    domainId,
     panel: q(".tm-prs-list"),
     badge: q(".tm-prc-dot"),
     refresh: () => m.host.refresh(),
@@ -695,7 +696,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
     linked: () => ({
       prs: m.devops.prs,
       showFinished: m.devops.showFinished,
-      workItem: !!m.host.task(taskId)?.workItem,
+      workItem: !!m.host.domain(domainId)?.workItem,
       syncing: m.devops.syncing,
       syncedAt: m.devops.syncedAt,
       error: m.devops.error,
@@ -706,7 +707,7 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
       if (p) void unlinkPr(p, button);
     },
   });
-  m.sessionId = pickWorker(task);
+  m.sessionId = pickWorker(domain);
   m.input.value = (m.sessionId && draftsBySession.get(m.sessionId)) || "";
   m.dialog.addEventListener("click", onClick);
   m.dialog.addEventListener("submit", onSubmit);
@@ -725,26 +726,26 @@ export function openTaskModal(taskId: string, host: TaskModalHost, tab?: LeftTab
   m.popupEl.addEventListener("mousedown", (e) => e.preventDefault());
   if (!embedded) {
     overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) closeTaskModal();
+      if (e.target === overlay) closeDomainModal();
     });
     document.addEventListener("keydown", onDocumentKey, true);
   }
   const asked = leftTabOf(tab);
   // Opened on a tab (a card's PR or validation chip): show it, folded or not.
   if (asked) saveFold(false);
-  selectLeftTab(asked || leftTabByTask.get(taskId) || "status");
+  selectLeftTab(asked || leftTabByDomain.get(domainId) || "status");
   // Asked for a worker's chat on a narrow surface: show the chat side.
-  setSide(asked ? "left" : sideByTask.get(taskId) || "left");
+  setSide(asked ? "left" : sideByDomain.get(domainId) || "left");
   render();
   autoSize(m.input);
   requestAnimationFrame(() => {
     if (modal !== m) return;
-    const chatShown = m.dialog.querySelector<HTMLElement>(".tm-body")!.dataset.side === "chat" || !narrowTask();
+    const chatShown = m.dialog.querySelector<HTMLElement>(".tm-body")!.dataset.side === "chat" || !narrowDomain();
     (asked ? m.ltabs.querySelector<HTMLElement>(`[data-ltab="${asked}"]`)! : chatShown && m.sessionId && !m.input.disabled ? m.input : m.dialog).focus();
   });
 }
 
-export function closeTaskModal(): void {
+export function closeDomainModal(): void {
   const m = modal;
   if (!m) return;
   if (m.sessionId) draftsBySession.set(m.sessionId, m.input.value);
@@ -752,64 +753,64 @@ export function closeTaskModal(): void {
   clearTimeout(m.liveTimer);
   document.removeEventListener("keydown", onDocumentKey, true);
   m.overlay.remove();
-  // The host that mounted the task puts focus back itself.
+  // The host that mounted the domain puts focus back itself.
   if (m.embedded) return;
   // Today repaints while the modal is open, so the button that opened it may be a new node.
   const back = m.returnFocus?.isConnected
     ? m.returnFocus
-    : document.querySelector<HTMLElement>(`[data-task-row="${CSS.escape(m.taskId)}"]`);
+    : document.querySelector<HTMLElement>(`[data-domain-row="${CSS.escape(m.domainId)}"]`);
   back?.focus();
 }
 
-/** Close the task the way it was opened: the host closes its own surface. */
+/** Close the domain the way it was opened: the host closes its own surface. */
 function dismiss(): void {
   const m = modal;
   if (!m) return;
   if (m.embedded && m.host.close) m.host.close();
-  else closeTaskModal();
+  else closeDomainModal();
 }
 
-/** Today reloaded: repaint what changed, or close if the task is gone. */
-export function updateTaskModal(): void {
+/** Today reloaded: repaint what changed, or close if the domain is gone. */
+export function updateDomainModal(): void {
   if (!modal) return;
-  if (!modal.host.task(modal.taskId)) {
+  if (!modal.host.domain(modal.domainId)) {
     dismiss();
     return;
   }
   render();
 }
 
-// ---- narrow: the task panel or the worker chat ----------------------------------------
+// ---- narrow: the domain panel or the worker chat ----------------------------------------
 
 type Side = "left" | "chat";
-/** The side each task last showed on a narrow surface. */
-const sideByTask = new Map<string, Side>();
-/** Under this width the task panel and the worker chat take turns: the window's, or the drawer's when embedded (see .tm-mount in style.css). */
-const narrowTaskQuery = window.matchMedia("(max-width: 899px)");
-const narrowTask = (): boolean => (modal?.embedded ? modal.dialog.getBoundingClientRect().width < 900 : narrowTaskQuery.matches);
+/** The side each domain last showed on a narrow surface. */
+const sideByDomain = new Map<string, Side>();
+/** Under this width the domain panel and the worker chat take turns: the window's, or the drawer's when embedded (see .tm-mount in style.css). */
+const narrowDomainQuery = window.matchMedia("(max-width: 899px)");
+const narrowDomain = (): boolean => (modal?.embedded ? modal.dialog.getBoundingClientRect().width < 900 : narrowDomainQuery.matches);
 
 function setSide(side: Side): void {
   const m = modal;
   if (!m) return;
-  sideByTask.set(m.taskId, side);
+  sideByDomain.set(m.domainId, side);
   m.dialog.querySelector<HTMLElement>(".tm-body")!.dataset.side = side;
   for (const b of m.dialog.querySelectorAll<HTMLElement>(".tm-switch-btn")) b.setAttribute("aria-pressed", String(b.dataset.side === side));
 }
 
 /** The Workers switch counts the workers, and flags one that waits on the user. */
-function renderSwitch(task: TodayTask): void {
+function renderSwitch(domain: TodayDomain): void {
   const n = modal!.dialog.querySelector<HTMLElement>(".tm-switch-n")!;
-  const asks = task.workers.some((w) => w.requests.length > 0);
-  const text = task.workers.length ? ` ${task.workers.length}` : "";
+  const asks = domain.workers.some((w) => w.requests.length > 0);
+  const text = domain.workers.length ? ` ${domain.workers.length}` : "";
   if (n.textContent !== text) n.textContent = text;
   n.classList.toggle("is-asking", asks);
 }
 
 /** The worker to show: the last one picked, else one that needs the user, is working, or moved last. */
-function pickWorker(task: TodayTask): string | null {
-  const remembered = selectedByTask.get(task.id);
-  if (remembered && task.workers.some((w) => w.sessionId === remembered)) return remembered;
-  const order = [...task.workers].sort(
+function pickWorker(domain: TodayDomain): string | null {
+  const remembered = selectedByDomain.get(domain.id);
+  if (remembered && domain.workers.some((w) => w.sessionId === remembered)) return remembered;
+  const order = [...domain.workers].sort(
     (a, b) =>
       Number(b.requests.length > 0) - Number(a.requests.length > 0) ||
       Number(b.busy) - Number(a.busy) ||
@@ -818,13 +819,13 @@ function pickWorker(task: TodayTask): string | null {
   return order[0]?.sessionId || null;
 }
 
-function currentTask(): TodayTask | undefined {
-  return modal ? modal.host.task(modal.taskId) : undefined;
+function currentDomain(): TodayDomain | undefined {
+  return modal ? modal.host.domain(modal.domainId) : undefined;
 }
 
 function currentWorker(): TodayWorker | undefined {
-  const task = currentTask();
-  const w = task?.workers.find((w) => w.sessionId === modal?.sessionId);
+  const domain = currentDomain();
+  const w = domain?.workers.find((w) => w.sessionId === modal?.sessionId);
   return w && shown(w);
 }
 
@@ -884,10 +885,10 @@ async function readLive(sessionId: string): Promise<void> {
   }
 }
 
-/** Show this worker's chat next time the task opens (or now, if it's already open), e.g. from its code window. */
-export function preferWorker(taskId: string, sessionId: string): void {
-  selectedByTask.set(taskId, sessionId);
-  if (modal?.taskId === taskId) selectWorker(sessionId);
+/** Show this worker's chat next time the domain opens (or now, if it's already open), e.g. from its code window. */
+export function preferWorker(domainId: string, sessionId: string): void {
+  selectedByDomain.set(domainId, sessionId);
+  if (modal?.domainId === domainId) selectWorker(sessionId);
 }
 
 function selectWorker(sessionId: string): void {
@@ -895,7 +896,7 @@ function selectWorker(sessionId: string): void {
   if (!m || m.sessionId === sessionId) return;
   if (m.sessionId) draftsBySession.set(m.sessionId, m.input.value);
   m.sessionId = sessionId;
-  selectedByTask.set(m.taskId, sessionId);
+  selectedByDomain.set(m.domainId, sessionId);
   m.input.value = draftsBySession.get(sessionId) || "";
   m.hintError = "";
   hidePopup();
@@ -951,24 +952,24 @@ function region(name: string, sig: string, paint: () => void): void {
 
 function render(): void {
   const m = modal;
-  const task = currentTask();
-  if (!m || !task) return;
+  const domain = currentDomain();
+  if (!m || !domain) return;
   const now = Date.now();
   // A worker that just appeared (started from here) becomes the one shown.
-  const ids = task.workers.map((w) => w.sessionId);
+  const ids = domain.workers.map((w) => w.sessionId);
   const added = ids.filter((id) => !m.workerIds.includes(id));
   m.workerIds = ids;
   if (added.length) {
-    const newest = task.workers.filter((w) => added.includes(w.sessionId)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+    const newest = domain.workers.filter((w) => added.includes(w.sessionId)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
     if (newest) {
       if (m.sessionId) draftsBySession.set(m.sessionId, m.input.value);
       m.sessionId = newest.sessionId;
-      selectedByTask.set(m.taskId, newest.sessionId);
+      selectedByDomain.set(m.domainId, newest.sessionId);
       m.input.value = draftsBySession.get(newest.sessionId) || "";
     }
   }
   if (!m.sessionId || !ids.includes(m.sessionId)) {
-    const next = pickWorker(task);
+    const next = pickWorker(domain);
     if (next !== m.sessionId) {
       m.sessionId = next;
       m.input.value = (next && draftsBySession.get(next)) || "";
@@ -981,57 +982,57 @@ function render(): void {
   const runContext = (m.sessionId && runsBySession.get(m.sessionId)) || "";
   if (m.runContext.value !== runContext) m.runContext.set(runContext);
   const minute = Math.floor(now / 60_000);
-  region("head", JSON.stringify([task.title, task.status, task.workItem, task.org, task.project, task.doneAt, minute]), () => renderHead(task, now));
-  syncTimeline(task);
+  region("head", JSON.stringify([domain.title, domain.status, domain.workItem, domain.org, domain.project, domain.doneAt, minute]), () => renderHead(domain, now));
+  syncTimeline(domain);
   paintTimeline(now);
   region(
     "facts",
-    JSON.stringify([task.workItem, task.org, task.project, task.createdAt, task.description, task.folder, task.workers.map((w) => [w.label, w.worktrees])]),
-    () => renderFacts(task)
+    JSON.stringify([domain.workItem, domain.org, domain.project, domain.createdAt, domain.description, domain.folder, domain.workers.map((w) => [w.label, w.worktrees])]),
+    () => renderFacts(domain)
   );
-  syncDevops(task);
-  m.prComments?.sync(task);
+  syncDevops(domain);
+  m.prComments?.sync(domain);
   paintDevops(now);
-  m.validation?.sync(task);
-  syncArtifacts(task);
+  m.validation?.sync(domain);
+  syncArtifacts(domain);
   paintArts();
-  region("tabs", JSON.stringify([task.workers.map((w) => [w.sessionId, w.label, workerState(shown(w))]), m.sessionId, task.status]), () => renderTabs(task));
-  renderSwitch(task);
+  region("tabs", JSON.stringify([domain.workers.map((w) => [w.sessionId, w.label, workerState(shown(w))]), m.sessionId, domain.status]), () => renderTabs(domain));
+  renderSwitch(domain);
   const w = currentWorker();
   if (w) syncLog(w);
   syncLive(w);
   m.side.show(w ? workerSide(w) : null);
   region(
     "chatHead",
-    JSON.stringify([w?.sessionId, w?.cwd, w?.label, !!task.folder, w && workerState(w), w?.activity, w?.busy, minute, w?.updatedAt, [...m.openingIde]]),
-    () => renderChatHead(task, w, now)
+    JSON.stringify([w?.sessionId, w?.cwd, w?.label, !!domain.folder, w && workerState(w), w?.activity, w?.busy, minute, w?.updatedAt, [...m.openingIde]]),
+    () => renderChatHead(domain, w, now)
   );
   region(
     "picker",
     JSON.stringify([w?.sessionId, w?.label, w?.model, w?.effort, w?.currentModel, w?.currentEffort, w?.autoApprove, w?.mode, w?.currentMode, w?.busy, m.switching, !!modelCatalog()]),
     () => renderPicker(w)
   );
-  renderLog(task, w);
+  renderLog(domain, w);
   region("requests", JSON.stringify([w?.sessionId, w?.requests]), () => renderRequests(w));
-  renderComposer(task, w);
+  renderComposer(domain, w);
 }
 
-function renderHead(task: TodayTask, now: number): void {
+function renderHead(domain: TodayDomain, now: number): void {
   const m = modal!;
-  const done = task.status === "done";
-  const meta = taskMeta(task) + (done && task.doneAt ? ` · done ${agoPhrase(task.doneAt, now)}` : "");
+  const done = domain.status === "done";
+  const meta = domainMeta(domain) + (done && domain.doneAt ? ` · done ${agoPhrase(domain.doneAt, now)}` : "");
   patchHtml(
     m.head,
     `
     <span class="tm-icon${done ? " tone-ok" : ""}">${svg(done ? "check" : "circle")}</span>
     <div class="tm-heading">
-      <h2 class="tm-title" id="tm-title">${esc(task.title)}</h2>
+      <h2 class="tm-title" id="tm-title">${esc(domain.title)}</h2>
       <p class="tm-meta" title="${esc(meta)}">${esc(meta)}</p>
     </div>
     <div class="tm-actions">
       ${
-        task.workItem?.url
-          ? `<a class="icon-btn" href="${esc(task.workItem.url)}" target="_blank" rel="noopener" title="Open in Azure DevOps" aria-label="Open in Azure DevOps">${svg("external")}</a>`
+        domain.workItem?.url
+          ? `<a class="icon-btn" href="${esc(domain.workItem.url)}" target="_blank" rel="noopener" title="Open in Azure DevOps" aria-label="Open in Azure DevOps">${svg("external")}</a>`
           : ""
       }
       ${
@@ -1039,20 +1040,20 @@ function renderHead(task: TodayTask, now: number): void {
           ? `<button type="button" class="btn sm ghost" data-act="reopen">Reopen</button>`
           : `<button type="button" class="btn sm ghost" data-act="done">${svg("check")}<span>Mark done</span></button>`
       }
-      <button type="button" class="icon-btn" data-act="delete-task" title="Remove task" aria-label="Remove task">${svg("trash")}</button>
+      <button type="button" class="icon-btn" data-act="delete-domain" title="Remove domain" aria-label="Remove domain">${svg("trash")}</button>
       <button type="button" class="icon-btn tm-close" data-act="close" title="Close (Esc)" aria-label="Close">${svg("dismiss")}</button>
     </div>`
   );
 }
 
-// ---- the status timeline, over the task's life ---------------------------------------
+// ---- the status timeline, over the domain's life ---------------------------------------
 
 const TIMELINE_PAGE = 200;
 
-/** The newest page is read again whenever the task's latest update changes. */
-function syncTimeline(task: TodayTask): void {
+/** The newest page is read again whenever the domain's latest update changes. */
+function syncTimeline(domain: TodayDomain): void {
   const t = modal!.timeline;
-  const sig = JSON.stringify([task.updates?.latest?.id ?? null, task.updates?.today.length ?? 0]);
+  const sig = JSON.stringify([domain.updates?.latest?.id ?? null, domain.updates?.today.length ?? 0]);
   if (sig === t.sig) return;
   t.sig = sig;
   void loadTimeline();
@@ -1066,7 +1067,7 @@ async function loadTimeline(before?: number): Promise<void> {
   const token = before ? 0 : ++t.token;
   try {
     const res: { statuses: StatusUpdate[]; hasMore: boolean } = await getJSON(
-      `/api/jarvis/statuses?id=${encodeURIComponent(m.taskId)}&limit=${TIMELINE_PAGE}${before ? `&before=${before}` : ""}`
+      `/api/jarvis/statuses?id=${encodeURIComponent(m.domainId)}&limit=${TIMELINE_PAGE}${before ? `&before=${before}` : ""}`
     );
     if (modal !== m || (!before && token !== t.token)) return;
     t.items = mergeStatuses(t.items || [], res.statuses);
@@ -1123,10 +1124,10 @@ function paintTimeline(now: number): void {
   });
 }
 
-/** Atop Status: the work item behind the task (or that it's a custom task), its service, when it was added, where it works and what it's for. */
-function renderFacts(task: TodayTask): void {
+/** Atop Status: the work item behind the domain (or that it's a custom domain), its service, when it was added, where it works and what it's for. */
+function renderFacts(domain: TodayDomain): void {
   const rows: string[] = [];
-  const wi = task.workItem;
+  const wi = domain.workItem;
   if (wi) {
     rows.push(
       `<div class="tm-kv"><span>Work item</span><span>${
@@ -1135,14 +1136,14 @@ function renderFacts(task: TodayTask): void {
     );
     if (wi.parent) rows.push(`<div class="tm-kv"><span>Parent</span><span>${esc(`${wi.parent.type} #${wi.parent.id} · ${wi.parent.title}`)}</span></div>`);
   } else {
-    rows.push(`<div class="tm-kv"><span>Work item</span><span class="tm-kv-muted">None: a custom task</span></div>`);
+    rows.push(`<div class="tm-kv"><span>Work item</span><span class="tm-kv-muted">None: a custom domain</span></div>`);
   }
-  rows.push(`<div class="tm-kv"><span>Service</span><span>${esc(task.org && task.project ? `${task.org} / ${task.project}` : "None")}</span></div>`);
+  rows.push(`<div class="tm-kv"><span>Service</span><span>${esc(domain.org && domain.project ? `${domain.org} / ${domain.project}` : "None")}</span></div>`);
   rows.push(
-    `<div class="tm-kv"><span>Added</span><span>${esc(new Date(task.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }))}</span></div>`
+    `<div class="tm-kv"><span>Added</span><span>${esc(new Date(domain.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }))}</span></div>`
   );
-  if (task.folder) rows.push(`<div class="tm-kv"><span>Folder</span><span class="tm-kv-path" title="${esc(task.folder)}">${esc(task.folder)}</span></div>`);
-  const trees = task.workers.flatMap((w) => (w.worktrees || []).map((t) => ({ ...t, worker: w.label })));
+  if (domain.folder) rows.push(`<div class="tm-kv"><span>Folder</span><span class="tm-kv-path" title="${esc(domain.folder)}">${esc(domain.folder)}</span></div>`);
+  const trees = domain.workers.flatMap((w) => (w.worktrees || []).map((t) => ({ ...t, worker: w.label })));
   if (trees.length) {
     rows.push(
       `<div class="tm-kv"><span>Worktrees</span><span class="tm-trees">${trees
@@ -1153,19 +1154,19 @@ function renderFacts(task: TodayTask): void {
         .join("")}</span></div>`
     );
   }
-  if (task.description) {
-    rows.push(`<div class="tm-desc"><span class="tm-desc-h">Description</span><div class="tm-desc-body md">${renderMarkdown(task.description)}</div></div>`);
+  if (domain.description) {
+    rows.push(`<div class="tm-desc"><span class="tm-desc-h">Description</span><div class="tm-desc-body md">${renderMarkdown(domain.description)}</div></div>`);
   }
   modal!.facts.innerHTML = rows.join("");
 }
 
-// ---- the task's pull requests -------------------------------------------------------
+// ---- the domain's pull requests -------------------------------------------------------
 
 /** Read the PRs when the modal opens, while the server is still reading them, once a minute, and when Today saw them change. */
-function syncDevops(task: TodayTask): void {
+function syncDevops(domain: TodayDomain): void {
   const m = modal!;
   const d = m.devops;
-  const todaySig = JSON.stringify((task.prs || []).map((p) => [p.org, p.prId, p.refreshedAt]));
+  const todaySig = JSON.stringify((domain.prs || []).map((p) => [p.org, p.prId, p.refreshedAt]));
   const age = Date.now() - d.loadedAt;
   if (!d.loadedAt || todaySig !== d.todaySig || age > 60_000 || (d.syncing && age > 3_000)) {
     d.todaySig = todaySig;
@@ -1181,8 +1182,8 @@ async function loadDevops(refresh: boolean): Promise<void> {
   d.loadedAt = Date.now();
   if (refresh) d.syncing = true;
   try {
-    const res: { prs: TaskPr[]; syncing: boolean; syncedAt: string | null; error: string | null } = await getJSON(
-      `/api/jarvis/task-prs?id=${encodeURIComponent(m.taskId)}${refresh ? "&refresh=1" : ""}`
+    const res: { prs: DomainPr[]; syncing: boolean; syncedAt: string | null; error: string | null } = await getJSON(
+      `/api/jarvis/domain-prs?id=${encodeURIComponent(m.domainId)}${refresh ? "&refresh=1" : ""}`
     );
     if (modal !== m || token !== d.token) return;
     d.prs = res.prs;
@@ -1211,7 +1212,7 @@ function paintDevops(now: number): void {
 /** The PR tab's Link PR button, drawn by the PR feedback panel. */
 const linkButton = (m: Modal): HTMLElement | null => m.dialog.querySelector<HTMLElement>(".tm-dv [data-act='pr-link']");
 
-function prOfNode(node: HTMLElement): TaskPr | undefined {
+function prOfNode(node: HTMLElement): DomainPr | undefined {
   const raw = node.closest<HTMLElement>("[data-pr-key]")?.dataset.prKey;
   if (!raw || !modal?.devops.prs) return undefined;
   const [org, prId] = JSON.parse(raw) as [string, number];
@@ -1236,9 +1237,9 @@ async function linkPr(): Promise<void> {
   const text = m.dvLinkInput.value.trim();
   if (!text) return;
   await withButton(m.dvLink.querySelector("button[type=submit]"), async () => {
-    const res: { pr: TaskPr; prs: TaskPr[]; syncing: boolean; syncedAt: string | null; error: string | null } = await postJSON(
-      "/api/jarvis/task-prs/link",
-      { id: m.taskId, pr: text }
+    const res: { pr: DomainPr; prs: DomainPr[]; syncing: boolean; syncedAt: string | null; error: string | null } = await postJSON(
+      "/api/jarvis/domain-prs/link",
+      { id: m.domainId, pr: text }
     );
     if (modal !== m) return;
     m.devops.prs = res.prs;
@@ -1249,10 +1250,10 @@ async function linkPr(): Promise<void> {
   });
 }
 
-async function unlinkPr(p: TaskPr, button: HTMLElement): Promise<void> {
+async function unlinkPr(p: DomainPr, button: HTMLElement): Promise<void> {
   const m = modal!;
   await withButton(button, async () => {
-    await postJSON("/api/jarvis/task-prs/unlink", { id: m.taskId, org: p.org, prId: p.prId });
+    await postJSON("/api/jarvis/domain-prs/unlink", { id: m.domainId, org: p.org, prId: p.prId });
     if (modal !== m) return;
     if (m.devops.prs) m.devops.prs = m.devops.prs.filter((x) => !(x.org === p.org && x.prId === p.prId));
     toast(`Unlinked PR ${p.prId}. Paste its link in Link PR to bring it back.`, "ok");
@@ -1262,7 +1263,7 @@ async function unlinkPr(p: TaskPr, button: HTMLElement): Promise<void> {
   });
 }
 
-async function openPrInApp(p: TaskPr, button: HTMLElement): Promise<void> {
+async function openPrInApp(p: DomainPr, button: HTMLElement): Promise<void> {
   const m = modal!;
   const s = p.snapshot;
   if (!s) return;
@@ -1275,7 +1276,7 @@ function selectLeftTab(tab: LeftTab, focus = false): void {
   const m = modal;
   if (!m) return;
   m.leftTab = tab;
-  leftTabByTask.set(m.taskId, tab);
+  leftTabByDomain.set(m.domainId, tab);
   for (const button of m.ltabs.querySelectorAll<HTMLElement>("[data-ltab]")) {
     const selected = button.dataset.ltab === tab;
     button.setAttribute("aria-selected", String(selected));
@@ -1287,9 +1288,9 @@ function selectLeftTab(tab: LeftTab, focus = false): void {
   if (focus) m.ltabs.querySelector<HTMLElement>(`[data-ltab="${tab}"]`)?.focus();
   // Coming back to Artifacts reads the folder again; a worker may have added something.
   if (tab === "artifacts" && m.arts.mode === "view") void loadArtifacts();
-  const task = currentTask();
-  if (tab === "validation" && task) m.validation?.shown(task);
-  if (tab === "prs" && task) m.prComments?.shown(task);
+  const domain = currentDomain();
+  if (tab === "validation" && domain) m.validation?.shown(domain);
+  if (tab === "prs" && domain) m.prComments?.shown(domain);
 }
 
 /** Arrow keys, Home and End move between the left tabs: up and down along the strip, left and right along the narrow row. */
@@ -1307,7 +1308,7 @@ function onLeftTabKey(e: KeyboardEvent): boolean {
 }
 
 /** The left panel shows: unfolded, or narrow, where the panel and the chat take turns and nothing folds. */
-const leftShown = (): boolean => !leftFolded || narrowTask();
+const leftShown = (): boolean => !leftFolded || narrowDomain();
 
 function saveFold(folded: boolean): void {
   leftFolded = folded;
@@ -1322,10 +1323,10 @@ function saveFold(folded: boolean): void {
 function paintFold(): void {
   const m = modal!;
   m.dialog.querySelector<HTMLElement>(".tm-body")!.classList.toggle("is-folded", leftFolded);
-  const canFold = !narrowTask();
+  const canFold = !narrowDomain();
   const toggle = m.dialog.querySelector<HTMLButtonElement>(".tm-fold")!;
   toggle.setAttribute("aria-expanded", String(!leftFolded));
-  const label = leftFolded ? "Expand task pane" : "Collapse task pane";
+  const label = leftFolded ? "Expand domain pane" : "Collapse domain pane";
   toggle.setAttribute("aria-label", label);
   toggle.title = `${label} (Ctrl+B)`;
   for (const b of m.ltabs.querySelectorAll<HTMLElement>("[data-ltab]")) {
@@ -1352,7 +1353,7 @@ function foldLeft(folded: boolean): void {
 /** Like VS Code's activity bar: the open tab folds the panel, any tab opens it folded. */
 function clickLeftTab(tab: LeftTab): void {
   const m = modal!;
-  if (narrowTask()) return selectLeftTab(tab);
+  if (narrowDomain()) return selectLeftTab(tab);
   if (leftFolded) {
     m.leftTab = tab;
     return foldLeft(false);
@@ -1365,10 +1366,10 @@ function clickLeftTab(tab: LeftTab): void {
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** The list is read again when the task's workers or updates move, since workers write artifacts. */
-function syncArtifacts(task: TodayTask): void {
+/** The list is read again when the domain's workers or updates move, since workers write artifacts. */
+function syncArtifacts(domain: TodayDomain): void {
   const m = modal!;
-  const sig = JSON.stringify([task.updates?.latest?.id, task.workers.map((w) => [w.updatedAt, w.busy]), task.updatedAt, task.recap?.state, task.status]);
+  const sig = JSON.stringify([domain.updates?.latest?.id, domain.workers.map((w) => [w.updatedAt, w.busy]), domain.updatedAt, domain.recap?.state, domain.status]);
   if (sig === m.arts.sig) return;
   m.arts.sig = sig;
   void loadArtifacts();
@@ -1379,7 +1380,7 @@ async function loadArtifacts(): Promise<void> {
   if (!m) return;
   const token = ++m.arts.token;
   try {
-    const res: { artifacts: ArtifactInfo[]; dir: string } = await getJSON("/api/jarvis/artifacts?id=" + encodeURIComponent(m.taskId));
+    const res: { artifacts: ArtifactInfo[]; dir: string } = await getJSON("/api/jarvis/artifacts?id=" + encodeURIComponent(m.domainId));
     if (modal !== m || token !== m.arts.token) return;
     m.arts.list = res.artifacts;
     m.arts.dir = res.dir;
@@ -1396,20 +1397,20 @@ async function loadArtifacts(): Promise<void> {
 /** Repaint the Artifacts panel when what it shows changed. An open new-note form is left alone. */
 function paintArts(): void {
   const m = modal;
-  const task = currentTask();
-  if (!m || !task) return;
+  const domain = currentDomain();
+  if (!m || !domain) return;
   const a = m.arts;
   if (a.mode !== "view") return;
-  const sig = JSON.stringify([a.list, a.dir, a.error, task.recap, task.status, task.workers.length, Math.floor(Date.now() / 60_000)]);
-  region("arts", sig, () => paintList(task));
+  const sig = JSON.stringify([a.list, a.dir, a.error, domain.recap, domain.status, domain.workers.length, Math.floor(Date.now() / 60_000)]);
+  region("arts", sig, () => paintList(domain));
 }
 
-function paintList(task: TodayTask): void {
+function paintList(domain: TodayDomain): void {
   const m = modal!;
   const a = m.arts;
   const now = Date.now();
   const hasRecap = !!a.list?.some((i) => sameName(i.name, RECAP_NAME));
-  const recap = recapLine(task, hasRecap);
+  const recap = recapLine(domain, hasRecap);
   const recapHtml = recap
     ? `<div class="tm-recap tone-${recap.tone}" role="status">
         ${recap.busy ? '<span class="spinner"></span>' : svg(recap.tone === "warn" ? "warning" : "sparkle")}
@@ -1437,7 +1438,7 @@ function paintList(task: TodayTask): void {
   }
   m.artsEl.innerHTML = `
     <div class="tm-art-bar">
-      <p class="tm-art-intro">Shared by you and this task's workers.</p>
+      <p class="tm-art-intro">Shared by you and this domain's workers.</p>
       <button type="button" class="btn sm ghost" data-act="art-folder" title="Open the Artifacts folder in File Explorer">${svg("folder")}<span>Open folder</span></button>
       <button type="button" class="btn sm ghost" data-act="art-new">${svg("add")}<span>New note</span></button>
     </div>
@@ -1462,7 +1463,7 @@ function startNewArt(): void {
     <form class="tm-art-new" data-form="art-new">
       <label class="rp-label" for="tm-art-name">New note</label>
       <input id="tm-art-name" class="ask-q jv-field" value="${esc(name)}" maxlength="80" spellcheck="false" autocomplete="off">
-      <p class="tm-muted">A file in this task's Artifacts, like design.md or findings.md. Workers can read it too.</p>
+      <p class="tm-muted">A file in this domain's Artifacts, like design.md or findings.md. Workers can read it too.</p>
       <div class="tm-note-actions">
         <button type="button" class="btn sm ghost" data-act="art-new-cancel">Cancel</button>
         <button type="submit" class="btn sm accent" data-act="art-create">Create</button>
@@ -1479,19 +1480,19 @@ function cancelNewArt(): void {
   m.artsEl.querySelector<HTMLElement>("[data-act='art-new']")?.focus();
 }
 
-/** Make the note, then write it in the task's Artifacts window. */
+/** Make the note, then write it in the domain's Artifacts window. */
 async function createArt(form: HTMLFormElement): Promise<void> {
   const m = modal!;
   const name = form.querySelector<HTMLInputElement>("input")?.value.trim() || "";
   if (!name) return;
   await withButton(form.querySelector("button[type=submit]"), async () => {
     const res: { artifact: Artifact } = await postJSON("/api/jarvis/artifact", {
-      id: m.taskId,
+      id: m.domainId,
       name,
       content: newArtifactText(name),
       create: true,
     });
-    openArtifactsWindow(m.taskId, res.artifact.name, true);
+    openArtifactsWindow(m.domainId, res.artifact.name, true);
     if (modal !== m) return;
     toView();
     m.artsEl.querySelector<HTMLElement>("[data-act='art-new']")?.focus();
@@ -1499,10 +1500,10 @@ async function createArt(form: HTMLFormElement): Promise<void> {
   });
 }
 
-function renderTabs(task: TodayTask): void {
+function renderTabs(domain: TodayDomain): void {
   const m = modal!;
-  const done = task.status === "done";
-  const tabs = task.workers
+  const done = domain.status === "done";
+  const tabs = domain.workers
     .map((w) => {
       const s = workerState(shown(w));
       const selected = w.sessionId === m.sessionId;
@@ -1517,10 +1518,10 @@ function renderTabs(task: TodayTask): void {
     `${tabs}${
       done
         ? ""
-        : `<button type="button" class="icon-btn tm-tab-add" data-act="start-worker" title="Start a worker on this task" aria-label="Start a worker on this task">${svg("add")}</button>`
+        : `<button type="button" class="icon-btn tm-tab-add" data-act="start-worker" title="Start a worker on this domain" aria-label="Start a worker on this domain">${svg("add")}</button>`
     }`
   );
-  m.tabs.hidden = !task.workers.length;
+  m.tabs.hidden = !domain.workers.length;
 }
 
 function workerPickerState(w: TodayWorker): PickerState {
@@ -1540,7 +1541,7 @@ function workerPickerState(w: TodayWorker): PickerState {
   };
 }
 
-function renderChatHead(task: TodayTask, w: TodayWorker | undefined, now: number): void {
+function renderChatHead(domain: TodayDomain, w: TodayWorker | undefined, now: number): void {
   const m = modal!;
   if (!w) {
     m.chatHead.innerHTML = "";
@@ -1551,7 +1552,7 @@ function renderChatHead(task: TodayTask, w: TodayWorker | undefined, now: number
   const s = workerState(w);
   const status = [WORKER_LABEL[s], s === "working" && w.activity, agoPhrase(w.updatedAt, now)].filter(Boolean).join(" · ");
   const opening = new Set(["vscode", "vscode-insiders"].filter((ide) => m.openingIde.has(`${w.sessionId}:${ide}`)));
-  const changes = task.folder && w.cwd
+  const changes = domain.folder && w.cwd
     ? `title="See what ${esc(w.label)} changed, in its own window"`
     : `disabled title="${esc(w.label)} has no folder of its own yet"`;
   patchHtml(
@@ -1663,7 +1664,7 @@ async function loadLog(w: TodayWorker): Promise<void> {
   const sig = workerSig(w);
   const askedAt = Date.now();
   m.logs.set(w.sessionId, { messages: prev?.messages || [], loading: true, error: "", sig, token });
-  renderLog(currentTask()!, currentWorker());
+  renderLog(currentDomain()!, currentWorker());
   try {
     const res: { messages: ChatMessage[] } = await getJSON("/api/jarvis/workers/log?sessionId=" + encodeURIComponent(w.sessionId));
     if (modal !== m || m.logs.get(w.sessionId)?.token !== token) return;
@@ -1703,18 +1704,18 @@ function loadCommands(sessionId: string, force = false): Promise<void> {
   return entry.loading;
 }
 
-function renderLog(task: TodayTask, w: TodayWorker | undefined): void {
+function renderLog(domain: TodayDomain, w: TodayWorker | undefined): void {
   const m = modal!;
   if (!w) {
-    region("log", JSON.stringify(["none", task.status]), () =>
+    region("log", JSON.stringify(["none", domain.status]), () =>
       paintChatLog(m.log, {
         session: "",
         items: [],
         empty:
-          task.status === "done"
-            ? emptyHtml("No workers", "Reopen the task to start one.")
+          domain.status === "done"
+            ? emptyHtml("No workers", "Reopen the domain to start one.")
             : emptyHtml(
-                "No worker on this task yet",
+                "No worker on this domain yet",
                 "A worker is a Copilot session in a repo folder with your skills and setup. Chat with it here, and type <code>/</code> for commands and skills.",
                 `<button type="button" class="btn sm accent" data-act="start-worker">${svg("play")}<span>Start a worker</span></button>`
               ),
@@ -1773,13 +1774,13 @@ function renderRequests(w: TodayWorker | undefined): void {
   m.requests.hidden = !w?.requests.length;
 }
 
-function renderComposer(task: TodayTask, w: TodayWorker | undefined): void {
+function renderComposer(domain: TodayDomain, w: TodayWorker | undefined): void {
   const m = modal!;
-  const done = task.status === "done";
+  const done = domain.status === "done";
   m.pane.form.querySelector<HTMLButtonElement>(".chat-stop")!.hidden = !w?.busy;
   setComposer(m.pane, {
     placeholder: done
-      ? "Reopen the task to message its workers"
+      ? "Reopen the domain to message its workers"
       : !w
         ? "Start a worker to chat"
         : w.busy
@@ -1935,9 +1936,9 @@ function workerSide(w: TodayWorker): SideChatTarget {
  */
 async function submit(textOverride?: string, how: "send" | "now" = "send"): Promise<void> {
   const m = modal;
-  const task = currentTask();
+  const domain = currentDomain();
   const w = currentWorker();
-  if (!m || !task || !w) return;
+  if (!m || !domain || !w) return;
   const typed = textOverride === undefined;
   const raw = typed ? m.input.value : textOverride;
   const aside = typed ? asideQuestion(raw) : null;
@@ -1958,7 +1959,7 @@ async function submit(textOverride?: string, how: "send" | "now" = "send"): Prom
   const draft = typed ? (imageDrafts.get(w.sessionId) ?? null) : null;
   let intent = composerIntent(raw);
   if (intent.kind === "empty" && !draft?.ready.length) return;
-  if (task.status === "done") return;
+  if (domain.status === "done") return;
   if (intent.kind === "command" && draft?.items.length) {
     m.hintError = "Commands can't carry images. Remove them, or send them with a message.";
     renderHint(w);
@@ -2054,8 +2055,8 @@ async function withButton(button: HTMLElement | null, run: () => Promise<unknown
 
 function confirmRemoveWorker(w: TodayWorker): void {
   const m = modal!;
-  const task = currentTask();
-  const ownFolder = !!task?.folder;
+  const domain = currentDomain();
+  const ownFolder = !!domain?.folder;
   const dialog = openActionDialog({
     title: "Remove worker",
     loc: workerName(w.label),
@@ -2077,7 +2078,7 @@ function confirmRemoveWorker(w: TodayWorker): void {
         if (m.sessionId === w.sessionId) {
           m.sessionId = null;
           m.input.value = "";
-          selectedByTask.delete(m.taskId);
+          selectedByDomain.delete(m.domainId);
         }
       }
       await m.host.refresh();
@@ -2088,8 +2089,8 @@ function confirmRemoveWorker(w: TodayWorker): void {
 
 function onClick(e: MouseEvent): void {
   const m = modal;
-  const task = currentTask();
-  if (!m || !task) return;
+  const domain = currentDomain();
+  if (!m || !domain) return;
   const target = e.target as HTMLElement;
   if (target.closest("a[href]")) return;
   if (target.closest('[data-act="tm-fold"]')) return foldLeft(!leftFolded);
@@ -2190,15 +2191,15 @@ function onClick(e: MouseEvent): void {
     case "done":
     case "reopen":
       return void withButton(node, async () => {
-        await postJSON("/api/jarvis/tasks/update", { id: task.id, status: node.dataset.act === "done" ? "done" : "open" });
+        await postJSON("/api/jarvis/domains/update", { id: domain.id, status: node.dataset.act === "done" ? "done" : "open" });
         await m.host.refresh();
       });
-    case "delete-task":
-      return m.host.deleteTask(task);
+    case "delete-domain":
+      return m.host.deleteDomain(domain);
     case "start-worker":
-      return m.host.startWorker(task);
+      return m.host.startWorker(domain);
     case "view-changes":
-      if (w && task.folder) window.open(`/code.html?worker=${encodeURIComponent(w.sessionId)}`, `code-${w.sessionId}`);
+      if (w && domain.folder) window.open(`/code.html?worker=${encodeURIComponent(w.sessionId)}`, `code-${w.sessionId}`);
       return;
     case "open-workspace": {
       if (!w) return;
@@ -2227,10 +2228,10 @@ function onClick(e: MouseEvent): void {
     case "log-retry":
       return void (w && loadLog(w));
     case "art-open":
-      return openArtifactsWindow(task.id, node.dataset.name || null);
+      return openArtifactsWindow(domain.id, node.dataset.name || null);
     case "art-folder":
       return void withButton(node, async () => {
-        await postJSON("/api/jarvis/artifacts/open-folder", { id: task.id });
+        await postJSON("/api/jarvis/artifacts/open-folder", { id: domain.id });
       });
     case "art-new":
       return startNewArt();
@@ -2238,7 +2239,7 @@ function onClick(e: MouseEvent): void {
       return cancelNewArt();
     case "art-recap":
       return void withButton(node, async () => {
-        await postJSON("/api/jarvis/recap", { id: task.id });
+        await postJSON("/api/jarvis/recap", { id: domain.id });
         await m.host.refresh();
       });
     case "status-older": {
@@ -2277,7 +2278,7 @@ function onSubmit(e: SubmitEvent): void {
     const text = m.statusInput.value.trim();
     if (!text) return;
     void withButton(form.querySelector("button[type=submit]"), async () => {
-      await postJSON("/api/jarvis/status", { taskId: m.taskId, text });
+      await postJSON("/api/jarvis/status", { domainId: m.domainId, text });
       m.statusInput.value = "";
       await m.host.refresh();
     });
@@ -2331,7 +2332,7 @@ function onKeydown(e: KeyboardEvent): void {
     if (m.pane.root.contains(target) && m.side.escape()) return;
     return dismiss();
   }
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b" && !target.isContentEditable && !narrowTask()) {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b" && !target.isContentEditable && !narrowDomain()) {
     e.preventDefault();
     return foldLeft(!leftFolded);
   }
@@ -2381,7 +2382,7 @@ function onDocumentKey(e: KeyboardEvent): void {
     e.preventDefault();
     e.stopPropagation();
     if (closeIdePicker(m.dialog, true)) return;
-    closeTaskModal();
+    closeDomainModal();
   } else if (e.key === "Tab") {
     e.preventDefault();
     m.dialog.focus();

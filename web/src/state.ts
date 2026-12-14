@@ -16,7 +16,7 @@ function savedQueueView(): QueueView {
 }
 
 export const state: AppState = {
-  config: { organizations: [], projects: {}, repos: {}, reviewModel: "", reviewsDir: "", codebase: [], taskRoot: "" },
+  config: { organizations: [], projects: {}, repos: {}, reviewModel: "", reviewsDir: "", codebase: [], domainRoot: "" },
   prs: [],
   authoredPrs: [],
   cappedProjects: [],

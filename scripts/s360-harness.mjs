@@ -757,9 +757,9 @@ await test("a to-do made from an S360 item ticks itself only once S360 closes th
     assert.deepEqual(today.open.sort(), [needOf(late), needOf(quiet)].sort(), "every open item keeps its to-do, a need or not");
     const link = today.needs[0].item.link;
     assert.equal(link, linkFor("kpi-1"));
-    const todo = await notes.addTodo("Fix the late S360 item", "you", { key: needOf(late), taskTitle: "Item 1", who: "S360", link });
-    assert.deepEqual(todo.source, { key: needOf(late), taskId: "", taskTitle: "Item 1", who: "S360", link });
-    const other = await notes.addTodo("Look at item 2", "you", { key: needOf(quiet), taskTitle: "Item 2", who: "S360", link: "https://evil.example/x" });
+    const todo = await notes.addTodo("Fix the late S360 item", "you", { key: needOf(late), domainTitle: "Item 1", who: "S360", link });
+    assert.deepEqual(todo.source, { key: needOf(late), domainId: "", domainTitle: "Item 1", who: "S360", link });
+    const other = await notes.addTodo("Look at item 2", "you", { key: needOf(quiet), domainTitle: "Item 2", who: "S360", link: "https://evil.example/x" });
     assert.equal(other.source.link, undefined, "only a link into S360 is kept");
 
     // As Today does it: the open items' keys, and S360 left alone while the watcher is off.

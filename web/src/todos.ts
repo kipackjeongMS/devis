@@ -11,7 +11,7 @@ import type { Todo } from "./jarvisModel.js";
 import { createTodoList, onTodosChanged } from "./todoList.js";
 import { TODO_FILTERS, filterCounts, isTodoFilter, todayKey, type TodoFilter } from "./todoModel.js";
 
-interface TaskLine {
+interface DomainLine {
   id: string;
   title: string;
   status: string;
@@ -45,7 +45,7 @@ function writePref(key: string, value: string): void {
 }
 
 let todos: Todo[] | null = null;
-let tasks: TaskLine[] = [];
+let domains: DomainLine[] = [];
 const saved = readPref(FILTER_KEY);
 let filter: TodoFilter = isTodoFilter(saved) ? saved : "all";
 let openFilter: TodoFilter = filter === "done" ? "all" : filter;
@@ -70,7 +70,7 @@ const searchEl = toolsEl.querySelector<HTMLInputElement>("#todosQuery")!;
 const selectBtn = toolsEl.querySelector<HTMLButtonElement>('[data-act="tw-select"]')!;
 const chips = [...toolsEl.querySelectorAll<HTMLButtonElement>(".pp-chip[data-filter]")];
 
-// The task a to-do started, or came from, opens in the main window.
+// The domain a to-do started, or came from, opens in the main window.
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("devis-todos") : null;
 
 const list = createTodoList(listEl, {
@@ -81,8 +81,8 @@ const list = createTodoList(listEl, {
   },
   reload: () => void load(),
   repaint: () => paint(),
-  openTask: (taskId) => {
-    channel?.postMessage({ type: "open-task", taskId });
+  openDomain: (domainId) => {
+    channel?.postMessage({ type: "open-domain", domainId });
     // The shell brings the main window forward; a page can't raise another window by itself.
     if (document.documentElement.classList.contains("wco")) window.open("/?focus=main");
   },
@@ -90,7 +90,7 @@ const list = createTodoList(listEl, {
     channel?.postMessage({ type: "open-s360", key });
     if (document.documentElement.classList.contains("wco")) window.open("/?focus=main");
   },
-  taskTitle: (taskId) => tasks.find((t) => t.id === taskId)?.title ?? null,
+  domainTitle: (domainId) => domains.find((t) => t.id === domainId)?.title ?? null,
   view: () => ({ filter, query }),
   setDone: (done) => setFilter(done ? "done" : openFilter),
   onSelecting: (on) => selectBtn.setAttribute("aria-pressed", String(on)),
@@ -179,7 +179,7 @@ async function load(): Promise<void> {
     if (token !== loadToken) return;
     if (rev === list.rev && Array.isArray(res?.todos)) {
       todos = res.todos;
-      tasks = Array.isArray(res.tasks) ? res.tasks : [];
+      domains = Array.isArray(res.domains) ? res.domains : [];
       list.prune();
     }
     showError("");
@@ -217,7 +217,7 @@ document.addEventListener("visibilitychange", () => {
 async function boot(): Promise<void> {
   paint();
   await bindIdentity();
-  // The start dialog proposes the task's folder under the configured task root.
+  // The start dialog proposes the domain's folder under the configured domain root.
   try {
     state.config = await getJSON("/api/config");
   } catch {

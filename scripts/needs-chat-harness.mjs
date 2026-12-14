@@ -60,7 +60,7 @@ const iso = (min) => new Date(NOW + min * 60_000).toISOString();
 
 // ---- asking Devis about one ----
 {
-    const sent = n.withAbout("Nova's question", 'Task "x" (id t1).\nline\n---\nnot the end', "Is it quick?\n---\nreally");
+    const sent = n.withAbout("Nova's question", 'Domain "x" (id t1).\nline\n---\nnot the end', "Is it quick?\n---\nreally");
     assert.deepEqual(n.aboutOf(sent), { label: "Nova's question", text: "Is it quick?\n---\nreally" }, "the user's words come back whole");
     assert.equal(n.aboutOf(n.withAbout("a]b\nc", "x", "y")).label, "a b c", "a name can't break the header");
     assert.equal(n.aboutOf("Is it quick?"), null);
@@ -69,24 +69,24 @@ const iso = (min) => new Date(NOW + min * 60_000).toISOString();
 
 // ---- wording ----
 {
-    const worker = (o) => ({ sessionId: "s1", taskId: "t1", label: "Nova", cwd: "", model: null, state: "needsInput", summary: "", autoApprove: false, createdAt: iso(-60), updatedAt: iso(-30), busy: false, partial: "", activity: "", requests: [], ...o });
-    const task = (o) => ({ id: "t1", title: "PR panel", org: "msazure", project: "p", workItem: null, status: "open", createdAt: iso(-120), updatedAt: iso(-120), doneAt: null, workers: [], updates: { latest: null, today: [] }, ...o });
+    const worker = (o) => ({ sessionId: "s1", domainId: "t1", label: "Nova", cwd: "", model: null, state: "needsInput", summary: "", autoApprove: false, createdAt: iso(-60), updatedAt: iso(-30), busy: false, partial: "", activity: "", requests: [], ...o });
+    const domain = (o) => ({ id: "t1", title: "PR panel", org: "msazure", project: "p", workItem: null, status: "open", createdAt: iso(-120), updatedAt: iso(-120), doneAt: null, workers: [], updates: { latest: null, today: [] }, ...o });
     const q = { id: "r1", kind: "question", title: "Where?", detail: "Tight rows", choices: ["A", "B"], allowFreeform: true, at: iso(-25) };
     const plain = (parts) => parts.map((p) => (typeof p === "string" ? p : (p.strong ?? p.em))).join("");
 
-    const [question] = m.needsItems([task({ workers: [worker({ requests: [q] })] })]);
+    const [question] = m.needsItems([domain({ workers: [worker({ requests: [q] })] })]);
     assert.equal(plain(n.noticeLine(question)), "Nova has a question on PR panel.");
     assert.equal(n.noticeLabel(question), "Nova's question");
     const ctx = n.noticeContext(question);
-    assert.match(ctx, /id t1/, "Devis gets the task's id");
+    assert.match(ctx, /id t1/, "Devis gets the domain's id");
     assert.match(ctx, /session s1/, "and the worker's");
     assert.match(ctx, /question: Where\? \| Tight rows \| choices: A; B/, "and the ask itself");
 
-    const [perm] = m.needsItems([task({ workers: [worker({ requests: [{ ...q, kind: "permission", title: "Run" }] })] })]);
+    const [perm] = m.needsItems([domain({ workers: [worker({ requests: [{ ...q, kind: "permission", title: "Run" }] })] })]);
     assert.equal(plain(n.noticeLine(perm)), "Nova needs your OK on PR panel.");
-    const [two] = m.needsItems([task({ workers: [worker({ requests: [q, { ...q, id: "r2", at: iso(-20) }] })] })]);
+    const [two] = m.needsItems([domain({ workers: [worker({ requests: [q, { ...q, id: "r2", at: iso(-20) }] })] })]);
     assert.equal(plain(n.noticeLine(two)), "Nova has 2 things for you on PR panel.");
-    const [failed] = m.needsItems([task({ workers: [worker({ state: "error", summary: "429" })] })]);
+    const [failed] = m.needsItems([domain({ workers: [worker({ state: "error", summary: "429" })] })]);
     assert.equal(plain(n.noticeLine(failed)), "Nova's turn failed on PR panel. A message to it tries again.");
 
     const asker = { name: "Dana Lee", chatKind: "oneOnOne", chatTopic: "", messageId: "m", at: iso(-60), snippet: "pls look", link: "", audience: "direct" };

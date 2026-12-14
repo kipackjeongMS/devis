@@ -72,7 +72,7 @@ async function inPage() {
     });
     const todos = [];
     const posts = [];
-    const today = () => ({ tasks: [], reviewed: [], folders: [], organizations: [], todos, s360: { ...digest(), needs: status.enabled ? needs : [] } });
+    const today = () => ({ domains: [], reviewed: [], folders: [], organizations: [], todos, s360: { ...digest(), needs: status.enabled ? needs : [] } });
     const lead = { sessionId: null, messages: [], pending: false, partial: "", activity: "", error: null, model: "", currentModel: null };
     window.fetch = async (path, init) => {
         const url = new URL(path, location.href);
@@ -96,7 +96,7 @@ async function inPage() {
             case "/api/jarvis/todos":
                 if (init?.method === "POST") {
                     const at = new Date().toISOString();
-                    todos.push({ id: todos.length + 1, text: body.text, done: false, author: "you", createdAt: at, updatedAt: at, doneAt: null, source: body.source, doneNote: null, parentId: null, due: null, priority: 0, taskId: null });
+                    todos.push({ id: todos.length + 1, text: body.text, done: false, author: "you", createdAt: at, updatedAt: at, doneAt: null, source: body.source, doneNote: null, parentId: null, due: null, priority: 0, domainId: null });
                 }
                 data = { todos };
                 break;
@@ -125,7 +125,7 @@ async function inPage() {
     // Needs you: the late one and the one close to its SLA, each with its way to S360.
     await until("Needs you lists both S360 items", () => $$("#rs-b-needs .need-s360").length === 2);
     const lateNeed = panelNeed(late.key);
-    check("the late need names the item", lateNeed?.querySelector(".need-task")?.textContent.trim() === late.title);
+    check("the late need names the item", lateNeed?.querySelector(".need-domain")?.textContent.trim() === late.title);
     check("the late need says it's out of SLA", /Out of SLA/.test(lateNeed?.textContent || ""));
     check("the late need says how it's the user's", /Assigned to you, and you're the action owner/.test(lateNeed?.textContent || ""));
     check("the late need opens the item in S360", lateNeed?.querySelector('[data-act="need-open"]')?.getAttribute("href") === late.link);

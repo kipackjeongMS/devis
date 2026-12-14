@@ -1,8 +1,8 @@
 // How the app starts Copilot: through Agency when it's installed; without it, the runtime
 // built into Devis, else the plain CLI, with a warning; the same for the terminal buttons;
-// and every session's MCP servers on and callable.
+// every session's MCP servers on and callable; and the runtime without the app's data paths.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -91,6 +91,15 @@ try {
     for (const kind of ["shell", "write", "url"]) {
         assert.equal(allow({ kind }).kind, "reject", `PR sessions still refuse ${kind}: they read untrusted PR text`);
     }
+
+    // ---- the runtime's environment: everything but the app's own settings ----
+    // A worker's shell inherits it, and a harness run there must not open the running app's data.
+    const { outsideEnv } = await import("../outside-env.mjs");
+    const appEnv = { ADO_PR_OPS_DB_PATH: "live.db", ado_pr_ops_jarvis_dir: "live", DEVIS_X: "1", ELECTRON_RUN_AS_NODE: "1" };
+    assert.deepEqual(outsideEnv({ ...appEnv, PATH: "p", TOOL_SEARCH: "true", UNSET: undefined }), { PATH: "p", TOOL_SEARCH: "true" });
+    const source = readFileSync(new URL("../src/copilot-runtime.mts", import.meta.url), "utf8");
+    assert.match(source, /const env = \{ \.\.\.outsideEnv\(\), \.\.\.runtime\.env \};/, "the runtime always starts on the outside environment");
+    assert.match(source, /RuntimeConnection\.forStdio\(\{ path: runtime\.command, args: runtime\.args, env \}\)/);
     console.log("copilot-runtime harness: ok");
 } finally {
     rmSync(root, { recursive: true, force: true });

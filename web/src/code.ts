@@ -16,13 +16,13 @@ if (!WORKER_ID.test(worker)) {
   root.innerHTML =
     `<div class="cw-gone"><div class="cw-state bad">` +
     `<p class="cw-state-title">This window needs a worker</p>` +
-    `<p class="cw-state-text">Open it from a task's View changes button.</p>` +
+    `<p class="cw-state-text">Open it from a domain's View changes button.</p>` +
     `</div></div>`;
 } else {
   mountWorkerChanges(root, {
     worker,
-    onTitle(name, task) {
-      const title = task ? `${name} \u00b7 ${task}` : name;
+    onTitle(name, domain) {
+      const title = domain ? `${name} \u00b7 ${domain}` : name;
       document.title = `${title} \u00b7 Changes`;
       if (titleEl) titleEl.textContent = title;
     },

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Failed builds on a task's PR, end to end: the app waits for the blocking builds to settle, the worker
+// Failed builds on a domain's PR, end to end: the app waits for the blocking builds to settle, the worker
 // reviews the failures in a read-only turn and proposes a fix or a rerun per build, the user accepts, then
 // the app reruns, or the worker fixes and pushes. Azure DevOps, git and the worker's turns are fakes.
 
@@ -177,7 +177,7 @@ const finishTurn = async (how = "done") => {
     await sleep(30);
 };
 
-// ---- a task, its worker and its PR ----------------------------------------------------------------------
+// ---- a domain, its worker and its PR ----------------------------------------------------------------------
 
 const snapshot = (prId, over = {}) => ({
     project: "Azure AppConfig",
@@ -200,23 +200,23 @@ const snapshot = (prId, over = {}) => ({
     ...over,
 });
 
-const { task } = await store.createTask({ title: "Ship the cache" });
-await store.upsertTaskPr(task.id, "msazure", 1234, "user", snapshot(1234));
-await store.insertWorker({ sessionId: "w1", taskId: task.id, label: "W1", cwd: root, model: null, state: "idle", summary: "" });
-// Someone else's PR on the same task: its builds aren't the user's to fix.
-await store.upsertTaskPr(task.id, "msazure", 99, "user", snapshot(99, { authorId: "someone", author: "Someone" }));
-// A worker on another task, who has nothing to do with PR 1234.
-const { task: other } = await store.createTask({ title: "Other work" });
-await store.insertWorker({ sessionId: "w2", taskId: other.id, label: "W2", cwd: root, model: null, state: "idle", summary: "" });
+const { domain } = await store.createDomain({ title: "Ship the cache" });
+await store.upsertDomainPr(domain.id, "msazure", 1234, "user", snapshot(1234));
+await store.insertWorker({ sessionId: "w1", domainId: domain.id, label: "W1", cwd: root, model: null, state: "idle", summary: "" });
+// Someone else's PR on the same domain: its builds aren't the user's to fix.
+await store.upsertDomainPr(domain.id, "msazure", 99, "user", snapshot(99, { authorId: "someone", author: "Someone" }));
+// A worker on another domain, who has nothing to do with PR 1234.
+const { domain: other } = await store.createDomain({ title: "Other work" });
+await store.insertWorker({ sessionId: "w2", domainId: other.id, label: "W2", cwd: root, model: null, state: "idle", summary: "" });
 
-const tool = pb.taskPrBuildsTool();
-assert.equal(tool.name, "task_pr_builds");
+const tool = pb.domainPrBuildsTool();
+assert.equal(tool.name, "domain_pr_builds");
 const call = (args, sessionId = "w1") => tool.handler({ prId: 1234, ...args }, { sessionId });
 const propose = (items, summary) => call({ action: "propose", items, summary });
-const ids = { id: task.id, org: "msazure", prId: 1234 };
-const view = async () => (await pb.prBuildsView(task.id)).prs.find((p) => p.prId === 1234);
-const summary = async () => (await pb.prBuildSummaries([task.id])).get(task.id)?.find((s) => s.prId === 1234) ?? null;
-const ciNeeds = async () => [...needs.needKeys((await today.todaySnapshot()).tasks)].filter((k) => k.startsWith("need:ci:"));
+const ids = { id: domain.id, org: "msazure", prId: 1234 };
+const view = async () => (await pb.prBuildsView(domain.id)).prs.find((p) => p.prId === 1234);
+const summary = async () => (await pb.prBuildSummaries([domain.id])).get(domain.id)?.find((s) => s.prId === 1234) ?? null;
+const ciNeeds = async () => [...needs.needKeys((await today.todaySnapshot()).domains)].filter((k) => k.startsWith("need:ci:"));
 const full = (sha) => `${sha}${"0".repeat(33)}`.slice(0, 40);
 
 // ---- 2. green builds -------------------------------------------------------------------------------------
@@ -224,18 +224,18 @@ const full = (sha) => `${sha}${"0".repeat(33)}`.slice(0, 40);
 let v = await view();
 assert.equal(v.state, "watching");
 assert.deepEqual([v.failures, v.pending, v.proposal, v.apply, v.handled, v.reviews], [[], [], null, null, false, 0]);
-assert.deepEqual((await pb.prBuildsView(task.id)).prs.map((p) => p.prId), [1234], "only the user's own PRs");
-assert.equal((await pb.prBuildsView(task.id)).auto, true, "automatic reviews are on by default");
+assert.deepEqual((await pb.prBuildsView(domain.id)).prs.map((p) => p.prId), [1234], "only the user's own PRs");
+assert.equal((await pb.prBuildsView(domain.id)).auto, true, "automatic reviews are on by default");
 await pb.prBuildsTick();
 v = await view();
 assert.deepEqual([v.state, v.commit], ["watching", "aaa1111"]);
 assert.equal(await summary(), null, "green builds show nothing");
 assert.deepEqual(await ciNeeds(), []);
-await assert.rejects(pb.auditPrBuildsNow({ id: task.id, org: "msazure", prId: 99 }), /Only open pull requests you opened are watched/);
+await assert.rejects(pb.auditPrBuildsNow({ id: domain.id, org: "msazure", prId: 99 }), /Only open pull requests you opened are watched/);
 await assert.rejects(pb.acceptPrBuilds({ ...ids, decisions: [] }), /isn't waiting on you/);
 assert.equal(await call({ action: "builds" }), "No blocking builds have failed on !1234's newest commit.");
 assert.match(await call({ action: "propose", items: [] }), /^You propose only when the app asks you/);
-assert.match(await call({ action: "builds" }, "w2"), /!1234 isn't linked to this task/, "another task's worker");
+assert.match(await call({ action: "builds" }, "w2"), /!1234 isn't linked to this domain/, "another domain's worker");
 assert.match(await call({ action: "builds" }, "nobody"), /not one of the Workspace's workers/);
 assert.match(await call({ action: "builds", prId: 0 }), /Pass prId/);
 assert.equal(await call({ action: "nope" }), "Use action builds, propose, check or done.");
@@ -302,7 +302,7 @@ const options = [
     { id: "b", label: "Bigger", plan: "Rewrite the loader." },
 ];
 
-assert.equal(await propose([fixItem(), rerunItem()]), "Call task_pr_builds with action builds and prId 1234 first.");
+assert.equal(await propose([fixItem(), rerunItem()]), "Call domain_pr_builds with action builds and prId 1234 first.");
 let text = await call({ action: "builds" });
 assert.match(
     text,
@@ -334,7 +334,7 @@ assert.equal(
         ],
         "One real break, one flaky agent.",
     ),
-    "Saved. The user reviews it in the task's Pull requests tab; nothing is rerun or changed until they accept. End your turn now with one line.",
+    "Saved. The user reviews it in the domain's Pull requests tab; nothing is rerun or changed until they accept. End your turn now with one line.",
 );
 assert.match(await propose([fixItem(), rerunItem()]), /^You propose only when the app asks you/, "one proposal per review");
 await finishTurn();
@@ -355,10 +355,10 @@ assert.deepEqual(
     { state: s.state, attention: s.attention, items: s.items, fix: s.fix, rerun: s.rerun, unclear: s.unclear, failed: s.failed, worker: s.worker, at: s.at },
     { state: "awaiting", attention: "proposal", items: 2, fix: 1, rerun: 1, unclear: 0, failed: 2, worker: "W1", at: proposal.at },
 );
-const todayTask = (await today.todaySnapshot()).tasks.find((t) => t.id === task.id);
-assert.equal(todayTask.prBuilds.length, 1, "Today carries the review");
-assert.equal(needs.prBuildNeedKey(task.id, s), `need:ci:${task.id}:msazure:1234:${proposal.at}`);
-assert.deepEqual(await ciNeeds(), [needs.prBuildNeedKey(task.id, s)], "Needs you shows it");
+const todayDomain = (await today.todaySnapshot()).domains.find((t) => t.id === domain.id);
+assert.equal(todayDomain.prBuilds.length, 1, "Today carries the review");
+assert.equal(needs.prBuildNeedKey(domain.id, s), `need:ci:${domain.id}:msazure:1234:${proposal.at}`);
+assert.deepEqual(await ciNeeds(), [needs.prBuildNeedKey(domain.id, s)], "Needs you shows it");
 await pb.prBuildsTick();
 assert.equal((await view()).state, "awaiting", "a tick with nothing new leaves it be");
 
@@ -443,7 +443,7 @@ assert.deepEqual(
 );
 s = await summary();
 assert.deepEqual([s.state, s.attention, s.at], ["failed", "error", new Date(clock).toISOString()]);
-assert.deepEqual(await ciNeeds(), [needs.prBuildNeedKey(task.id, s)]);
+assert.deepEqual(await ciNeeds(), [needs.prBuildNeedKey(domain.id, s)]);
 
 // The user asks for another look: past the cap, and the prompt says builds were rerun already.
 let turn = await reviewNow("the review the user asked for");
@@ -505,14 +505,14 @@ assert.equal(
     await call({ action: "check", commit: "bbb3333" }),
     "Outside the approved files: src/other.ts. Undo those changes, or stop and call done with outcome blocked and say why they're needed.",
 );
-assert.match(await call({ action: "check", commit: "bbb2222" }, "w2"), /isn't linked to this task/);
+assert.match(await call({ action: "check", commit: "bbb2222" }, "w2"), /isn't linked to this domain/);
 assert.equal(await call({ action: "done", commit: "bbb2222" }), "Pass outcome applied (with the commit) or blocked (with a note).");
 assert.equal(await call({ action: "done", outcome: "applied", commit: "bbb2222" }), 'Recorded. The push reruns the builds, and the app queued "Integration". Done.');
 assert.deepEqual(requeued, ["ev-2", "ev-3", "ev-2"], "only the manual build: the push reruns the rest");
 v = await view();
 assert.deepEqual([v.state, v.apply, v.proposal, v.note], ["watching", null, null, null]);
 assert.match(await call({ action: "done", outcome: "applied", commit: "bbb2222" }), /There are no approved build fixes for !1234 to report on/, "reported once");
-const events = (await store.listEvents({ taskId: task.id })).filter((e) => e.kind === "task.prBuilds").map((e) => e.text);
+const events = (await store.listEvents({ domainId: domain.id })).filter((e) => e.kind === "domain.prBuilds").map((e) => e.text);
 for (const re of [
     /^W1 proposed how to handle 2 failed builds on !1234/,
     /^Reran 2 failed builds on !1234/,
@@ -525,7 +525,7 @@ for (const re of [
 // ---- 7. the push: a new commit starts over; a fix outside the approved files stays in front of the user --------
 
 advance(5);
-await store.upsertTaskPr(task.id, "msazure", 1234, "user", snapshot(1234, { sourceCommit: "bbb2222" }));
+await store.upsertDomainPr(domain.id, "msazure", 1234, "user", snapshot(1234, { sourceCommit: "bbb2222" }));
 onCommit("bbb2222", "running", 600);
 await pb.prBuildsTick();
 v = await view();
@@ -575,7 +575,7 @@ const bothFixes = [
     { evaluationId: "ev-3", action: "fix" },
 ];
 const settled = (state, what) => until(async () => (await view()).state === state, what);
-const buildEvents = async () => (await store.listEvents({ taskId: task.id, kinds: ["task.prBuilds"], limit: 500 })).map((e) => e.text);
+const buildEvents = async () => (await store.listEvents({ domainId: domain.id, kinds: ["domain.prBuilds"], limit: 500 })).map((e) => e.text);
 
 advance(5);
 setEval(3, { status: "rejected" });
@@ -681,9 +681,9 @@ assert.equal(v.proposal.id, proposal.id, "the same proposal, less what passed");
 assert.deepEqual([v.proposal.items.map((i) => i.evaluationId), v.proposal.fingerprint], [["ev-1"], "ev-1:601"]);
 s = await summary();
 assert.deepEqual([s.attention, s.items, s.fix, s.rerun], ["proposal", 1, 1, 0]);
-assert.deepEqual(await ciNeeds(), [needs.prBuildNeedKey(task.id, s)]);
+assert.deepEqual(await ciNeeds(), [needs.prBuildNeedKey(domain.id, s)]);
 advance(5);
-await store.upsertTaskPr(task.id, "msazure", 1234, "user", snapshot(1234, { sourceCommit: "ccc3333" }));
+await store.upsertDomainPr(domain.id, "msazure", 1234, "user", snapshot(1234, { sourceCommit: "ccc3333" }));
 onCommit("ccc3333", "running", 700);
 await pb.prBuildsTick();
 v = await view();
@@ -700,7 +700,7 @@ await pb.prBuildsTick();
 assert.equal(turns.length, 11, "no review on its own");
 v = await view();
 assert.deepEqual([v.state, v.note, v.handled], ["failed", null, false]);
-assert.equal((await pb.prBuildsView(task.id)).auto, false);
+assert.equal((await pb.prBuildsView(domain.id)).auto, false);
 s = await summary();
 assert.deepEqual([s.state, s.attention, s.failed], ["failed", null, 1]);
 assert.deepEqual(await ciNeeds(), [], "a failure the user can see isn't a need");
@@ -731,36 +731,36 @@ assert.deepEqual([v.state, v.handled, v.proposal], ["failed", true, null]);
 await pb.prBuildsTick();
 assert.equal(turns.length, 12, "a dismissed failure isn't reviewed again");
 
-// ---- 11. a new task: no worker yet, then one; bad input; closing and removing tasks --------------------------
+// ---- 11. a new domain: no worker yet, then one; bad input; closing and removing domains --------------------------
 
-const { task: fresh } = await store.createTask({ title: "Fresh work" });
-await store.upsertTaskPr(fresh.id, "msazure", 1300, "user", snapshot(1300, { sourceCommit: "ccc3333", sourceRef: "kjeong/fresh", title: "Fresh change" }));
+const { domain: fresh } = await store.createDomain({ title: "Fresh work" });
+await store.upsertDomainPr(fresh.id, "msazure", 1300, "user", snapshot(1300, { sourceCommit: "ccc3333", sourceRef: "kjeong/fresh", title: "Fresh change" }));
 const freshIds = { id: fresh.id, org: "msazure", prId: 1300 };
 const freshView = async () => (await pb.prBuildsView(fresh.id)).prs.find((p) => p.prId === 1300);
-await assert.rejects(pb.auditPrBuildsNow(freshIds), fails(409, /^Start a worker on this task first\.$/));
-await store.insertWorker({ sessionId: "w3", taskId: fresh.id, label: "W3", cwd: root, model: null, state: "idle", summary: "" });
-turn = await reviewNow("the new task's first review", freshIds);
+await assert.rejects(pb.auditPrBuildsNow(freshIds), fails(409, /^Start a worker on this domain first\.$/));
+await store.insertWorker({ sessionId: "w3", domainId: fresh.id, label: "W3", cwd: root, model: null, state: "idle", summary: "" });
+turn = await reviewNow("the new domain's first review", freshIds);
 assert.equal(turn.sessionId, "w3");
 assert.match(turn.prompt, /^1 blocking build failed on your pull request !1300 \(Fresh change\)/);
 assert.match(turn.prompt, /the PR's branch is kjeong\/fresh/);
-assert.match(await call({ action: "builds", prId: 1300 }), /!1300 isn't linked to this task/, "W1 isn't on that task");
+assert.match(await call({ action: "builds", prId: 1300 }), /!1300 isn't linked to this domain/, "W1 isn't on that domain");
 await finishTurn("stopped");
-await until(async () => (await freshView()).state === "error", "the new task's review to stop");
+await until(async () => (await freshView()).state === "error", "the new domain's review to stop");
 assert.equal((await freshView()).note, "W3 was stopped before it proposed anything.");
 await assert.rejects(pb.auditPrBuildsNow({ ...freshIds, prId: 4242 }), fails(404, /No builds are being watched on that pull request/));
 await assert.rejects(pb.auditPrBuildsNow({ id: fresh.id, prId: 1300 }), /Say which pull request \(org and prId\)/);
-await assert.rejects(pb.auditPrBuildsNow({ ...freshIds, id: "nope" }), fails(404, /Task not found/));
-await store.updateTask(fresh.id, { status: "done" });
-await assert.rejects(pb.auditPrBuildsNow(freshIds), fails(409, /The task is closed/));
+await assert.rejects(pb.auditPrBuildsNow({ ...freshIds, id: "nope" }), fails(404, /Domain not found/));
+await store.updateDomain(fresh.id, { status: "done" });
+await assert.rejects(pb.auditPrBuildsNow(freshIds), fails(409, /The domain is closed/));
 assert.equal((await pb.prBuildSummaries([fresh.id])).get(fresh.id)?.[0]?.attention, "error");
 await pb.prBuildsTick();
-assert.equal((await pb.prBuildSummaries([fresh.id])).get(fresh.id), undefined, "a closed task asks for nothing");
+assert.equal((await pb.prBuildSummaries([fresh.id])).get(fresh.id), undefined, "a closed domain asks for nothing");
 v = await freshView();
 assert.deepEqual([v.state, v.note], ["watching", null]);
 
 assert.equal((await summary()).state, "failed");
-await pb.retirePrBuilds(task.id);
-assert.equal(await summary(), null, "a removed task's build reviews go with it");
+await pb.retirePrBuilds(domain.id);
+assert.equal(await summary(), null, "a removed domain's build reviews go with it");
 assert.deepEqual([(await view()).state, (await view()).reviews], ["watching", 0]);
 
 pb.setPrBuildsRuntime(null);

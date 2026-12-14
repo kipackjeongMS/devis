@@ -956,7 +956,7 @@ export async function addMeetingTodo(id: unknown, index: unknown): Promise<Todo>
     const text = `${what.length > 340 ? `${what.slice(0, 339).trimEnd()}…` : what} (from ${subject})`;
     return addTodo(text, "you", {
         key: `meet:${key}:${i}`,
-        taskTitle: m.subject,
+        domainTitle: m.subject,
         who: "meeting",
         ...(m.chatLink ? { link: m.chatLink } : {}),
     });

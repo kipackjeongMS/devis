@@ -22,7 +22,7 @@ export interface AskFileInfo {
 }
 
 export interface AskQueueContext {
-  /** Artifacts use document selections rather than diff rows, and get their own queue per task and recipient. */
+  /** Artifacts use document selections rather than diff rows, and get their own queue per domain and recipient. */
   artifacts?: { jump(key: string, passage?: ArtifactPassage): void; settled(): void };
   root: HTMLElement;
   refreshBtn: HTMLElement;
@@ -33,7 +33,7 @@ export interface AskQueueContext {
   sessionId: string;
   name(): string;
   busy(): boolean;
-  taskId(): string | undefined;
+  domainId(): string | undefined;
   modeLabel(): string;
   multiRepo(): boolean;
   /** False once the worker is removed; asks can't be sent then. */
@@ -284,7 +284,7 @@ async function call<T>(url: string, init: RequestInit = {}): Promise<T> {
 const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 export function mountAskQueue(ctx: AskQueueContext): AskQueue {
-  const storeKey = ctx.artifacts ? `devis.artifactAsks.${ctx.taskId()}.${ctx.sessionId}` : `devis.askQueue.${ctx.sessionId}`;
+  const storeKey = ctx.artifacts ? `devis.artifactAsks.${ctx.domainId()}.${ctx.sessionId}` : `devis.askQueue.${ctx.sessionId}`;
   const st = load();
   if (innerWidth < WIDE) st.qopen = false;
 
@@ -323,7 +323,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   let pollTimer: number | undefined;
   const idleSince = new Map<string, number>();
   const seenAt = new Map<string, number>();
-  let lastTaskId = ctx.taskId();
+  let lastDomainId = ctx.domainId();
   const htmlCache = new WeakMap<Element, string>();
 
   // ---- DOM ----
@@ -1156,7 +1156,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   function jump(t: Target | null, fileKey?: string): void {
     if (ctx.artifacts) {
       const file = fileKey ?? (t && targetFiles(t)[0]?.key);
-      if (!file || !ctx.fileByKey(file)) return announce("That artifact is no longer in this task.");
+      if (!file || !ctx.fileByKey(file)) return announce("That artifact is no longer in this domain.");
       if (innerWidth < WIDE && st.qopen) setOpen(false);
       return ctx.artifacts.jump(file, t?.kind === "passage" ? t : undefined);
     }
@@ -1432,11 +1432,11 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
   }
 
   function openChat(): void {
-    const taskId = ctx.taskId();
-    if (!taskId) return;
+    const domainId = ctx.domainId();
+    if (!domainId) return;
     try {
       const ch = new BroadcastChannel("devis-code");
-      ch.postMessage({ type: "open-worker", taskId, sessionId: ctx.sessionId });
+      ch.postMessage({ type: "open-worker", domainId, sessionId: ctx.sessionId });
       ch.close();
     } catch {
       // No BroadcastChannel. Nothing else to reach the main window with.
@@ -1548,7 +1548,7 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
     }
     const foot =
       (b.status === "lost" ? `<button type="button" class="btn sm" data-q="requeue" data-f="requeue:${b.id}">${icon("queue")}<span>Put back in queue</span></button>` : "") +
-      (ctx.taskId() ? `<button type="button" class="btn sm ghost" data-q="chat" data-f="chat:${b.id}">${icon("chat")}<span>Open in worker chat</span></button>` : "") +
+      (ctx.domainId() ? `<button type="button" class="btn sm ghost" data-q="chat" data-f="chat:${b.id}">${icon("chat")}<span>Open in worker chat</span></button>` : "") +
       (!pending ? `<button type="button" class="btn sm ghost" data-q="dismiss" data-f="dismiss:${b.id}">Dismiss</button>` : "");
     return (
       `<details class="cw-sb" data-b="${b.id}"${openSent.has(b.id) ? " open" : ""}>` +
@@ -1825,9 +1825,9 @@ export function mountAskQueue(ctx: AskQueueContext): AskQueue {
         closeMenu(false);
         closePopover(false);
       }
-      const tid = ctx.taskId();
-      if (tid !== lastTaskId) {
-        lastTaskId = tid;
+      const tid = ctx.domainId();
+      if (tid !== lastDomainId) {
+        lastDomainId = tid;
         render();
       } else {
         renderNote();

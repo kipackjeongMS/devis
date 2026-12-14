@@ -43,9 +43,9 @@ export interface ChainNode {
   params?: Record<string, string>;
   /** Branches for the YAML's repository resources, by alias. Absent when each uses the ref in the YAML. */
   repoBranches?: Record<string, string>;
-  /** Build this PR's source branch, read when the block queues (a task's validation chain). */
+  /** Build this PR's source branch, read when the block queues (a domain's validation chain). */
   branchFrom?: PrRef;
-  /** Build the branch of whoever runs the chain (a worker's, or the PR it ran for). Only a task's chain has a runner. */
+  /** Build the branch of whoever runs the chain (a worker's, or the PR it ran for). Only a domain's chain has a runner. */
   followRunner?: true;
 }
 
@@ -228,10 +228,10 @@ export interface ChainSummary {
   nodeCount: number;
   updatedAt: string;
   lastRun: { runId: string; status: RunStatus; createdAt: string; finishedAt?: string | null } | null;
-  /** Runs going now; a task's chain can have several. */
+  /** Runs going now; a domain's chain can have several. */
   activeRuns?: number;
-  /** The Jarvis task whose validation this chain is; null for the user's own chains. */
-  owner?: { taskId: string; title: string; status: string } | null;
+  /** The Jarvis domain whose validation this chain is; null for the user's own chains. */
+  owner?: { domainId: string; title: string; status: string } | null;
 }
 
 export interface View {

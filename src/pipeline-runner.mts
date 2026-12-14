@@ -284,7 +284,7 @@ class RunnerError extends Error {}
 // was for, or the runner's checked-out branch in the repository the pipeline builds.
 async function runnerBranch(ado: PipelineAdo, n: ChainNode, target: RunTarget | null): Promise<string> {
     if (!target) {
-        throw new RunnerError(`"${n.name}" builds the branch of whoever runs the chain, but this run has no runner. Run the chain again from its task.`);
+        throw new RunnerError(`"${n.name}" builds the branch of whoever runs the chain, but this run has no runner. Run the chain again from its domain.`);
     }
     const definition = await ado.getDefinition(n.org, n.project, n.definitionId);
     const repo = definition.repository;

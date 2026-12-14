@@ -1,4 +1,4 @@
-// /api/jarvis/*: the Today dashboard, its tasks and workers, history, and the Lead.
+// /api/jarvis/*: the Today dashboard, its domains and workers, history, and the Lead.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { BodyTooLargeError, readBody, sendJson } from "./http.mjs";
@@ -13,7 +13,7 @@ import {
     artifactsDir,
     asJarvisId,
     deleteArtifact,
-    getTask,
+    getDomain,
     isRemoving,
     listArtifacts,
     listEvents,
@@ -21,12 +21,12 @@ import {
     listWorkers,
     listWorktrees,
     readArtifact,
-    updateTask,
+    updateDomain,
     writeArtifact,
 } from "./jarvis-store.mjs";
 import { listProjects, listRepositories } from "./ado.mjs";
 import { codebaseDir, codebaseStatus, syncCodebase, worktreeChanges, type WorktreeChanges } from "./jarvis-codebase.mjs";
-import { createTaskFromInput, previewWorkItem, refreshTaskWorkItems, rememberedPrList, rememberedPrs, startOfToday, startTaskFromTodos, suggestWorkItems, todaySnapshot } from "./jarvis-today.mjs";
+import { createDomainFromInput, previewWorkItem, refreshDomainWorkItems, rememberedPrList, rememberedPrs, startOfToday, startDomainFromTodos, suggestWorkItems, todaySnapshot } from "./jarvis-today.mjs";
 import { settlePrTodosNow } from "./todo-prs.mjs";
 import {
     askWorkerAside,
@@ -39,14 +39,14 @@ import {
     openWorkerIde,
     openWorkerTerminal,
     removeQueuedMessage,
-    removeTask,
+    removeDomain,
     removeWorker,
     resumeRemovals,
     runWorkerCommand,
     sendQueuedNow,
     setWorkerModel,
     setWorkerApprovals,
-    startDevisTask,
+    startDevisDomain,
     startWorker,
     stopWorker,
     workerTranscript,
@@ -70,7 +70,7 @@ import {
 import { postStatus } from "./jarvis-status.mjs";
 import { listWorkerChanges, workerFileDiff } from "./worker-changes.mjs";
 import { ensureOverviewRunner, overviewState, refreshOverview } from "./jarvis-overview.mjs";
-import { ensurePrsRunner, linkFromUser, taskPrsView, unlinkPr } from "./jarvis-prs.mjs";
+import { ensurePrsRunner, linkFromUser, domainPrsView, unlinkPr } from "./jarvis-prs.mjs";
 import { addTodo, clearDoneTodos, deleteTodo, getQuickNote, listTodos, moveTodo, saveQuickNote, settleNeedTodos, updateTodo } from "./jarvis-notes.mjs";
 import { needKeys } from "./jarvis-needs.mjs";
 import { openFolder, revealFile } from "./open-folder.mjs";
@@ -125,8 +125,8 @@ import {
     setPrCommentsAuto,
 } from "./jarvis-pr-comments.mjs";
 import { acceptPrBuilds, auditPrBuildsNow, dismissPrBuilds, prBuildsView } from "./jarvis-pr-builds.mjs";
-import { devisBanner, devisOverview, dismissShip, markUndo, saveDevisSettings, shipNow, undoTask } from "./devis-self.mjs";
-import { checkForUpdates, dismissUpdate, installUpdate, releaseTask, saveUpdateSettings, updateBanner, updatesStatus } from "./updates.mjs";
+import { devisBanner, devisOverview, dismissShip, markUndo, saveDevisSettings, shipNow, undoDomain } from "./devis-self.mjs";
+import { checkForUpdates, dismissUpdate, installUpdate, releaseDomain, saveUpdateSettings, updateBanner, updatesStatus } from "./updates.mjs";
 
 function since(value: string | null): string {
     const t = Date.parse(value || "");
@@ -144,7 +144,7 @@ async function todayAsks(): Promise<CommsAsk[] | null> {
     }
 }
 
-function requireId(value: unknown, what = "task"): string {
+function requireId(value: unknown, what = "domain"): string {
     const id = asJarvisId(value);
     if (!id) throw new JarvisError(`Unknown ${what}.`, 404);
     return id;
@@ -213,7 +213,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
                 ...(s360?.digest.enabled ? [] : (["s360"] as const)),
             ];
             const s360Open = (s360?.open || []).map((key) => ({ key }));
-            await settleNeedTodos(needKeys(snapshot.tasks, comms || [], needs || [], s360Open), skip);
+            await settleNeedTodos(needKeys(snapshot.domains, comms || [], needs || [], s360Open), skip);
             // A PR's to-do ticks itself once the PR closes; ADO may be asked, so the next poll shows it.
             void settlePrTodosNow(rememberedPrList()).catch((error: Error) => console.warn(`[jarvis] PR to-dos not settled: ${error.message}`));
             const todos = await listTodos();
@@ -288,12 +288,12 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         }
 
         // ---- the user's notes: to-dos and the quick note ----
-        // With the tasks started from them, so the to-dos window can name each one without Today's poll.
+        // With the domains started from them, so the to-dos window can name each one without Today's poll.
         if (p === "/api/jarvis/todos" && get) {
             const todos = await listTodos();
-            const ids = [...new Set(todos.flatMap((t) => (t.taskId ? [t.taskId] : [])))];
-            const tasks = (await Promise.all(ids.map((id) => getTask(id)))).flatMap((t) => (t ? [{ id: t.id, title: t.title, status: t.status }] : []));
-            return sendJson(res, 200, { todos, tasks });
+            const ids = [...new Set(todos.flatMap((t) => (t.domainId ? [t.domainId] : [])))];
+            const domains = (await Promise.all(ids.map((id) => getDomain(id)))).flatMap((t) => (t ? [{ id: t.id, title: t.title, status: t.status }] : []));
+            return sendJson(res, 200, { todos, domains });
         }
         if (p === "/api/jarvis/todos" && post) {
             const b = await readBody(req);
@@ -305,11 +305,11 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
             await updateTodo(b?.id, { text: b?.text, done: b?.done, due: b?.due, priority: b?.priority });
             return sendJson(res, 200, { todos: await listTodos() });
         }
-        // Start one task from to-dos, with a worker for each group of them.
+        // Start one domain from to-dos, with a worker for each group of them.
         if (p === "/api/jarvis/todos/start" && post) {
             const b = await readBody(req);
             const cfg = await readConfig();
-            return sendJson(res, 200, await startTaskFromTodos(b || {}, cfg.organizations, { taskRoot: cfg.taskRoot }));
+            return sendJson(res, 200, await startDomainFromTodos(b || {}, cfg.organizations, { domainRoot: cfg.domainRoot }));
         }
         if (p === "/api/jarvis/todos/delete" && post) {
             const b = await readBody(req);
@@ -342,22 +342,22 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         }
         if (p === "/api/jarvis/status" && post) {
             const b = await readBody(req);
-            return sendJson(res, 200, await postStatus({ taskId: b?.taskId, text: b?.text, author: "you" }));
+            return sendJson(res, 200, await postStatus({ domainId: b?.domainId, text: b?.text, author: "you" }));
         }
-        // A task's whole timeline, newest first, a page at a time.
+        // A domain's whole timeline, newest first, a page at a time.
         if (p === "/api/jarvis/statuses" && get) {
             const id = requireId(q.get("id"));
-            if (!(await getTask(id))) throw new JarvisError("Task not found.", 404);
+            if (!(await getDomain(id))) throw new JarvisError("Domain not found.", 404);
             const limit = Math.max(1, Math.min(Math.floor(Number(q.get("limit")) || 200), 500));
             const before = Math.floor(Number(q.get("before"))) || undefined;
-            const page = await listStatuses({ taskId: id, before, limit: limit + 1 });
+            const page = await listStatuses({ domainId: id, before, limit: limit + 1 });
             return sendJson(res, 200, { statuses: page.slice(0, limit), hasMore: page.length > limit });
         }
         if (p === "/api/jarvis/overview/refresh" && post) {
             return sendJson(res, 200, { overview: await refreshOverview() });
         }
         if (p === "/api/jarvis/refresh" && post) {
-            return sendJson(res, 200, { errors: await refreshTaskWorkItems() });
+            return sendJson(res, 200, { errors: await refreshDomainWorkItems() });
         }
         if (p === "/api/jarvis/history" && get) {
             const days = Math.max(1, Math.min(Math.floor(Number(q.get("days")) || 7), 90));
@@ -366,11 +366,11 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
             return sendJson(res, 200, { events: await listEvents({ since: from.toISOString(), limit: 1000 }) });
         }
 
-        // ---- tasks ----
-        if (p === "/api/jarvis/tasks" && post) {
+        // ---- domains ----
+        if (p === "/api/jarvis/domains" && post) {
             const b = await readBody(req);
             const cfg = await readConfig();
-            return sendJson(res, 200, await createTaskFromInput(b || {}, cfg.organizations, { taskRoot: cfg.taskRoot, requireFolder: true }));
+            return sendJson(res, 200, await createDomainFromInput(b || {}, cfg.organizations, { domainRoot: cfg.domainRoot, requireFolder: true }));
         }
         if (p === "/api/jarvis/workitem" && get) {
             const cfg = await readConfig();
@@ -379,46 +379,46 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/workitems" && get) {
             return sendJson(res, 200, await suggestWorkItems(q.get("q") || "", await readConfig()));
         }
-        if (p === "/api/jarvis/tasks/update" && post) {
+        if (p === "/api/jarvis/domains/update" && post) {
             const b = await readBody(req);
             const status = b?.status === "done" || b?.status === "open" ? b.status : undefined;
             const title = typeof b?.title === "string" ? b.title : undefined;
             const description = typeof b?.description === "string" ? b.description : undefined;
-            return sendJson(res, 200, { task: await updateTask(requireId(b?.id), { status, title, description }) });
+            return sendJson(res, 200, { domain: await updateDomain(requireId(b?.id), { status, title, description }) });
         }
-        // What removing a task or worker would lose: uncommitted changes and unpushed commits in its worktrees.
-        if (p === "/api/jarvis/tasks/changes" && get) {
+        // What removing a domain or worker would lose: uncommitted changes and unpushed commits in its worktrees.
+        if (p === "/api/jarvis/domains/changes" && get) {
             const sessionId = asJarvisId(q.get("sessionId"));
-            const worktrees = sessionId ? await listWorktrees({ sessionId }) : await listWorktrees({ taskId: requireId(q.get("id")) });
+            const worktrees = sessionId ? await listWorktrees({ sessionId }) : await listWorktrees({ domainId: requireId(q.get("id")) });
             const changes = await Promise.all(worktrees.map((w) => worktreeChanges(w).catch(() => null)));
             return sendJson(res, 200, {
                 worktrees: worktrees.length,
                 changes: changes.filter((c): c is WorktreeChanges => !!c && (c.uncommitted > 0 || c.unpushed > 0)),
             });
         }
-        if (p === "/api/jarvis/tasks/delete" && post) {
+        if (p === "/api/jarvis/domains/delete" && post) {
             const b = await readBody(req);
-            return sendJson(res, 200, { ok: true, ...(await removeTask(b?.id)) });
+            return sendJson(res, 200, { ok: true, ...(await removeDomain(b?.id)) });
         }
 
-        // ---- a task's pull requests ----
-        if (p === "/api/jarvis/task-prs" && get) {
-            return sendJson(res, 200, await taskPrsView(requireId(q.get("id")), { refresh: q.get("refresh") === "1" }));
+        // ---- a domain's pull requests ----
+        if (p === "/api/jarvis/domain-prs" && get) {
+            return sendJson(res, 200, await domainPrsView(requireId(q.get("id")), { refresh: q.get("refresh") === "1" }));
         }
-        if (p === "/api/jarvis/task-prs/link" && post) {
+        if (p === "/api/jarvis/domain-prs/link" && post) {
             const b = await readBody(req);
             const id = requireId(b?.id);
             const pr = await linkFromUser(id, b?.pr);
             // Read the new PR's checks and comments now, not at the next minute.
-            return sendJson(res, 200, { pr, ...(await taskPrsView(id, { refresh: true })) });
+            return sendJson(res, 200, { pr, ...(await domainPrsView(id, { refresh: true })) });
         }
-        if (p === "/api/jarvis/task-prs/unlink" && post) {
+        if (p === "/api/jarvis/domain-prs/unlink" && post) {
             const b = await readBody(req);
             await unlinkPr(requireId(b?.id), b?.org, b?.prId);
             return sendJson(res, 200, { ok: true });
         }
 
-        // ---- a task's validation chains ----
+        // ---- a domain's validation chains ----
         if (p === "/api/jarvis/validation" && get) {
             return sendJson(res, 200, await validationView(requireId(q.get("id"))));
         }
@@ -437,7 +437,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
                     await removeChain(id, b?.chainId);
                     return sendJson(res, 200, { ok: true });
                 case "run":
-                    // Runs you start from the task: `target` picks whose code chains that follow the runner build.
+                    // Runs you start from the domain: `target` picks whose code chains that follow the runner build.
                     return sendJson(res, 200, {
                         runs: await runChains(id, b?.chainIds ?? b?.chainId, { trigger: YOU_TRIGGER, target: await resolveTarget(id, b?.target) }),
                     });
@@ -477,7 +477,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
             }
         }
 
-        // ---- review comments on a task's PRs ----
+        // ---- review comments on a domain's PRs ----
         if (p === "/api/jarvis/pr-comments" && get) {
             return sendJson(res, 200, await prCommentsView(requireId(q.get("id"))));
         }
@@ -504,7 +504,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
             }
         }
 
-        // ---- failed builds on a task's PRs ----
+        // ---- failed builds on a domain's PRs ----
         if (p === "/api/jarvis/pr-builds" && get) {
             return sendJson(res, 200, await prBuildsView(requireId(q.get("id"))));
         }
@@ -528,15 +528,15 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/artifacts" && get) {
             const id = requireId(q.get("id"));
             const artifacts = await listArtifacts(id);
-            // The Artifacts window names its task in the title bar.
-            const title = (await getTask(id))?.title ?? "";
+            // The Artifacts window names its domain in the title bar.
+            const title = (await getDomain(id))?.title ?? "";
             const workers = (await listWorkers(id)).map(({ sessionId, label, state }) => ({ sessionId, label, busy: state === "working" || state === "needsInput" }));
             return sendJson(res, 200, { artifacts, dir: artifactsDir(id), title, workers });
         }
         if (p === "/api/jarvis/artifacts/open-folder" && post) {
             const b = await readBody(req);
             const id = requireId(b?.id);
-            if (!(await getTask(id))) throw new JarvisError("Task not found.", 404);
+            if (!(await getDomain(id))) throw new JarvisError("Domain not found.", 404);
             await openFolder(artifactsDir(id));
             return sendJson(res, 200, { ok: true });
         }
@@ -569,7 +569,7 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/recap" && post) {
             const b = await readBody(req);
             const id = requireId(b?.id);
-            if (await isRemoving(id)) throw new JarvisError("That task is being removed.", 409);
+            if (await isRemoving(id)) throw new JarvisError("That domain is being removed.", 409);
             if (!(await listWorkers(id)).length) throw new JarvisError("Start a worker first: a worker writes the recap.", 409);
             void writeRecap(id, "requested");
             return sendJson(res, 200, { ok: true });
@@ -587,9 +587,9 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/devis/undo" && post) {
             const b = await readBody(req);
             const n = Number(b?.n);
-            const { task, worker, workerError } = await startDevisTask(undoTask(n));
-            markUndo(n, task.id);
-            return sendJson(res, 200, { task, worker, workerError, devis: await devisOverview() });
+            const { domain, worker, workerError } = await startDevisDomain(undoDomain(n));
+            markUndo(n, domain.id);
+            return sendJson(res, 200, { domain, worker, workerError, devis: await devisOverview() });
         }
         if (p === "/api/jarvis/devis/dismiss" && post) {
             const b = await readBody(req);
@@ -624,15 +624,15 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         }
         if (p === "/api/jarvis/updates/bring-in" && post) {
             const b = await readBody(req);
-            const { task, worker, workerError } = await startDevisTask(releaseTask(b?.version));
-            return sendJson(res, 200, { task, worker, workerError, updates: await updatesStatus() });
+            const { domain, worker, workerError } = await startDevisDomain(releaseDomain(b?.version));
+            return sendJson(res, 200, { domain, worker, workerError, updates: await updatesStatus() });
         }
 
         // ---- workers ----
         if (p === "/api/jarvis/workers/start" && post) {
             const b = await readBody(req);
             return sendJson(res, 200, {
-                worker: await startWorker({ taskId: b?.taskId, cwd: b?.cwd, prompt: b?.prompt, model: b?.model, effort: b?.effort, approvals: b?.approvals }),
+                worker: await startWorker({ domainId: b?.domainId, cwd: b?.cwd, prompt: b?.prompt, model: b?.model, effort: b?.effort, approvals: b?.approvals }),
             });
         }
         if (p === "/api/jarvis/workers/draft" && post) {

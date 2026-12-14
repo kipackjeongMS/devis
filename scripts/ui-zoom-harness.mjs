@@ -47,7 +47,7 @@ assert.equal(titleBarHeight(2), 80);
 
 // ---- wiring -------------------------------------------------------------------------
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
-const [main, page, app, pane, css, nav, mermaid, lights, design, jarvis, task, pipelines] = await Promise.all([
+const [main, page, app, pane, css, nav, mermaid, lights, design, jarvis, domain, pipelines] = await Promise.all([
   read("../src/main.mts"),
   read("../web/src/uiZoom.ts"),
   read("../web/src/app.ts"),
@@ -58,7 +58,7 @@ const [main, page, app, pane, css, nav, mermaid, lights, design, jarvis, task, p
   read("../web/src/severityLights.ts"),
   read("../DESIGN.md"),
   read("../web/src/jarvis.ts"),
-  read("../web/src/jarvisTask.ts"),
+  read("../web/src/jarvisDomain.ts"),
   read("../web/src/pipelines.ts"),
 ]);
 
@@ -83,14 +83,14 @@ assert.match(app, /initUiZoom\(\);/);
 
 // No part of the page zooms itself any more.
 assert.equal(existsSync(new URL("../web/src/viewZoom.ts", import.meta.url)), false, "the per-view zoom is gone");
-for (const [name, text] of [["readingPane", pane], ["jarvis", jarvis], ["jarvisTask", task], ["pipelines", pipelines]]) {
+for (const [name, text] of [["readingPane", pane], ["jarvis", jarvis], ["jarvisDomain", domain], ["pipelines", pipelines]]) {
   assert.doesNotMatch(text, /zoomable\(|paneZoomCommand|viewZoom/, `${name} has no zoom keys of its own`);
 }
 assert.doesNotMatch(css, /--pane-zoom|data-zoom-view|--view-zoom|--view-base/);
-assert.match(css, /\.tm:not\(\.is-embedded\) > \* \{ zoom: 1\.125; \}/, "the task sheet reads a step larger");
+assert.match(css, /\.tm:not\(\.is-embedded\) > \* \{ zoom: 1\.125; \}/, "the domain sheet reads a step larger");
 assert.match(pane, /if \(solo \|\| feature === "pipelines" \|\| feature === "jarvis"\) return;/, "the hidden reading pane leaves Escape to Pipelines and the Workspace");
 
-// Client rects are visual px inside a CSS-zoomed subtree (the task sheet); layout and scroll offsets stay local px.
+// Client rects are visual px inside a CSS-zoomed subtree (the domain sheet); layout and scroll offsets stay local px.
 assert.match(nav, /scroller\.currentCSSZoom/, "section offsets convert rects to scroll space");
 assert.match(mermaid, /currentCSSZoom/, "diagram pan and wheel anchors convert client px");
 assert.match(lights, /host\.currentCSSZoom/, "the severity drawer converts its light's offset");

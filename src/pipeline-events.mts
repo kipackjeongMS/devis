@@ -1,4 +1,4 @@
-// What happens to pipeline chain runs, for anything that follows them (a Jarvis task's
+// What happens to pipeline chain runs, for anything that follows them (a Jarvis domain's
 // validation). The store and the runner say what happened; listeners never block them.
 
 export type PipelineEvent =

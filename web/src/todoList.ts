@@ -12,7 +12,7 @@ import { openActionDialog } from "./prActions.js";
 import { openContextMenu, menuPoint, type ContextMenuEntry } from "./contextMenu.js";
 import { openPrWindow } from "./prWindow.js";
 import { MODEL_FIELDS, chosenModel, wireModelFields } from "./modelFields.js";
-import { agoPhrase, taskFolderPreview, type Todo } from "./jarvisModel.js";
+import { agoPhrase, domainFolderPreview, type Todo } from "./jarvisModel.js";
 import { checkState, contextIsSelected, pruned, ranged, rowClick, toggled, toggledAll } from "./prSelectionModel.js";
 import {
   MAX_WORKERS,
@@ -48,11 +48,11 @@ export interface TodoListHost {
   reload(): void;
   /** Paint the host around the list; it renders the list too. */
   repaint(): void;
-  openTask(taskId: string): void;
+  openDomain(domainId: string): void;
   /** Show an S360 item (its key, without need:s360:) in the Workspace's S360 drawer. */
   openS360?(itemKey: string): void;
-  /** A task's title, while the task is still there. */
-  taskTitle(taskId: string): string | null;
+  /** A domain's title, while the domain is still there. */
+  domainTitle(domainId: string): string | null;
   view(): { filter: TodoFilter; query: string };
   setDone(done: boolean): void;
   /** Select mode turned on or off, for the host's toggle. */
@@ -98,12 +98,12 @@ export const s360ItemKey = (key: string): string => (/^need:s360:[0-9a-f]{16}$/.
 /** Where a to-do from Teams, a meeting, an email or S360 came from, as a link to it. */
 export function todoLinkHtml(src: NonNullable<Todo["source"]>): string {
   if (src.key.startsWith("need:s360:")) {
-    return `<a class="todo-src" data-key="src" href="${esc(src.link!)}" target="_blank" rel="noopener" title="Open the item in S360">${svg("shield")}<span>${esc(src.taskTitle || "S360")}${src.who ? ` · ${esc(src.who)}` : ""}</span></a>`;
+    return `<a class="todo-src" data-key="src" href="${esc(src.link!)}" target="_blank" rel="noopener" title="Open the item in S360">${svg("shield")}<span>${esc(src.domainTitle || "S360")}${src.who ? ` · ${esc(src.who)}` : ""}</span></a>`;
   }
   const mail = src.key.startsWith("need:mail:");
   const meet = src.key.startsWith("meet:");
   const title = mail ? "Open the email in Outlook" : meet ? "Open the meeting's chat in Teams" : src.key.startsWith("need:chat:") ? "Open the chat in Teams" : "Open the message in Teams";
-  return `<a class="todo-src" data-key="src" href="${esc(src.link!)}" target="_blank" rel="noopener" title="${title}">${svg(mail ? "mail" : meet ? "calendar" : "chat")}<span>${esc(src.taskTitle || (mail ? "Email" : "Teams"))}${src.who ? ` · ${esc(src.who)}` : ""}</span></a>`;
+  return `<a class="todo-src" data-key="src" href="${esc(src.link!)}" target="_blank" rel="noopener" title="${title}">${svg(mail ? "mail" : meet ? "calendar" : "chat")}<span>${esc(src.domainTitle || (mail ? "Email" : "Teams"))}${src.who ? ` · ${esc(src.who)}` : ""}</span></a>`;
 }
 
 // ---- preferences --------------------------------------------------------------------
@@ -358,23 +358,23 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
       );
     }
     const src = t.source;
-    const taskTitle = t.taskId && t.taskId !== src?.taskId ? host.taskTitle(t.taskId) : null;
-    if (taskTitle !== null) {
-      meta.push(`<button type="button" class="todo-chip todo-task" data-key="task" data-act="todo-task" title="Open ${esc(taskTitle)}, the task started from it">${svg("play")}<span>${esc(taskTitle)}</span></button>`);
+    const domainTitle = t.domainId && t.domainId !== src?.domainId ? host.domainTitle(t.domainId) : null;
+    if (domainTitle !== null) {
+      meta.push(`<button type="button" class="todo-chip todo-domain" data-key="domain" data-act="todo-domain" title="Open ${esc(domainTitle)}, the domain started from it">${svg("play")}<span>${esc(domainTitle)}</span></button>`);
     }
-    // From Needs you: the task it's about opens from here; one from Teams or email links to it. One
+    // From Needs you: the domain it's about opens from here; one from Teams or email links to it. One
     // from a PR opens the PR's window; one from S360 shows the item in the S360 drawer.
-    if (src?.taskId) {
+    if (src?.domainId) {
       meta.push(
-        `<button type="button" class="todo-src" data-key="src" data-act="todo-open-task" data-src-task="${esc(src.taskId)}" title="Open ${esc(src.taskTitle)}">${svg("checklist")}<span>${esc(src.taskTitle || "the task")}${src.who ? ` · ${esc(src.who)}` : ""}</span></button>`
+        `<button type="button" class="todo-src" data-key="src" data-act="todo-open-domain" data-src-domain="${esc(src.domainId)}" title="Open ${esc(src.domainTitle)}">${svg("checklist")}<span>${esc(src.domainTitle || "the domain")}${src.who ? ` · ${esc(src.who)}` : ""}</span></button>`
       );
     } else if (src?.pr) {
       meta.push(
-        `<button type="button" class="todo-src" data-key="src" data-act="todo-open-pr" title="Open PR ${src.pr.id} in its window">${svg("pullRequest")}<span>${esc(src.taskTitle || `PR ${src.pr.id}`)}${src.who ? ` · ${esc(src.who)}` : ""}</span></button>`
+        `<button type="button" class="todo-src" data-key="src" data-act="todo-open-pr" title="Open PR ${src.pr.id} in its window">${svg("pullRequest")}<span>${esc(src.domainTitle || `PR ${src.pr.id}`)}${src.who ? ` · ${esc(src.who)}` : ""}</span></button>`
       );
     } else if (src && host.openS360 && s360ItemKey(src.key)) {
       meta.push(
-        `<button type="button" class="todo-src" data-key="src" data-act="todo-open-s360" data-src-s360="${esc(s360ItemKey(src.key))}" title="Show the item in S360">${svg("shield")}<span>${esc(src.taskTitle || "S360")}${src.who ? ` · ${esc(src.who)}` : ""}</span></button>`
+        `<button type="button" class="todo-src" data-key="src" data-act="todo-open-s360" data-src-s360="${esc(s360ItemKey(src.key))}" title="Show the item in S360">${svg("shield")}<span>${esc(src.domainTitle || "S360")}${src.who ? ` · ${esc(src.who)}` : ""}</span></button>`
       );
     } else if (src?.link) meta.push(todoLinkHtml(src));
     const metaHtml = meta.length ? `<span class="todo-meta" data-key="meta">${meta.join("")}</span>` : "";
@@ -426,7 +426,7 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
         ${btn("todo-bulk-due", "calendar", "Due", "Set a due date", open.length > 0, ' aria-haspopup="menu"')}
         ${btn("todo-bulk-done", reopen ? "reset" : "check", reopen ? "Reopen" : "Check off", reopen ? "Reopen the selected to-dos" : "Check off the selected to-dos", n > 0)}
         ${btn("todo-bulk-delete", "trash", "Delete", "Delete the selected to-dos", n > 0)}
-        <button type="button" class="btn sm" data-key="todo-bulk-start" data-act="todo-bulk-start" title="Start one task from the selected to-dos"${open.length ? "" : " disabled"}>${svg("play")}<span>Start task${
+        <button type="button" class="btn sm" data-key="todo-bulk-start" data-act="todo-bulk-start" title="Start one domain from the selected to-dos"${open.length ? "" : " disabled"}>${svg("play")}<span>Start domain${
           open.length ? ` (${open.length})` : ""
         }</span></button>
       </div>`;
@@ -762,14 +762,14 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
     // The row under the pointer is one of several selected: the selection's own action leads.
     if (contextIsSelected(sel, String(t.id))) {
       const open = topPicks(list, selIds()).filter((x) => !x.done);
-      out.push({ label: `Start a task from ${plural(sel.size, "selected to-do")}…`, icon: "play", disabled: !open.length, run: () => openStart(open) });
+      out.push({ label: `Start a domain from ${plural(sel.size, "selected to-do")}…`, icon: "play", disabled: !open.length, run: () => openStart(open) });
     }
-    const taskTitle = t.taskId ? host.taskTitle(t.taskId) : null;
-    const openTask: ContextMenuEntry | null = taskTitle !== null ? { label: "Open its task", hint: taskTitle, icon: "checklist", run: () => host.openTask(t.taskId!) } : null;
+    const domainTitle = t.domainId ? host.domainTitle(t.domainId) : null;
+    const openDomain: ContextMenuEntry | null = domainTitle !== null ? { label: "Open its domain", hint: domainTitle, icon: "checklist", run: () => host.openDomain(t.domainId!) } : null;
     const fromSource = sourceEntries(t);
     if (t.done) {
       out.push({ label: "Reopen", icon: "reset", sepBefore: out.length > 0, run: () => toggle(t, false) });
-      if (openTask) out.push(openTask);
+      if (openDomain) out.push(openDomain);
       out.push(...fromSource);
       out.push({ label: "Delete", icon: "trash", danger: true, sepBefore: true, run: () => remove([t]) });
       return out;
@@ -780,9 +780,9 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
       { label: "Add a subtask", icon: "subtask", run: () => (selecting ? undefined : openSub(t)), disabled: selecting },
       { label: "Move up", icon: "up", hint: "Alt+↑", disabled: !canMove(list, t, "up"), run: () => move(t, "up") },
       { label: "Move down", icon: "down", hint: "Alt+↓", disabled: !canMove(list, t, "down"), run: () => move(t, "down") },
-      { label: "Start a task…", icon: "play", sepBefore: true, run: () => openStart([t]) }
+      { label: "Start a domain…", icon: "play", sepBefore: true, run: () => openStart([t]) }
     );
-    if (openTask) out.push(openTask);
+    if (openDomain) out.push(openDomain);
     out.push(...fromSource);
     const due = dueEntries([t]);
     due[0]!.sepBefore = true;
@@ -829,7 +829,7 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
     });
   }
 
-  // ---- starting a task ----------------------------------------------------------------
+  // ---- starting a domain ----------------------------------------------------------------
 
   function openStart(picked: Todo[]): void {
     const list = all();
@@ -858,20 +858,20 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
     const subNote = subs
       ? `<p class="pa-note">${one ? `Its ${plural(subs, "open subtask")} go${subs === 1 ? "es" : ""} with it.` : `Subtasks go with their to-do: ${plural(subs, "open subtask")} in all.`}</p>`
       : "";
-    const root = state.config.taskRoot || "";
+    const root = state.config.domainRoot || "";
     const dialog = openActionDialog({
-      title: one ? "Start a task from the to-do" : `Start a task from ${count} to-dos`,
+      title: one ? "Start a domain from the to-do" : `Start a domain from ${count} to-dos`,
       loc: one ? one.text : "To-dos",
       body: `
         ${split}
         ${subNote}
         <div class="jv-fields">
           <label class="rp-label" for="td-title">Title${one ? ' <span class="rp-optional">(optional)</span>' : ""}</label>
-          <input id="td-title" class="ask-q jv-field" maxlength="200" autocomplete="off" placeholder="${one ? esc(one.text) : "What is this task?"}">
+          <input id="td-title" class="ask-q jv-field" maxlength="200" autocomplete="off" placeholder="${one ? esc(one.text) : "What is this domain?"}">
           <label class="rp-label" for="td-desc">Description <span class="rp-optional">(optional)</span></label>
           <textarea id="td-desc" class="ask-q jt-desc" rows="3" maxlength="8000" placeholder="What it's for and what done looks like. The to-dos are listed under it."></textarea>
           <label class="rp-label" for="td-root">Folder</label>
-          <input id="td-root" class="ask-q jv-field" spellcheck="false" autocomplete="off" placeholder="C:\\work\\tasks" value="${esc(root)}">
+          <input id="td-root" class="ask-q jv-field" spellcheck="false" autocomplete="off" placeholder="C:\\work\\domains" value="${esc(root)}">
           <p class="pa-note td-root-note"></p>
           <label class="rp-label" for="td-prompt">Instructions <span class="rp-optional">(optional)</span></label>
           <textarea id="td-prompt" class="ask-q" rows="3" placeholder="Anything ${one ? "the worker" : "every worker"} should know besides ${one ? "the to-do" : "its to-dos"}."></textarea>
@@ -879,15 +879,15 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
         </div>
         <p class="pa-note">${
           one ? "A worker starts" : "The workers start"
-        } right away in the task's folder. Like any worker, each proposes the repositories it needs for you to confirm and settles the goal with you before it starts. The to-dos link to the task.</p>`,
-      confirmLabel: "Start task",
+        } right away in the domain's folder. Like any worker, each proposes the repositories it needs for you to confirm and settles the goal with you before it starts. The to-dos link to the domain.</p>`,
+      confirmLabel: "Start domain",
       onConfirm: async (node) => {
         const plan = choice();
         if (plan.blocked) throw new Error(plan.blocked);
         const title = node.querySelector<HTMLInputElement>("#td-title")!.value.trim();
-        if (!title && !one) throw new Error("Give the task a title.");
+        if (!title && !one) throw new Error("Give the domain a title.");
         const folderRoot = node.querySelector<HTMLInputElement>("#td-root")!.value.trim();
-        if (!folderRoot) throw new Error("Choose the folder the task's own folder goes in, or set it in Settings.");
+        if (!folderRoot) throw new Error("Choose the folder the domain's own folder goes in, or set it in Settings.");
         rev++;
         let res: any;
         try {
@@ -906,14 +906,14 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
         const errors: string[] = res?.workerErrors ?? [];
         const started = res?.workers?.length ?? 0;
         if (errors.length) {
-          toast(`Started ${res.task.title}, but ${started ? `${plural(errors.length, "worker")} of ${plan.groups.length}` : "its workers"} didn't start: ${errors[0]}`, "err");
-        } else toast(`Started ${res.task.title} with ${started === 1 ? "a worker" : `${started} workers`}`, "ok");
+          toast(`Started ${res.domain.title}, but ${started ? `${plural(errors.length, "worker")} of ${plan.groups.length}` : "its workers"} didn't start: ${errors[0]}`, "err");
+        } else toast(`Started ${res.domain.title} with ${started === 1 ? "a worker" : `${started} workers`}`, "ok");
         announce();
         sel = new Set();
         if (selecting) setSelecting(false);
         else repaint();
         host.reload();
-        host.openTask(res.task.id);
+        host.openDomain(res.domain.id);
       },
     });
     const field = <T extends HTMLElement>(sel: string): T | null => dialog.querySelector<T>(sel);
@@ -939,14 +939,14 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
               })
               .join("");
       }
-      if (!confirm.textContent?.endsWith("…")) confirm.textContent = groups.length > 1 && !blocked ? `Start task · ${groups.length} workers` : "Start task";
+      if (!confirm.textContent?.endsWith("…")) confirm.textContent = groups.length > 1 && !blocked ? `Start domain · ${groups.length} workers` : "Start domain";
     };
     const paintRoot = (): void => {
       const title = field<HTMLInputElement>("#td-title")!.value.trim() || one?.text || "";
-      const where = taskFolderPreview(field<HTMLInputElement>("#td-root")!.value, title || "task title");
+      const where = domainFolderPreview(field<HTMLInputElement>("#td-root")!.value, title || "domain title");
       rootNote.textContent = where
         ? `Makes ${where}${title ? "" : " (named after the title)"}. Each worker gets a folder there with its worktrees.`
-        : "Where the task's own folder goes. Set a default in Settings.";
+        : "Where the domain's own folder goes. Set a default in Settings.";
     };
     dialog.addEventListener("input", (e) => {
       const target = e.target as HTMLElement;
@@ -998,10 +998,10 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
           return void (t && openSub(t));
         case "todo-due":
           return void (t && openMenuAt(node, `Due date: ${t.text}`, dueEntries([t])));
-        case "todo-task":
-          return void (t?.taskId && host.openTask(t.taskId));
-        case "todo-open-task":
-          return void (node.dataset.srcTask && host.openTask(node.dataset.srcTask));
+        case "todo-domain":
+          return void (t?.domainId && host.openDomain(t.domainId));
+        case "todo-open-domain":
+          return void (node.dataset.srcDomain && host.openDomain(node.dataset.srcDomain));
         case "todo-open-pr":
           return void (t?.source?.pr && openPrWindow(t.source.pr));
         case "todo-open-s360":

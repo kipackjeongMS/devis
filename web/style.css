@@ -523,7 +523,7 @@ body[data-page="settings"] #btnSettings { background: var(--fill-selected); colo
   min-height: 0;
   overflow: hidden;
 }
-/* The task sheet reads a step larger than the rest, since it's where a task is read.
+/* The domain sheet reads a step larger than the rest, since it's where a domain is read.
    Ctrl +/−/0 size the whole interface (main.mts), this included. */
 .tm:not(.is-embedded) > * { zoom: 1.125; }
 
@@ -2254,7 +2254,7 @@ button.thread-loc:focus-visible { outline-offset: -2px; }
 /* ---------- Dialogs (ask, rephrase, PR actions) ----------
    A plain scrim, never a backdrop blur: the overlay covers the whole window, so a blur re-renders
    everything under it on every frame anything changes. Measured on a machine without a GPU, it held
-   the task sheet at 13–23 fps and ~100 ms from input to screen; without it, the display's full rate. */
+   the domain sheet at 13–23 fps and ~100 ms from input to screen; without it, the display's full rate. */
 .ask-overlay {
   position: fixed;
   inset: 0;
@@ -2977,7 +2977,7 @@ body[data-feature="pipelines"]:not([data-page="settings"]) .pipelines-view {
 .chain-run { min-width: 120px; }
 .chain-run.is-stop svg.ic { color: var(--critical); }
 .chain-delete:hover:not(:disabled) { background: var(--critical-tint); color: var(--critical); }
-/* A task's validation chain: whose it is, on its own row of the toolbar. */
+/* A domain's validation chain: whose it is, on its own row of the toolbar. */
 .chain-owner {
   display: flex;
   flex: 1 0 100%;
@@ -3776,9 +3776,9 @@ svg.chain-edges { position: absolute; overflow: visible; pointer-events: none; }
 }
 
 /* ---------- The Workspace (jarvis.ts, workspaceGrid.ts) ----------
-   Columns of panels: Devis's chat and the sections (Needs you, Tasks, Communication, Meetings,
+   Columns of panels: Devis's chat and the sections (Needs you, Domains, Communication, Meetings,
    To-dos, Note). Drag a panel by its grip to move it, drag the gaps to resize, and Edit layout
-   (in the titlebar) to add columns. A task, Communication or Meetings opens as a drawer over
+   (in the titlebar) to add columns. A domain, Communication or Meetings opens as a drawer over
    Devis's column. When the window is too narrow for the columns (.flat) Devis takes the view
    and the sections become a sheet from the right; under 600px the drawer fills the view. */
 .jarvis-view { display: none; }
@@ -5019,7 +5019,7 @@ button.todo-fold:focus-visible { outline: 2px solid var(--focus); outline-offset
 .todo-prio.prio-1 { --prio: var(--accent); }
 .todo[class*="prio-"] > .todo-check { border-color: var(--prio); background: color-mix(in srgb, var(--prio) 10%, transparent); }
 .todo[class*="prio-"] > .todo-check:hover { color: color-mix(in srgb, var(--prio) 60%, transparent); }
-/* Under the words: priority, due date, subtask progress, the task it started, where it came from. */
+/* Under the words: priority, due date, subtask progress, the domain it started, where it came from. */
 .todo-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; }
 .todo-chip,
 .todo-prog,
@@ -5043,7 +5043,7 @@ button.todo-fold:focus-visible { outline: 2px solid var(--focus); outline-offset
 button.todo-chip { cursor: pointer; transition: background var(--t-fast) linear, border-color var(--t-fast) linear, color var(--t-fast) linear; }
 button.todo-chip:hover { background: var(--fill-hover); color: var(--text-1); }
 button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.todo-task { max-width: min(100%, 280px); }
+.todo-domain { max-width: min(100%, 280px); }
 .todo-prio { border-color: color-mix(in srgb, var(--prio) 40%, transparent); color: var(--prio); }
 .todo-prog.is-done { border-color: color-mix(in srgb, var(--success) 35%, transparent); color: var(--success); }
 .todo-chip.todo-due.tone-over { border-color: color-mix(in srgb, var(--critical) 45%, transparent); color: var(--critical); }
@@ -5069,7 +5069,7 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
   .todo-sub::before { background: GrayText; }
 }
 
-/* Starting a task from to-dos: the split, who takes what, and the date picker. */
+/* Starting a domain from to-dos: the split, who takes what, and the date picker. */
 .pa-radio input.td-num {
   width: 44px;
   height: 24px;
@@ -5150,10 +5150,10 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
 
 /* Narrow panes: cards, facts and headers fold to fit. */
 @container pane (max-width: 560px) {
-  .task-row { grid-template-columns: 24px minmax(0, 1fr); }
-  .task-side { grid-column: 1 / -1; justify-content: flex-start; }
-  .task-timeline { margin-left: 12px; }
-  .task-update { margin-left: 14px; }
+  .domain-row { grid-template-columns: 24px minmax(0, 1fr); }
+  .domain-side { grid-column: 1 / -1; justify-content: flex-start; }
+  .domain-timeline { margin-left: 12px; }
+  .domain-update { margin-left: 14px; }
 }
 @container pane (max-width: 460px) {
   .today-tools .btn > span { display: none; }
@@ -5337,38 +5337,38 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
   .meet-owner { grid-column: 1 / -1; }
 }
 
-.task-card {
+.domain-card {
   margin: 0 0 8px;
   border: 1px solid var(--stroke-card);
   border-radius: var(--r-surface);
   background: var(--card);
   transition: border-color var(--t-fast) linear, background var(--t-fast) linear;
 }
-.task-card:hover { border-color: var(--edge); }
-/* A task waiting on the user: it stays on the board, outlined in amber, and its warning leads to the ask under Needs you. */
-.task-card.needs {
+.domain-card:hover { border-color: var(--edge); }
+/* A domain waiting on the user: it stays on the board, outlined in amber, and its warning leads to the ask under Needs you. */
+.domain-card.needs {
   border-color: rgb(var(--caution-rgb) / .62);
   background: linear-gradient(180deg, rgb(var(--caution-rgb) / .06), transparent 72px), var(--card);
 }
-.task-card.needs:hover { border-color: rgb(var(--caution-rgb) / .85); }
-.task-need { padding: 0; border: 0; border-radius: var(--r-control); background: none; cursor: pointer; }
-.task-need:hover { background: var(--caution-tint); }
-.task-row {
+.domain-card.needs:hover { border-color: rgb(var(--caution-rgb) / .85); }
+.domain-need { padding: 0; border: 0; border-radius: var(--r-control); background: none; cursor: pointer; }
+.domain-need:hover { background: var(--caution-tint); }
+.domain-row {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: start;
   gap: 4px 12px;
   padding: 11px 10px 11px 14px;
 }
-.task-row[data-act] { cursor: pointer; }
-.task-icon { display: grid; place-items: center; width: 24px; height: 24px; color: var(--tone-text); }
-.task-main { min-width: 0; padding-top: 2px; }
-.task-title { color: var(--text-1); font: 600 var(--fs-body)/20px var(--font); overflow-wrap: anywhere; }
-/* The title is the card's button into the task modal. */
-.task-open { display: block; max-width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
-.task-open:hover { color: var(--accent-text); }
-.task-open:focus-visible { border-radius: 4px; outline-offset: 2px; }
-.task-meta {
+.domain-row[data-act] { cursor: pointer; }
+.domain-icon { display: grid; place-items: center; width: 24px; height: 24px; color: var(--tone-text); }
+.domain-main { min-width: 0; padding-top: 2px; }
+.domain-title { color: var(--text-1); font: 600 var(--fs-body)/20px var(--font); overflow-wrap: anywhere; }
+/* The title is the card's button into the domain modal. */
+.domain-open { display: block; max-width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
+.domain-open:hover { color: var(--accent-text); }
+.domain-open:focus-visible { border-radius: 4px; outline-offset: 2px; }
+.domain-meta {
   margin-top: 2px;
   overflow: hidden;
   color: var(--text-3);
@@ -5376,9 +5376,9 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.task-workers { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-/* A task's pull requests on its card: state and what it needs, opens the task's Pull requests tab. */
-.task-prs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.domain-workers { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* A domain's pull requests on its card: state and what it needs, opens the domain's Pull requests tab. */
+.domain-prs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .pr-chip {
   display: inline-flex;
   align-items: center;
@@ -5397,10 +5397,10 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
 .pr-chip svg.ic { flex: none; width: 12px; height: 12px; }
 .pr-chip:hover { filter: var(--chip-hover); }
 .pr-chip.more { color: var(--text-3); }
-.task-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; }
-.task-side .btn.sm svg.ic { width: 14px; height: 14px; }
-.done-card .task-title { color: var(--text-2); font-weight: 400; }
-.review-card .task-row { cursor: pointer; }
+.domain-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; }
+.domain-side .btn.sm svg.ic { width: 14px; height: 14px; }
+.done-card .domain-title { color: var(--text-2); font-weight: 400; }
+.review-card .domain-row { cursor: pointer; }
 .copilot-review svg.ic { color: var(--accent-text); }
 .copilot-review .spinner { width: 13px; height: 13px; }
 .review-card:hover { border-color: rgb(var(--accent-rgb) / .34); }
@@ -5448,7 +5448,7 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
 @keyframes breathe { 50% { opacity: .45; } }
 .wname { color: var(--text-1); font-family: var(--mono); }
 
-/* Needs you: one compact item per ask. The task and who asks on one line, then the ask, answerable here. */
+/* Needs you: one compact item per ask. The domain and who asks on one line, then the ask, answerable here. */
 .need {
   margin: 0 0 8px;
   padding: 8px 12px 10px 10px;
@@ -5461,7 +5461,7 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
 .need-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .need-icon { display: grid; flex: none; place-items: center; color: var(--caution); }
 .need-icon svg.ic { width: 14px; height: 14px; }
-.need-task {
+.need-domain {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -5475,7 +5475,7 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
   white-space: nowrap;
   cursor: pointer;
 }
-.need-task:hover { color: var(--accent-text); }
+.need-domain:hover { color: var(--accent-text); }
 .need-who { flex: none; max-width: 40%; overflow: hidden; color: var(--text-3); font: var(--fs-readout)/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .need-who::before { content: "·"; margin-right: 8px; }
 /* The item's age and its To-do button, at the end of its head. */
@@ -5505,7 +5505,7 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
 /* A PR review asked for in Teams: who asked and where, what they wrote, then the PR and the message. */
 .need-teams .need-head { align-items: flex-start; }
 .need-teams .need-icon { height: 20px; }
-.need-teams .need-task { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.need-teams .need-domain { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .need-dismiss { width: 22px; height: 22px; }
 .need-dismiss svg.ic { width: 12px; height: 12px; }
 .ask-card.ask-teams { border-color: var(--stroke-card); background: var(--well); }
@@ -5848,7 +5848,7 @@ body.first-run-on .feature-nav { visibility: hidden; }
 .repo-pick-name { overflow: hidden; color: var(--text-1); font: var(--fs-label)/20px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .repo-pick-where { overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 
-/* A worker on a Devis task asks to ship its change to Devis itself. */
+/* A worker on a Devis domain asks to ship its change to Devis itself. */
 .ask-card.ship { border-color: var(--accent-tint-2); background: var(--accent-tint); }
 .ask-card.ship .ask-card-title { align-items: center; flex-wrap: wrap; }
 .ship-chip {
@@ -5956,7 +5956,7 @@ select.jv-field { width: 100%; }
 .jt-root-note { margin-top: -2px; color: var(--text-3); font-size: var(--fs-caption); line-height: var(--lh-caption); overflow-wrap: anywhere; }
 .jt-wi-found[hidden] { display: none; }
 .jt-root-note { font-family: var(--mono); font-size: var(--fs-readout); }
-/* The New task dialog's work item picker: the list opens under the field, inside the dialog. */
+/* The New domain dialog's work item picker: the list opens under the field, inside the dialog. */
 .wi-anchor { position: relative; }
 .wi-anchor > .ask-q { display: block; }
 .wi-popup {
@@ -5985,7 +5985,7 @@ select.jv-field { width: 100%; }
 /* Rows from the last lookup, while the next one is on its way. */
 .wi-list[aria-busy="true"] .wi-option { opacity: .55; }
 .wi-popup .chat-pop-msg[title] { cursor: help; }
-/* What removing a task or worker would lose from its worktrees. */
+/* What removing a domain or worker would lose from its worktrees. */
 .pa-note.jt-changes {
   padding: 8px 10px;
   border: 1px solid rgb(var(--caution-rgb) / .36);
@@ -6086,8 +6086,8 @@ select.jv-field { width: 100%; }
 /* No write-up yet: what's coming, in a line. */
 .ov-pending { margin: 6px 0 2px; color: var(--text-3); font-size: var(--fs-label); line-height: 20px; }
 
-/* A task's latest status under its title, and its timeline. */
-.task-update { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; margin: -4px 12px 11px 50px; font-size: var(--fs-label); line-height: 18px; }
+/* A domain's latest status under its title, and its timeline. */
+.domain-update { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; margin: -4px 12px 11px 50px; font-size: var(--fs-label); line-height: 18px; }
 .tu-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
 .tu-text { flex: 1 1 200px; min-width: 0; overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
 .tu-text.is-muted { color: var(--text-3); }
@@ -6109,7 +6109,7 @@ select.jv-field { width: 100%; }
 .tu-toggle:hover { background: var(--fill-hover); }
 .tu-toggle svg.ic { width: 12px; height: 12px; transition: transform var(--t-normal) var(--ease); }
 .tu-toggle[aria-expanded="true"] svg.ic { transform: rotate(90deg); }
-.task-timeline {
+.domain-timeline {
   margin: 0 12px 12px 50px;
   padding: 8px 12px 10px;
   border: 1px solid var(--stroke-card);
@@ -6140,13 +6140,13 @@ select.jv-field { width: 100%; }
   font-size: var(--fs-label);
 }
 .tl-post input:focus { outline: none; background: var(--input-active); box-shadow: inset 0 -2px 0 var(--accent), 0 6px 14px -10px var(--accent-glow); }
-.task-card.flash { animation: card-flash 1.2s var(--ease); }
+.domain-card.flash { animation: card-flash 1.2s var(--ease); }
 @keyframes card-flash {
   0%, 30% { border-color: rgb(var(--accent-rgb) / .7); box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / .35), 0 0 18px -4px var(--accent-glow); }
 }
 
-/* ---------- Task modal: details on the left, the worker chat on the right ----------
-   Nearly the whole window: the left panel holds the task's pull requests and validation
+/* ---------- Domain modal: details on the left, the worker chat on the right ----------
+   Nearly the whole window: the left panel holds the domain's pull requests and validation
    chain, which need room. The top clears the title bar, so the sheet's own buttons never
    sit under the window's caption buttons. */
 .ask-overlay.tm-overlay { place-items: stretch; padding: calc(var(--titlebar-h) + 4px) var(--gutter) var(--gutter); }
@@ -6183,7 +6183,7 @@ select.jv-field { width: 100%; }
 
 .tm-left { display: flex; position: relative; min-height: 0; border-right: 1px solid var(--divider); }
 .tm-lmain { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
-/* The border between the task and the chat: drag it (or arrow keys on it) to resize; double-click resets. */
+/* The border between the domain and the chat: drag it (or arrow keys on it) to resize; double-click resets. */
 .tm-split {
   position: absolute;
   top: 0;
@@ -6266,7 +6266,7 @@ select.jv-field { width: 100%; }
 .tm-left .tl-who { grid-column: 2; }
 .tm-left .tl-text { grid-column: 2; }
 .tm-left .tm-status-form { margin: 0 0 14px; }
-/* The task's whole timeline, a day at a time; only the newest update is lit. */
+/* The domain's whole timeline, a day at a time; only the newest update is lit. */
 .tl-day + .tl-day { margin-top: 12px; }
 .tl-day-h { margin: 0 0 4px; color: var(--text-3); font: 600 var(--fs-readout)/16px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
 .tl-day + .tl-day .tl li:first-child::before { background: var(--text-off); box-shadow: none; }
@@ -6294,7 +6294,7 @@ select.jv-field { width: 100%; }
 .tm-path { margin: 8px 0 0; overflow: hidden; color: var(--text-3); font: var(--fs-readout)/16px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .tm-note-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
-/* Status opens on the task's facts (work item, service, folder, worktrees), then the timeline. */
+/* Status opens on the domain's facts (work item, service, folder, worktrees), then the timeline. */
 .tm-facts { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--divider); }
 .tm-facts:empty { display: none; }
 /* Pull requests: a card per PR, under the panel's one-line head (what needs you, refresh, Link PR). */
@@ -6363,7 +6363,7 @@ button.tm-pr-title:hover { color: var(--accent-text); text-decoration: underline
 .tm-pr-fold svg.ic { width: 12px; height: 12px; transition: transform var(--t-normal) var(--ease); }
 .tm-pr-fold[aria-expanded="true"] svg.ic { transform: rotate(90deg); }
 
-/* Validation: the task's chains in a list, and the one picked beside it: its stages for one run,
+/* Validation: the domain's chains in a list, and the one picked beside it: its stages for one run,
    its runs by who started them, its settings. Or a worker's proposal to review. The list stacks
    above the detail when the pane is narrow. */
 .tv-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -6693,7 +6693,7 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .tpc-part-n { margin-left: 2px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .tpb-fails { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); overflow-wrap: anywhere; }
 
-/* Artifacts: the list, or the new-note form. A file opens in the task's Artifacts window. */
+/* Artifacts: the list, or the new-note form. A file opens in the domain's Artifacts window. */
 .tm-art-bar { display: flex; align-items: center; gap: 8px; min-height: 28px; margin-bottom: 10px; }
 .tm-art-intro { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--text-3); font-size: var(--fs-caption); }
 .tm-art-bar .btn.sm svg.ic { width: 14px; height: 14px; }
@@ -6756,7 +6756,7 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .tm-tab[aria-selected="true"] { border-color: rgb(var(--accent-rgb) / .45); background: var(--control-hover); box-shadow: inset 0 -2px 0 var(--accent); }
 .tm-tab.tone-run > .wdot { box-shadow: 0 0 6px var(--accent-glow); animation: breathe 1.8s ease-in-out infinite; }
 .tm-tab-add { flex: none; }
-/* The chat shared by the Jarvis Lead and a task's workers (chatPane.ts): a head, the conversation, request cards and a composer. */
+/* The chat shared by the Jarvis Lead and a domain's workers (chatPane.ts): a head, the conversation, request cards and a composer. */
 .chat { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
 .chat-head {
   display: flex;
@@ -7398,9 +7398,9 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
 .chat-pop-msg { margin: 6px 8px; color: var(--text-3); font-size: var(--fs-caption); }
 .chat-pop-msg.err { color: var(--critical); }
 
-/* Narrow, the task panel and the worker chat take turns behind a Task / Workers switch
-   (jarvisTask.ts sets .tm-body[data-side]). The window decides for the dialog; the drawer
-   decides for a task embedded in the Workspace. */
+/* Narrow, the domain panel and the worker chat take turns behind a Domain / Workers switch
+   (jarvisDomain.ts sets .tm-body[data-side]). The window decides for the dialog; the drawer
+   decides for a domain embedded in the Workspace. */
 .tm-switch { display: none; }
 .tm-switch-btn {
   display: inline-flex;
@@ -7493,7 +7493,7 @@ textarea.tv-input { min-height: 52px; resize: vertical; }
   .tm .tm-body .tm-ltab { padding: 0 8px; }
 }
 
-/* A phone-width task: a smaller title, and "Mark done" keeps its name but shows only the check. */
+/* A phone-width domain: a smaller title, and "Mark done" keeps its name but shows only the check. */
 @media (max-width: 599.98px) {
   .tm:not(.is-embedded) .tm-head { gap: 10px; padding: 12px 12px 10px 16px; }
   .tm:not(.is-embedded) .tm-title { font-size: var(--fs-subhead); line-height: 22px; }
@@ -7609,7 +7609,7 @@ html.lean *,
 html.lean *::before,
 html.lean *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 /* A sheet scaling in is redrawn whole on every frame; a short fade isn't (measured: 6 slow frames
-   over five opens of the task sheet, then none). */
+   over five opens of the domain sheet, then none). */
 html.lean .tm:not(.is-embedded),
 html.lean .ask-dialog,
 html.lean .side-chat,
@@ -7744,7 +7744,7 @@ html.lean .jv-layer.anim .jv-drawer { animation: fade-in var(--t-fast) linear; }
 }
 
 /* ---------- Artifacts window (artifacts.html, artifacts.ts) ----------
-   The same pane as the code window: the task's files on the left, the open file on the right, read as
+   The same pane as the code window: the domain's files on the left, the open file on the right, read as
    Markdown or edited in place. Under 760px the file column narrows and New note keeps only its icon. */
 .aw {
   position: relative;

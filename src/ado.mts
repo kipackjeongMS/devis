@@ -1095,7 +1095,7 @@ export async function previewPipeline(
 }
 
 // ---------------------------------------------------------------------------
-// Work items (Jarvis tasks)
+// Work items (Jarvis domains)
 // ---------------------------------------------------------------------------
 export interface WorkItemInfo {
     org: string;
@@ -1182,13 +1182,13 @@ export async function getWorkItemDescription(org: string, id: number): Promise<s
     return parts.join("\n\n");
 }
 
-// The New task picker's lookups: it waits on them while you type, so they give up sooner than other calls.
+// The New domain picker's lookups: it waits on them while you type, so they give up sooner than other calls.
 const WORK_ITEM_LOOKUP_TIMEOUT_MS = 15_000;
 
 /** States that mean a work item is finished, across the Agile, Scrum, CMMI and Basic processes. */
 export const FINISHED_WORK_ITEM_STATES = ["Closed", "Done", "Removed", "Resolved", "Completed", "Cut"];
 
-/** A work item as the New task picker lists it. */
+/** A work item as the New domain picker lists it. */
 export type WorkItemSummary = Omit<WorkItemInfo, "parentId">;
 
 const wiqlString = (s: string): string => `'${s.replace(/'/g, "''")}'`;
@@ -1271,7 +1271,7 @@ export async function searchWorkItems(org: string, projects: string[], text: str
 }
 
 // ---------------------------------------------------------------------------
-// Jarvis: a task's pull requests
+// Jarvis: a domain's pull requests
 // ---------------------------------------------------------------------------
 
 /** One PR as ADO returns it, or null when it doesn't exist (or isn't visible). */

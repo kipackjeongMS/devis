@@ -7,7 +7,7 @@
 // reports the version within two minutes, and puts the previous build back when it doesn't.
 //
 // A build made from a source folder (yours, or a teammate's with their own ships in it) never
-// installs a release on its own, since a release would wipe those changes. It offers a task
+// installs a release on its own, since a release would wipe those changes. It offers a domain
 // that brings the release into the source instead, or Install anyway to go back to releases.
 
 import { execFile } from "node:child_process";
@@ -619,10 +619,10 @@ export async function settleUpdates(since: number, nowMs = Date.now()): Promise<
     return d;
 }
 
-// ---- the task that brings a release into your source -------------------------------------
+// ---- the domain that brings a release into your source -------------------------------------
 
-/** A Devis task: its worker merges the release tag into the source, and it ships like any change. */
-export function releaseTask(version: unknown): { title: string; description: string } {
+/** A Devis domain: its worker merges the release tag into the source, and it ships like any change. */
+export function releaseDomain(version: unknown): { title: string; description: string } {
     const rel = readState().available;
     if (!rel) throw new JarvisError("There's no release to bring in. Check for updates first.", 409);
     if (typeof version === "string" && version && version !== rel.version) throw new JarvisError(`${version} isn't the newest release any more: ${rel.version} is.`, 409);

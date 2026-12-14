@@ -9,7 +9,7 @@ import { workerName } from "./workerName.js";
 export interface ArtifactWorker { sessionId: string; label: string; busy: boolean }
 interface Host {
   root: HTMLElement;
-  taskId: string;
+  domainId: string;
   file(): Artifact | null;
   files(): ArtifactInfo[];
   workers(): ArtifactWorker[];
@@ -52,7 +52,7 @@ function caretRect(area: HTMLTextAreaElement, pos: number): DOMRect {
 }
 
 export function mountArtifactAsks(host: Host) {
-  const { root, taskId } = host;
+  const { root, domainId } = host;
   const bar = root.querySelector<HTMLElement>(".aw-askbar")!;
   const main = root.querySelector<HTMLElement>(".aw-main")!;
   const picker = document.createElement("select");
@@ -147,9 +147,9 @@ export function mountArtifactAsks(host: Host) {
     action.disabled = !worker || !host.canAsk() || !shown || recipient !== picker.value;
     const what = passage ? "selected passage" : "whole file";
     hint.textContent = !shown || !host.canAsk() ? "" :
-      !host.workers().length ? "No worker on this task." : !worker && shown.creatorSessionId ? "Creator unavailable. Choose a worker." :
+      !host.workers().length ? "No worker on this domain." : !worker && shown.creatorSessionId ? "Creator unavailable. Choose a worker." :
       !worker ? "Choose who should answer." : passage ? "Selected passage" : "Whole file";
-    action.title = worker ? `Queue a question for ${worker.label} about the ${what}` : "Choose a worker from this task first";
+    action.title = worker ? `Queue a question for ${worker.label} about the ${what}` : "Choose a worker from this domain first";
   }
 
   /** Queue a question about `p` for a worker; the box opens under the selection, or under `anchor`. */
@@ -171,7 +171,7 @@ export function mountArtifactAsks(host: Host) {
 
   function workerEntries(p: Picked, label: (w: ArtifactWorker) => string): ContextMenuEntry[] {
     const workers = host.workers();
-    if (!workers.length) return [{ label: "No worker on this task", disabled: true, run: () => {} }];
+    if (!workers.length) return [{ label: "No worker on this domain", disabled: true, run: () => {} }];
     return workers.map(w => ({ label: label(w), hint: w.label, icon: "ask" as const, run: () => askAbout(p, w.sessionId) }));
   }
 
@@ -252,7 +252,7 @@ export function mountArtifactAsks(host: Host) {
         queue = mountAskQueue({
           root, split: root, refreshBtn: action, side: root.querySelector(".aw-side")!, tree: root.querySelector(".aw-files")!, body: main,
           sessionId: wanted, name: () => worker()?.label ?? "Removed worker", busy: () => !!worker()?.busy,
-          taskId: () => taskId, modeLabel: () => "task artifacts", multiRepo: () => false, alive: () => !disposed && !!worker(),
+          domainId: () => domainId, modeLabel: () => "domain artifacts", multiRepo: () => false, alive: () => !disposed && !!worker(),
           currentKey: () => shown ? key(shown.name) : undefined,
           fileByKey: k => { const f = lookup(k); return f && { key: k, path: f.name, repoName: "" }; },
           open: k => void jump(k), focusRow: row => row.focus(), artifacts: { jump: (k, p) => void jump(k, p), settled: sync },

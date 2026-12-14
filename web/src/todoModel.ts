@@ -234,7 +234,7 @@ export function visibleRows(todos: readonly Todo[], view: RowsView): { open: Tod
   return { open, done };
 }
 
-// ---- starting a task ----------------------------------------------------------------
+// ---- starting a domain ----------------------------------------------------------------
 
 /** How the picked to-dos split across workers. */
 export type SplitMode = "one" | "each" | "chunk" | "workers";

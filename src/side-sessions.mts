@@ -42,7 +42,7 @@ export interface SideScope {
 }
 export const sideInvocation = new AsyncLocalStorage<SideScope>();
 
-// Host tools find their task or PR by session id. Bind only these callbacks to the
+// Host tools find their domain or PR by session id. Bind only these callbacks to the
 // verified parent; all SDK operations (send, abort, disconnect, delete) use the fork.
 function bindConfig(config: ResumeSessionConfig, scope: SideScope): ResumeSessionConfig {
     const { onPermissionRequest, onUserInputRequest } = config;

@@ -1,4 +1,4 @@
-// The New task dialog's work item picker in a hidden Electron window: the real dialog, the real
+// The New domain dialog's work item picker in a hidden Electron window: the real dialog, the real
 // combobox, and a local stand-in for GET /api/jarvis/workitems that answers slow, fast, partly or not at all.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -91,14 +91,14 @@ async function inPage() {
     let closes = 0;
     let picker = null;
     const opener = document.createElement("button");
-    opener.textContent = "New task";
+    opener.textContent = "New domain";
     document.body.append(opener);
     const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
-    // The dialog focuses its first field on the next frame; New task then focuses the work item field, as here.
+    // The dialog focuses its first field on the next frame; New domain then focuses the work item field, as here.
     const openDialog = async () => {
         opener.focus();
         const dialog = openActionDialog({
-            title: "New task",
+            title: "New domain",
             loc: "Today",
             body: `<div class="jv-fields">
                 <label class="rp-label" for="jt-ref">Work item</label>
@@ -106,7 +106,7 @@ async function inPage() {
                 <label class="rp-label" for="jt-desc">Description</label>
                 <textarea id="jt-desc" class="ask-q jt-desc" rows="4"></textarea>
             </div>`,
-            confirmLabel: "Add task",
+            confirmLabel: "Add domain",
             onConfirm: async () => { confirms++; throw new Error("kept open"); },
             onClose: () => { closes++; picker?.destroy(); },
         });

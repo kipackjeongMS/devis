@@ -249,7 +249,7 @@
     border-radius: 0;
   }
 
-  /* Dialogs: bottom sheets. The Workspace task sheet (.tm-overlay) keeps its own layout. */
+  /* Dialogs: bottom sheets. The Workspace domain sheet (.tm-overlay) keeps its own layout. */
   .ask-overlay:not(.tm-overlay) { place-items: end stretch; padding: 0; }
   .ask-overlay:not(.tm-overlay) > .ask-dialog {
     width: 100%;

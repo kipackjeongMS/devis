@@ -283,30 +283,30 @@ const deferred = () => {
 };
 
 try {
-    const { task } = await store.createTask({ title: "Parameter editor", org: "msazure", project: "Azure AppConfig" });
+    const { domain } = await store.createDomain({ title: "Parameter editor", org: "msazure", project: "Azure AppConfig" });
 
     // ---- validation ----
-    await assert.rejects(workers.startWorker({ taskId: "nope", cwd: repo, prompt: "x" }), /Task not found/);
-    await assert.rejects(workers.startWorker({ taskId: task.id, cwd: "relative\\path", prompt: "x" }), /full path/);
-    await assert.rejects(workers.startWorker({ taskId: task.id, cwd: join(root, "missing"), prompt: "x" }), /Folder not found/);
-    await assert.rejects(workers.startWorker({ taskId: task.id, cwd: repo, prompt: "   " }), /Tell the worker/);
+    await assert.rejects(workers.startWorker({ domainId: "nope", cwd: repo, prompt: "x" }), /Domain not found/);
+    await assert.rejects(workers.startWorker({ domainId: domain.id, cwd: "relative\\path", prompt: "x" }), /full path/);
+    await assert.rejects(workers.startWorker({ domainId: domain.id, cwd: join(root, "missing"), prompt: "x" }), /Folder not found/);
+    await assert.rejects(workers.startWorker({ domainId: domain.id, cwd: repo, prompt: "   " }), /Tell the worker/);
 
     // ---- a plain turn ----
-    const plain = await workers.startWorker({ taskId: task.id, cwd: `"${repo}"`, prompt: "Add tests", model: "auto" });
-    assert.equal(plain.label, "parameter-editor-worker-1", "a task without a folder is named from its title");
+    const plain = await workers.startWorker({ domainId: domain.id, cwd: `"${repo}"`, prompt: "Add tests", model: "auto" });
+    assert.equal(plain.label, "parameter-editor-worker-1", "a domain without a folder is named from its title");
     assert.equal(plain.cwd, repo, "quotes around a pasted path are dropped");
     const session = created.at(-1);
     assert.equal(session.config.sessionId, plain.sessionId, "the worker row and the session share one id");
     assert.equal(session.config.workingDirectory, repo);
     assert.equal(session.config.model, undefined, "auto leaves the model to Copilot");
-    assert.match(session.config.systemMessage.content, /Your task: Parameter editor \(service: msazure \/ Azure AppConfig\)/);
+    assert.match(session.config.systemMessage.content, /Your domain: Parameter editor \(service: msazure \/ Azure AppConfig\)/);
     await until(async () => (await stateOf(plain.sessionId)) === "turnDone", "turnDone");
     assert.equal((await store.getWorker(plain.sessionId)).summary, "Did: Add tests");
     assert.deepEqual(session.sent, ["Add tests"]);
 
     // reads, the app's own tools and web pages never wait on the user
     assert.deepEqual(await session.ask({ kind: "read", path: "x" }), { kind: "approve-once" });
-    assert.deepEqual(await session.ask({ kind: "custom-tool", toolName: "task_artifacts" }), { kind: "approve-once" });
+    assert.deepEqual(await session.ask({ kind: "custom-tool", toolName: "domain_artifacts" }), { kind: "approve-once" });
     assert.deepEqual(await session.ask({ kind: "url", url: "https://learn.microsoft.com/azure" }), { kind: "approve-once" }, "web_fetch runs without asking");
     assert.equal(workers.workerLiveState(plain.sessionId).requests.length, 0);
     assert.match(session.config.systemMessage.content, /search it with web_search and read any page with web_fetch, without asking the user/, "workers know they have the web");
@@ -365,13 +365,13 @@ try {
         await store.updateWorker(plain.sessionId, { state: "turnDone" });
     }
 
-    // ---- the task's Artifacts through the worker's tool ----
+    // ---- the domain's Artifacts through the worker's tool ----
     assert.match(session.config.systemMessage.content, /note\.md there is the shared note/);
-    assert.ok(session.config.systemMessage.content.includes(store.artifactsDir(task.id)), "the brief names the folder");
-    assert.doesNotMatch(session.config.systemMessage.content, /task\.md/);
-    const artTool = session.config.tools.find((t) => t.name === "task_artifacts");
+    assert.ok(session.config.systemMessage.content.includes(store.artifactsDir(domain.id)), "the brief names the folder");
+    assert.doesNotMatch(session.config.systemMessage.content, /domain\.md/);
+    const artTool = session.config.tools.find((t) => t.name === "domain_artifacts");
     assert.ok(artTool.skipPermission);
-    assert.equal(session.config.tools.find((t) => t.name === "task_note"), undefined);
+    assert.equal(session.config.tools.find((t) => t.name === "domain_note"), undefined);
     const art = (args, sessionId = plain.sessionId) => artTool.handler(args, { sessionId });
     assert.equal(await art({ action: "append", content: "Picked option B." }), "Added to note.md.");
     assert.match(await art({ action: "read" }), /· parameter-editor-worker-1\n\nPicked option B\./);
@@ -379,16 +379,16 @@ try {
     assert.match(await art({ action: "list" }), /^note\.md · .+\ndesign\.md · .+\nFolder: .+artifacts$/);
     assert.equal(await art({ action: "read", name: "design.md" }), "# Design\n\nOption B.");
     // Anything but text says what it is and where, so the worker can use its own tools on it.
-    writeFileSync(join(store.artifactsDir(task.id), "chart.png"), Buffer.from("89504e470d0a1a0a", "hex"));
-    writeFileSync(join(store.artifactsDir(task.id), "dump.bin"), Buffer.from([1, 0, 2]));
-    assert.equal(await art({ action: "read", name: "chart.png" }), `chart.png is an image (8 B). It's at ${join(store.artifactsDir(task.id), "chart.png")}.`);
-    assert.equal(await art({ action: "read", name: "dump.bin" }), `dump.bin isn't a text file (3 B). It's at ${join(store.artifactsDir(task.id), "dump.bin")}.`);
+    writeFileSync(join(store.artifactsDir(domain.id), "chart.png"), Buffer.from("89504e470d0a1a0a", "hex"));
+    writeFileSync(join(store.artifactsDir(domain.id), "dump.bin"), Buffer.from([1, 0, 2]));
+    assert.equal(await art({ action: "read", name: "chart.png" }), `chart.png is an image (8 B). It's at ${join(store.artifactsDir(domain.id), "chart.png")}.`);
+    assert.equal(await art({ action: "read", name: "dump.bin" }), `dump.bin isn't a text file (3 B). It's at ${join(store.artifactsDir(domain.id), "dump.bin")}.`);
     assert.match(await art({ action: "append", name: "dump.bin", content: "x" }), /^Not done: dump\.bin isn't a text file/);
     assert.match(await art({ action: "list" }), /dump\.bin · 3 B/, "every file is listed");
-    rmSync(join(store.artifactsDir(task.id), "chart.png"));
-    rmSync(join(store.artifactsDir(task.id), "dump.bin"));
+    rmSync(join(store.artifactsDir(domain.id), "chart.png"));
+    rmSync(join(store.artifactsDir(domain.id), "dump.bin"));
     assert.equal(await art({ action: "write", name: "note.md", content: "wipe" }), "note.md is shared: add to it with append instead of replacing it.");
-    assert.equal(await art({ action: "write", name: "Recap.md", content: "x" }), "recap.md is written when the task ends.");
+    assert.equal(await art({ action: "write", name: "Recap.md", content: "x" }), "recap.md is written when the domain ends.");
     assert.equal(await art({ action: "write", content: "x" }), "Name the artifact to write, like design.md.");
     assert.match(await art({ action: "write", name: "..\\evil.md", content: "x" }), /^Not done: Name it like/);
     assert.match(await art({ action: "read", name: "missing.md" }), /^Not done: There is no artifact named missing\.md/);
@@ -410,27 +410,27 @@ try {
     assert.match(await userNotes({ action: "append_note", text: "x" }), /^Use action read, add_todo, set_due\.$/, "…or edit the quick note");
     assert.match(await userNotes({ action: "read" }, "not-a-worker"), /not one of the Workspace's workers/);
 
-    // ---- the task's validation chain: every worker can read it and propose one ----
-    assert.match(session.config.systemMessage.content, /validation chains: Azure DevOps pipelines that prove the change works, run in order, shared by all the task's workers/);
-    const validationTool = session.config.tools.find((t) => t.name === "task_validation");
-    assert.ok(validationTool?.skipPermission, "the worker has task_validation");
+    // ---- the domain's validation chain: every worker can read it and propose one ----
+    assert.match(session.config.systemMessage.content, /validation chains: Azure DevOps pipelines that prove the change works, run in order, shared by all the domain's workers/);
+    const validationTool = session.config.tools.find((t) => t.name === "domain_validation");
+    assert.ok(validationTool?.skipPermission, "the worker has domain_validation");
     const validate = (args, sessionId = plain.sessionId) => validationTool.handler(args, { sessionId });
     assert.equal(await validate({ action: "status" }), "No validation chains yet.");
-    assert.equal(await validate({ action: "run" }), "This task has no validation chains yet. Propose one first.");
+    assert.equal(await validate({ action: "run" }), "This domain has no validation chains yet. Propose one first.");
     assert.equal(await validate({ action: "nope" }), "Use action status, candidates, propose, run or runs.");
     assert.match(await validate({ action: "status" }, "not-a-worker"), /not one of the Workspace's workers/);
 
-    // ---- a PR the worker creates is linked to the task, whichever way it made it ----
-    assert.match(session.config.systemMessage.content, /Pull requests you open for this task are linked to it on their own/);
-    const linkTool = session.config.tools.find((t) => t.name === "task_link_pr");
+    // ---- a PR the worker creates is linked to the domain, whichever way it made it ----
+    assert.match(session.config.systemMessage.content, /Pull requests you open for this domain are linked to it on their own/);
+    const linkTool = session.config.tools.find((t) => t.name === "domain_link_pr");
     assert.ok(linkTool.skipPermission);
     const prUrl = (id) => `https://dev.azure.com/msazure/P/_git/R/pullrequest/${id}`;
-    const linkedIds = async () => (await store.listTaskPrs(task.id)).map((p) => p.prId).sort();
+    const linkedIds = async () => (await store.listDomainPrs(domain.id)).map((p) => p.prId).sort();
     fakePrs.set(42, fakePr(42));
     session.emit("tool.execution_start", { toolCallId: "c1", toolName: "powershell", arguments: { command: "az repos pr create --title Fix" } });
     session.emit("tool.execution_complete", { toolCallId: "c1", success: true, result: { content: `Created ${prUrl(42)}` } });
     await until(async () => (await linkedIds()).includes(42), "the created PR linked");
-    assert.equal((await store.listTaskPrs(task.id))[0].source, "created");
+    assert.equal((await store.listDomainPrs(domain.id))[0].source, "created");
     fakePrs.set(43, fakePr(43));
     fakePrs.set(44, fakePr(44));
     session.emit("tool.execution_start", { toolCallId: "c2", toolName: "powershell", arguments: { command: "az repos pr create --title Fix" } });
@@ -439,20 +439,20 @@ try {
     session.emit("tool.execution_complete", { toolCallId: "c3", success: true, result: { content: prUrl(44) } });
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(await linkedIds(), [42], "a failed create, or a PR link a worker only read, isn't linked");
-    assert.equal(await linkTool.handler({ pr: prUrl(44) }, { sessionId: plain.sessionId }), "Linked PR 44 to the task.");
-    assert.equal(await linkTool.handler({ pr: prUrl(44) }, { sessionId: plain.sessionId }), "PR 44 is already linked to the task.");
+    assert.equal(await linkTool.handler({ pr: prUrl(44) }, { sessionId: plain.sessionId }), "Linked PR 44 to the domain.");
+    assert.equal(await linkTool.handler({ pr: prUrl(44) }, { sessionId: plain.sessionId }), "PR 44 is already linked to the domain.");
     assert.match(await linkTool.handler({ pr: "44" }, { sessionId: plain.sessionId }), /isn't an Azure DevOps git repository/);
 
     // ---- status lines: the worker's own, or one from its summary ----
-    assert.match(session.config.systemMessage.content, /post one status line with task_status/);
+    assert.match(session.config.systemMessage.content, /post one status line with domain_status/);
     assert.match(session.config.systemMessage.content, /write the chat answer before calling it/);
-    let statuses = await store.listStatuses({ taskId: task.id });
+    let statuses = await store.listStatuses({ domainId: domain.id });
     assert.deepEqual(
         statuses.map((s) => [s.author, s.text, s.sessionId]),
         [["parameter-editor-worker-1", "Did: Add tests", plain.sessionId]],
         "a turn that posted no status leaves its summary's first line",
     );
-    const statusTool = session.config.tools.find((t) => t.name === "task_status");
+    const statusTool = session.config.tools.find((t) => t.name === "domain_status");
     assert.ok(statusTool.skipPermission);
     assert.match(await statusTool.handler({ text: "x" }, { sessionId: "not-a-worker" }), /not one of the Workspace's workers/);
     assert.match(await statusTool.handler({ text: "  " }, { sessionId: plain.sessionId }), /^Status not posted: Write a short status line/);
@@ -461,9 +461,9 @@ try {
         return "I finished the schema.\nNext is the editor.";
     };
     await workers.messageWorker(plain.sessionId, "Do the schema");
-    await until(async () => (await stateOf(plain.sessionId)) === "turnDone" && (await store.listStatuses({ taskId: task.id })).length === 2, "status from the tool");
+    await until(async () => (await stateOf(plain.sessionId)) === "turnDone" && (await store.listStatuses({ domainId: domain.id })).length === 2, "status from the tool");
     await new Promise((r) => setTimeout(r, 30));
-    statuses = await store.listStatuses({ taskId: task.id });
+    statuses = await store.listStatuses({ domainId: domain.id });
     assert.deepEqual(
         statuses.map((s) => s.text),
         ["Schema done; wiring the editor next", "Did: Add tests"],
@@ -472,12 +472,12 @@ try {
     session.script = null;
 
     // ---- a PR-comment review only reads, through the app's tools and MCP alike ----
-    const commentsTool = session.config.tools.find((t) => t.name === "task_pr_comments");
-    assert.ok(commentsTool?.skipPermission, "the worker has task_pr_comments");
-    const buildsTool = session.config.tools.find((t) => t.name === "task_pr_builds");
-    assert.ok(buildsTool?.skipPermission, "the worker has task_pr_builds");
-    const spawnTool = session.config.tools.find((t) => t.name === "task_start_worker");
-    const workersBefore = (await store.listWorkers(task.id)).length;
+    const commentsTool = session.config.tools.find((t) => t.name === "domain_pr_comments");
+    assert.ok(commentsTool?.skipPermission, "the worker has domain_pr_comments");
+    const buildsTool = session.config.tools.find((t) => t.name === "domain_pr_builds");
+    assert.ok(buildsTool?.skipPermission, "the worker has domain_pr_builds");
+    const spawnTool = session.config.tools.find((t) => t.name === "domain_start_worker");
+    const workersBefore = (await store.listWorkers(domain.id)).length;
     const linkedBefore = await linkedIds();
     const notesBefore = await userNotes({ action: "read" });
     const seen = {};
@@ -509,17 +509,17 @@ try {
         seen.shell = await s.ask({ kind: "shell", intention: "Edit", fullCommandText: "echo x > a.txt" });
         return "Reviewed.";
     };
-    const reviewStatusCount = (await store.listStatuses({ taskId: task.id })).length;
+    const reviewStatusCount = (await store.listStatuses({ domainId: domain.id })).length;
     assert.equal(await workers.auditTurn(plain.sessionId, "Review PR 7's comments", "Review PR 7"), "done");
     const refused = /^While reviewing PR feedback, only read; /;
     for (const key of ["append", "write", "noAction", "todo", "status", "link", "vpropose", "vrun",     "check", "done", "buildCheck", "buildDone", "spawn"]) {
         assert.match(String(seen[key]), refused, `${key} is refused during a review`);
     }
-    assert.match(seen.append, /task_artifacts append can't run now/);
+    assert.match(seen.append, /domain_artifacts append can't run now/);
     assert.match(seen.review, refused, "audits cannot open draft cards");
-        assert.match(seen.spawn, /task_start_worker can't run now/);
-        assert.equal((await store.listWorkers(task.id)).length, workersBefore, "no worker was started");
-    assert.match(seen.status, /task_status can't run now/);
+        assert.match(seen.spawn, /domain_start_worker can't run now/);
+        assert.equal((await store.listWorkers(domain.id)).length, workersBefore, "no worker was started");
+    assert.match(seen.status, /domain_status can't run now/);
     assert.equal(seen.read, "# Design\n\nOption B.", "reading an artifact still works");
     assert.match(seen.list, /^note\.md · /);
     assert.equal(seen.notes, notesBefore);
@@ -530,7 +530,7 @@ try {
     assert.deepEqual(seen.mcpReadOnly, { kind: "approve-once" }, "a tool marked read-only runs");
     assert.equal(seen.shell.kind, "reject");
     assert.deepEqual(await linkedIds(), linkedBefore, "nothing was linked");
-    assert.equal((await store.listStatuses({ taskId: task.id })).length, reviewStatusCount, "nothing was posted");
+    assert.equal((await store.listStatuses({ domainId: domain.id })).length, reviewStatusCount, "nothing was posted");
     assert.doesNotMatch(await art({ action: "list" }), /x\.md/, "nothing was written");
     // Once the review ends, the same tools work again.
     assert.equal(await art({ action: "append", content: "After the review." }), "Added to note.md.");
@@ -593,15 +593,15 @@ try {
     await until(async () => (await stateOf(plain.sessionId)) === "turnDone", "turnDone after always");
 
     // ---- ask_user: answered from Today ----
-    const { task: second } = await store.createTask({ title: "Canary test scope" });
+    const { domain: second } = await store.createDomain({ title: "Canary test scope" });
     const answered = deferred();
     nextScript = async (s) => {
         answered.resolve(await s.question({ question: "Which regions?", choices: ["West US 2", "East US"] }));
         const free = await s.question({ question: "Anything else?" });
         return `Using ${free.answer}`;
     };
-    const asker = await workers.startWorker({ taskId: second.id, cwd: repo, prompt: "Scope the canary" });
-    assert.equal(asker.label, "canary-test-scope-worker-1", "one folder, two tasks: each names its own");
+    const asker = await workers.startWorker({ domainId: second.id, cwd: repo, prompt: "Scope the canary" });
+    assert.equal(asker.label, "canary-test-scope-worker-1", "one folder, two domains: each names its own");
     let q = await until(() => workers.workerLiveState(asker.sessionId).requests[0], "a question");
     assert.equal(q.kind, "question");
     assert.equal(q.title, "Which regions?");
@@ -968,39 +968,39 @@ try {
     // ---- a terminal for a folder that is gone is refused, not crashed into ----
     const gone = join(root, "repos", "Gone");
     mkdirSync(gone, { recursive: true });
-    const { task: third } = await store.createTask({ title: "Folder moves" });
-    const mover = await workers.startWorker({ taskId: third.id, cwd: gone, prompt: "hi" });
+    const { domain: third } = await store.createDomain({ title: "Folder moves" });
+    const mover = await workers.startWorker({ domainId: third.id, cwd: gone, prompt: "hi" });
     await until(async () => (await stateOf(mover.sessionId)) === "turnDone", "mover turn");
     rmSync(gone, { recursive: true, force: true });
     await assert.rejects(workers.openWorkerTerminal(mover.sessionId), /folder no longer exists/);
     assert.equal(created.at(-1).disconnected, 0, "a refused handoff keeps the session attached");
     await assert.rejects(workers.spawnResumeTerminal(mover.sessionId, gone, "x"), /Folder not found/);
 
-    // ---- a done task: one of its workers writes recap.md ----
+    // ---- a done domain: one of its workers writes recap.md ----
     workers.RECAP_LIMITS.pollMs = 10;
-    const statusCount = (await store.listStatuses({ taskId: task.id })).length;
+    const statusCount = (await store.listStatuses({ domainId: domain.id })).length;
     const guard = [];
     relive.script = async (s) => {
         guard.push(await s.ask({ kind: "shell", fullCommandText: "git push" }));
         guard.push(await s.question({ question: "Should I push?" }));
-        guard.push(await s.config.tools.find((t) => t.name === "task_start_worker").handler({ instructions: "x" }, { sessionId: s.sessionId }));
+        guard.push(await s.config.tools.find((t) => t.name === "domain_start_worker").handler({ instructions: "x" }, { sessionId: s.sessionId }));
         guard.push(await s.config.tools.find(t => t.name === "review_with_user").handler({ kind: "teams", recipient: "river@example.test", body: "Recap" }, { sessionId: s.sessionId }));
         return "Here's the recap:\n\n# Recap: Parameter editor\n\n- Goal: an editor for block parameters.\n- Decision: option B, for the simpler schema.";
     };
-    await store.updateTask(task.id, { status: "done" });
-    await workers.recapIdle(task.id);
-    const recap = await store.readArtifact(task.id, "recap.md");
+    await store.updateDomain(domain.id, { status: "done" });
+    await workers.recapIdle(domain.id);
+    const recap = await store.readArtifact(domain.id, "recap.md");
     assert.match(
         recap.content,
-        /^# Recap: Parameter editor\n\n_Task done .+ · recap by parameter-editor-worker-1_\n\n- Goal: an editor for block parameters\.\n- Decision: option B, for the simpler schema\.\n$/,
+        /^# Recap: Parameter editor\n\n_Domain done .+ · recap by parameter-editor-worker-1_\n\n- Goal: an editor for block parameters\.\n- Decision: option B, for the simpler schema\.\n$/,
         "the lead-in goes; a byline is added under the heading",
     );
-    assert.equal(relive.displayed.at(-1), "Write the task's recap (recap.md).");
-    assert.match(relive.sent.at(-1), /^The task "Parameter editor" is done\. Write its recap\./);
-    assert.match(relive.sent.at(-1), /Status timeline over the task's life, oldest first:\n- .+ · parameter-editor-worker-1: Did: Add tests\n- .+ · parameter-editor-worker-1: Schema done; wiring the editor next\n/);
-    // A long task: the first and latest updates, with the gap between them named.
+    assert.equal(relive.displayed.at(-1), "Write the domain's recap (recap.md).");
+    assert.match(relive.sent.at(-1), /^The domain "Parameter editor" is done\. Write its recap\./);
+    assert.match(relive.sent.at(-1), /Status timeline over the domain's life, oldest first:\n- .+ · parameter-editor-worker-1: Did: Add tests\n- .+ · parameter-editor-worker-1: Schema done; wiring the editor next\n/);
+    // A long domain: the first and latest updates, with the gap between them named.
     const many = Array.from({ length: 260 }, (_, i) => ({ id: 260 - i, at: new Date(2026, 9, 1, 9, 0, 260 - i).toISOString(), author: "w", text: `u${260 - i}` }));
-    const long = workers.recapPrompt({ title: "Long task" }, "done", many);
+    const long = workers.recapPrompt({ title: "Long domain" }, "done", many);
     assert.match(long, /- .+ · w: u1\n/, "the very first update is in");
     assert.match(long, /- .+ · w: u50\n- \(60 updates in between left out\)\n- .+ · w: u111\n/);
     assert.match(long, /- .+ · w: u260$/, "and the latest");
@@ -1010,35 +1010,35 @@ try {
     assert.equal(guard[2], "While writing the recap, only read.", "or start a worker");
     assert.match(guard[3], /cannot ask/, "a recap cannot open a draft decision");
     assert.equal(workers.workerLiveState(plain.sessionId).requests.length, 0, "nothing reached Needs you");
-    assert.equal((await store.listStatuses({ taskId: task.id })).length, statusCount, "the recap posts no status");
-    assert.equal((await store.getWorker(plain.sessionId)).summary, "Wrote the task's recap (recap.md).");
-    assert.equal(workers.recapState(task.id), null);
-    assert.match((await store.listEvents({ taskId: task.id, kinds: ["task.recap"] }))[0].text, /parameter-editor-worker-1 wrote the recap/);
+    assert.equal((await store.listStatuses({ domainId: domain.id })).length, statusCount, "the recap posts no status");
+    assert.equal((await store.getWorker(plain.sessionId)).summary, "Wrote the domain's recap (recap.md).");
+    assert.equal(workers.recapState(domain.id), null);
+    assert.match((await store.listEvents({ domainId: domain.id, kinds: ["domain.recap"] }))[0].text, /parameter-editor-worker-1 wrote the recap/);
     relive.script = null;
 
-    // ---- a done task takes no more work ----
-    await assert.rejects(workers.messageWorker(plain.sessionId, "More"), /Reopen the task/);
-    await assert.rejects(workers.startWorker({ taskId: task.id, cwd: repo, prompt: "x" }), /Reopen the task/);
-    const reliveSpawn = relive.config.tools.find((t) => t.name === "task_start_worker");
-    assert.match(await reliveSpawn.handler({ instructions: "x" }, { sessionId: plain.sessionId }), /^Not started: Reopen the task/, "nor from a worker");
+    // ---- a done domain takes no more work ----
+    await assert.rejects(workers.messageWorker(plain.sessionId, "More"), /Reopen the domain/);
+    await assert.rejects(workers.startWorker({ domainId: domain.id, cwd: repo, prompt: "x" }), /Reopen the domain/);
+    const reliveSpawn = relive.config.tools.find((t) => t.name === "domain_start_worker");
+    assert.match(await reliveSpawn.handler({ instructions: "x" }, { sessionId: plain.sessionId }), /^Not started: Reopen the domain/, "nor from a worker");
 
     // ---- marked done mid-turn: the recap waits for the turn to end ----
     const moverSession = created.find((s) => s.sessionId === mover.sessionId);
     const held = deferred();
     moverSession.script = async (s, prompt) => {
-        if (prompt.startsWith("The task")) return "# Recap: Folder moves\n\nMoved the folders.";
+        if (prompt.startsWith("The domain")) return "# Recap: Folder moves\n\nMoved the folders.";
         await held.promise;
         return "Moved.";
     };
     await workers.messageWorker(mover.sessionId, "Move them");
     await until(() => workers.isWorkerBusy(mover.sessionId), "mover busy");
-    await store.updateTask(third.id, { status: "done" });
+    await store.updateDomain(third.id, { status: "done" });
     await until(() => workers.recapState(third.id)?.state === "waiting", "recap waiting on the turn");
     assert.ok(!existsSync(join(store.artifactsDir(third.id), "recap.md")));
     held.resolve();
     await workers.recapIdle(third.id);
-    assert.match((await store.readArtifact(third.id, "recap.md")).content, /^# Recap: Folder moves\n\n_Task done .+ · recap by folder-moves-worker-1_/);
-    assert.deepEqual(moverSession.sent.slice(-2).map((p) => p.slice(0, 16)), ["Move them", 'The task "Folder']);
+    assert.match((await store.readArtifact(third.id, "recap.md")).content, /^# Recap: Folder moves\n\n_Domain done .+ · recap by folder-moves-worker-1_/);
+    assert.deepEqual(moverSession.sent.slice(-2).map((p) => p.slice(0, 18)), ["Move them", 'The domain "Folder']);
 
     // ---- reopened while it waits: no recap, the work isn't over ----
     const held2 = deferred();
@@ -1046,12 +1046,12 @@ try {
         await held2.promise;
         return "Again.";
     };
-    await store.updateTask(third.id, { status: "open" });
+    await store.updateDomain(third.id, { status: "open" });
     await workers.messageWorker(mover.sessionId, "One more");
     await until(() => workers.isWorkerBusy(mover.sessionId), "busy again");
-    await store.updateTask(third.id, { status: "done" });
+    await store.updateDomain(third.id, { status: "done" });
     await until(() => workers.recapState(third.id)?.state === "waiting", "waiting again");
-    await store.updateTask(third.id, { status: "open" });
+    await store.updateDomain(third.id, { status: "open" });
     held2.resolve();
     assert.equal(await workers.writeRecap(third.id, "done"), false, "a second call joins the running one");
     assert.equal(workers.recapState(third.id), null);
@@ -1070,25 +1070,25 @@ try {
     assert.match((await store.readArtifact(third.id, "recap.md")).content, /^# Recap: Folder moves\n\n_Written .+ · recap by folder-moves-worker-1_\n\n- Folders moved to the new layout\.\n$/);
     assert.equal(workers.recapState(third.id), null);
     moverSession.script = null;
-    const { task: lonely } = await store.createTask({ title: "No workers" });
+    const { domain: lonely } = await store.createDomain({ title: "No workers" });
     assert.equal(await workers.writeRecap(lonely.id, "done"), false, "no workers, no recap");
     assert.equal(workers.recapState(lonely.id), null);
-    await store.deleteTask(lonely.id);
+    await store.deleteDomain(lonely.id);
 
     // ---- remove deletes the session and the row ----
     await workers.removeWorker(asker.sessionId);
     assert.deepEqual(removed, [asker.sessionId]);
     assert.equal(await store.getWorker(asker.sessionId), null);
 
-    // ---- task delete discards its workers' sessions ----
-    await workers.discardWorkerSessions(await store.deleteTask(task.id));
+    // ---- domain delete discards its workers' sessions ----
+    await workers.discardWorkerSessions(await store.deleteDomain(domain.id));
     assert.deepEqual(removed, [asker.sessionId, plain.sessionId]);
-    await workers.discardWorkerSessions(await store.deleteTask(third.id));
+    await workers.discardWorkerSessions(await store.deleteDomain(third.id));
 
-    // ---- removing a task: it leaves Today, a worker writes the recap, then all but its Artifacts goes ----
-    const { task: fourth } = await store.createTask({ title: "Retire the old API" });
-    await assert.rejects(workers.startWorker({ taskId: fourth.id, cwd: repo, prompt: "Plan it", approvals: "yolo" }), /Unknown approvals setting/);
-    const retirer = await workers.startWorker({ taskId: fourth.id, cwd: repo, prompt: "Plan it", approvals: "plan" });
+    // ---- removing a domain: it leaves Today, a worker writes the recap, then all but its Artifacts goes ----
+    const { domain: fourth } = await store.createDomain({ title: "Retire the old API" });
+    await assert.rejects(workers.startWorker({ domainId: fourth.id, cwd: repo, prompt: "Plan it", approvals: "yolo" }), /Unknown approvals setting/);
+    const retirer = await workers.startWorker({ domainId: fourth.id, cwd: repo, prompt: "Plan it", approvals: "plan" });
     await until(async () => (await stateOf(retirer.sessionId)) === "turnDone", "retirer turn");
     const retirerSession = created.find((s) => s.sessionId === retirer.sessionId);
     assert.deepEqual([(await store.getWorker(retirer.sessionId)).mode, retirerSession.modeSets[0]], ["plan", ["plan", "interactive"]], "a worker can start out planning");
@@ -1101,22 +1101,22 @@ try {
     };
     await workers.messageWorker(retirer.sessionId, "Long work");
     await until(() => workers.isWorkerBusy(retirer.sessionId), "retirer busy");
-    assert.deepEqual(await workers.removeTask(fourth.id), { recap: true });
-    assert.ok(!(await store.listTasks()).some((t) => t.id === fourth.id), "it leaves Today at once");
-    await assert.rejects(workers.startWorker({ taskId: fourth.id, cwd: repo, prompt: "x" }), /being removed/);
-    assert.deepEqual(await workers.removeTask(fourth.id), { recap: true }, "a second Remove joins the first");
+    assert.deepEqual(await workers.removeDomain(fourth.id), { recap: true });
+    assert.ok(!(await store.listDomains()).some((t) => t.id === fourth.id), "it leaves Today at once");
+    await assert.rejects(workers.startWorker({ domainId: fourth.id, cwd: repo, prompt: "x" }), /being removed/);
+    assert.deepEqual(await workers.removeDomain(fourth.id), { recap: true }, "a second Remove joins the first");
     await workers.removalsIdle();
-    assert.equal(await store.getTask(fourth.id), null);
+    assert.equal(await store.getDomain(fourth.id), null);
     assert.ok(retirerSession.aborted >= 1, "its running turn was stopped first");
     assert.equal(retirerSession.modeSets.at(-1)[0], "interactive", "the recap runs out of plan mode");
     assert.ok(removed.includes(retirer.sessionId), "its worker's Copilot session is deleted");
-    assert.match(readFileSync(join(store.artifactsDir(fourth.id), "recap.md"), "utf8"), /^# Recap: Retire the old API\n\n_Task removed .+ · recap by retire-the-old-api-worker-1/);
+    assert.match(readFileSync(join(store.artifactsDir(fourth.id), "recap.md"), "utf8"), /^# Recap: Retire the old API\n\n_Domain removed .+ · recap by retire-the-old-api-worker-1/);
     assert.ok(existsSync(store.notePath(fourth.id)), "the Artifacts folder stays");
-    assert.ok(existsSync(join(store.taskDir(fourth.id), "task.json")));
+    assert.ok(existsSync(join(store.domainDir(fourth.id), "domain.json")));
 
     // Marked done, then removed while the recap is being written: the recap still lands.
-    const { task: fifth } = await store.createTask({ title: "Ship the editor" });
-    const shipper = await workers.startWorker({ taskId: fifth.id, cwd: repo, prompt: "Ship it" });
+    const { domain: fifth } = await store.createDomain({ title: "Ship the editor" });
+    const shipper = await workers.startWorker({ domainId: fifth.id, cwd: repo, prompt: "Ship it" });
     await until(async () => (await stateOf(shipper.sessionId)) === "turnDone", "shipper turn");
     const shipperSession = created.find((s) => s.sessionId === shipper.sessionId);
     const writing = deferred();
@@ -1124,51 +1124,51 @@ try {
         await writing.promise;
         return "# Recap: Ship the editor\n\n- Shipped behind a flag.";
     };
-    await store.updateTask(fifth.id, { status: "done" });
+    await store.updateDomain(fifth.id, { status: "done" });
     await until(() => workers.recapState(fifth.id)?.state === "writing", "recap being written");
-    await workers.removeTask(fifth.id);
+    await workers.removeDomain(fifth.id);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(shipperSession.aborted, 0, "the worker writing the recap isn't stopped");
     writing.resolve();
     await workers.removalsIdle();
-    assert.equal(await store.getTask(fifth.id), null);
-    assert.match(readFileSync(join(store.artifactsDir(fifth.id), "recap.md"), "utf8"), /^# Recap: Ship the editor\n\n_Task done .+\n\n- Shipped behind a flag\.\n$/);
+    assert.equal(await store.getDomain(fifth.id), null);
+    assert.match(readFileSync(join(store.artifactsDir(fifth.id), "recap.md"), "utf8"), /^# Recap: Ship the editor\n\n_Domain done .+\n\n- Shipped behind a flag\.\n$/);
 
-    const { task: empty } = await store.createTask({ title: "Nothing here" });
-    assert.deepEqual(await workers.removeTask(empty.id), { recap: false });
+    const { domain: empty } = await store.createDomain({ title: "Nothing here" });
+    assert.deepEqual(await workers.removeDomain(empty.id), { recap: false });
     await workers.removalsIdle();
-    assert.equal(await store.getTask(empty.id), null);
+    assert.equal(await store.getDomain(empty.id), null);
     assert.ok(!existsSync(join(store.artifactsDir(empty.id), "recap.md")));
-    await assert.rejects(workers.removeTask(empty.id), /Task not found/);
+    await assert.rejects(workers.removeDomain(empty.id), /Domain not found/);
 
     // A removal the app closed in the middle of finishes on the next start.
-    const { task: half } = await store.createTask({ title: "Half removed" });
+    const { domain: half } = await store.createDomain({ title: "Half removed" });
     await store.beginRemoval(half.id);
     workers.resumeRemovals();
     workers.resumeRemovals();
-    await until(async () => !(await store.getTask(half.id)), "resumed removal");
+    await until(async () => !(await store.getDomain(half.id)), "resumed removal");
     await workers.removalsIdle();
 
     // ---- a turn whose session.idle never arrives still ends, and Stop always ends one ----
     const { SETTLE } = await import("../copilot-runtime.mjs");
     const settleDefaults = { ...SETTLE };
     Object.assign(SETTLE, { checkMs: 20, checkTimeoutMs: 40, stopPollMs: 10, stopGraceMs: 300 });
-    const { task: lostTask } = await store.createTask({ title: "Lost idle" });
+    const { domain: lostDomain } = await store.createDomain({ title: "Lost idle" });
     const seenActivity = [];
     nextLive = async (s) => {
-        s.emit("tool.execution_start", { toolCallId: "ts1", toolName: "task_status", arguments: {} });
+        s.emit("tool.execution_start", { toolCallId: "ts1", toolName: "domain_status", arguments: {} });
         seenActivity.push(workers.workerLiveState(s.sessionId).activity);
         s.emit("tool.execution_complete", { toolCallId: "ts1", success: true, result: { content: "ok" } });
         seenActivity.push(workers.workerLiveState(s.sessionId).activity);
         s.emit("assistant.message", { content: "Posted the status." });
         s.processing = false; // the turn is over, and its session.idle is lost
     };
-    const lost = await workers.startWorker({ taskId: lostTask.id, cwd: repo, prompt: "Post a status" });
+    const lost = await workers.startWorker({ domainId: lostDomain.id, cwd: repo, prompt: "Post a status" });
     const lostSession = created.at(-1);
     assert.ok(lostSession instanceof LiveFakeSession);
     await until(async () => (await stateOf(lost.sessionId)) === "turnDone", "a turn without session.idle ended");
     assert.equal((await store.getWorker(lost.sessionId)).summary, "Posted the status.");
-    assert.deepEqual(seenActivity, ["task_status", ""], "“Using task_status…” lasts as long as the call");
+    assert.deepEqual(seenActivity, ["domain_status", ""], "“Using domain_status…” lasts as long as the call");
     assert.equal(workers.workerLiveState(lost.sessionId).busy, false);
     assert.equal(lostSession.all.size, 0, "the turn's listener is gone");
 
@@ -1245,9 +1245,9 @@ try {
 
     // ---- queue and steer while a worker works ----
     {
-        const { task: qTask } = await store.createTask({ title: "Queue while working" });
+        const { domain: qDomain } = await store.createDomain({ title: "Queue while working" });
         await assert.rejects(
-            workers.startWorker({ taskId: qTask.id, cwd: repo, prompt: "x", model: "claude-haiku-4.5", effort: "high" }),
+            workers.startWorker({ domainId: qDomain.id, cwd: repo, prompt: "x", model: "claude-haiku-4.5", effort: "high" }),
             /doesn't take a reasoning effort/,
         );
         const turns = [];
@@ -1261,7 +1261,7 @@ try {
                 s.emit("session.idle", {});
             };
         };
-        const qw = await workers.startWorker({ taskId: qTask.id, cwd: repo, prompt: "Long job", model: "gpt-5-mini", effort: "low" });
+        const qw = await workers.startWorker({ domainId: qDomain.id, cwd: repo, prompt: "Long job", model: "gpt-5-mini", effort: "low" });
         const qs = created.at(-1);
         assert.deepEqual([qs.config.model, qs.config.reasoningEffort], ["gpt-5-mini", "low"], "a worker starts on the chosen model and effort");
         qs.onAbort = () => (qs.processing = false);
@@ -1435,7 +1435,7 @@ try {
 
     // ---- images: pasted ones go with the message as files, in turns, steered and queued ----
     {
-        const { task: iTask } = await store.createTask({ title: "Images" });
+        const { domain: iDomain } = await store.createDomain({ title: "Images" });
         const png = (seed) => {
             const bytes = Buffer.alloc(64, seed);
             Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes);
@@ -1455,7 +1455,7 @@ try {
                 s.emit("session.idle", {});
             };
         };
-        const iw = await workers.startWorker({ taskId: iTask.id, cwd: repo, prompt: "Start" });
+        const iw = await workers.startWorker({ domainId: iDomain.id, cwd: repo, prompt: "Start" });
         const is = created.at(-1);
         is.onAbort = () => (is.processing = false);
         const view = () => workers.workerLiveState(iw.sessionId);
@@ -1498,48 +1498,48 @@ try {
         await workers.removeWorker(iw.sessionId);
     }
 
-    // ---- a worker starts another on its own task, when the user asks it to ----
+    // ---- a worker starts another on its own domain, when the user asks it to ----
     {
-        const { task: sib } = await store.createTask({ title: "Sibling work" });
-        const { task: other } = await store.createTask({ title: "Someone else's" });
-        const first = await workers.startWorker({ taskId: sib.id, cwd: repo, prompt: "Start" });
+        const { domain: sib } = await store.createDomain({ title: "Sibling work" });
+        const { domain: other } = await store.createDomain({ title: "Someone else's" });
+        const first = await workers.startWorker({ domainId: sib.id, cwd: repo, prompt: "Start" });
         await until(async () => (await stateOf(first.sessionId)) === "turnDone", "first worker's turn");
         const firstSession = created.find((s) => s.sessionId === first.sessionId);
-        assert.match(firstSession.config.systemMessage.content, /task_start_worker only when the user explicitly asks for one, never on your own/);
-        const startTool = firstSession.config.tools.find((t) => t.name === "task_start_worker");
-        assert.ok(startTool?.skipPermission, "the worker has task_start_worker");
+        assert.match(firstSession.config.systemMessage.content, /domain_start_worker only when the user explicitly asks for one, never on your own/);
+        const startTool = firstSession.config.tools.find((t) => t.name === "domain_start_worker");
+        assert.ok(startTool?.skipPermission, "the worker has domain_start_worker");
         const start = (args, sessionId = first.sessionId) => startTool.handler(args, { sessionId });
         assert.match(await start({ instructions: "x" }, "not-a-worker"), /not one of the Workspace's workers/);
         assert.equal(await start({ instructions: "  " }), "Put what the new worker should do in instructions.");
         assert.match(await start({ instructions: "x", model: "bad model!" }), /^Not started: Unknown model/);
         assert.equal((await store.listWorkers(sib.id)).length, 1, "nothing started on a refusal");
 
-        const reply = await start({ instructions: "Take the docs", model: "gpt-5-mini", taskId: other.id });
-        const [, label, cwd] = reply.match(/^Started (\S+) in (.+?)\. It works beside you on this task/) || [];
+        const reply = await start({ instructions: "Take the docs", model: "gpt-5-mini", domainId: other.id });
+        const [, label, cwd] = reply.match(/^Started (\S+) in (.+?)\. It works beside you on this domain/) || [];
         assert.ok(label, reply);
         const sibling = (await store.listWorkers(sib.id)).find((w) => w.label === label);
-        assert.ok(sibling, "the new worker is on the asking worker's task, whatever the input said");
+        assert.ok(sibling, "the new worker is on the asking worker's domain, whatever the input said");
         assert.deepEqual(await store.listWorkers(other.id), []);
         assert.deepEqual([first.label, sibling.label], ["sibling-work-worker-1", "sibling-work-worker-2"]);
-        assert.equal(sibling.cwd, repo, "on a task without a folder it works in the asking worker's folder");
+        assert.equal(sibling.cwd, repo, "on a domain without a folder it works in the asking worker's folder");
         assert.equal(cwd, repo);
         const siblingSession = created.at(-1);
         assert.equal(siblingSession.sessionId, sibling.sessionId);
         assert.equal(siblingSession.config.model, "gpt-5-mini");
         await until(async () => (await stateOf(sibling.sessionId)) === "turnDone", "sibling's turn");
-        assert.equal(siblingSession.sent[0], `Instructions from ${first.label}, another worker on this task, passing on what the user asked:\nTake the docs`);
+        assert.equal(siblingSession.sent[0], `Instructions from ${first.label}, another worker on this domain, passing on what the user asked:\nTake the docs`);
         assert.equal(siblingSession.displayed[0], "Take the docs", "the chat shows what was asked, not the lead-in");
-        const started = await store.listEvents({ taskId: sib.id, kinds: ["worker.started"] });
+        const started = await store.listEvents({ domainId: sib.id, kinds: ["worker.started"] });
         assert.ok(started.some((e) => e.text.endsWith(`, by ${first.label}`)), "history names who started it");
         assert.ok(!started.find((e) => e.sessionId === first.sessionId).text.includes(", by "), "a worker the user starts names no one");
 
-        await workers.discardWorkerSessions(await store.deleteTask(sib.id));
-        await store.deleteTask(other.id);
+        await workers.discardWorkerSessions(await store.deleteDomain(sib.id));
+        await store.deleteDomain(other.id);
     }
 
     // ---- the history records what happened ----
     const kinds = new Set((await store.listEvents({ limit: 500 })).map((e) => e.kind));
-    for (const kind of ["worker.started", "worker.turnDone", "worker.needsInput", "worker.permission", "worker.answered", "worker.stopped", "worker.removed", "task.recap", "task.removing"]) {
+    for (const kind of ["worker.started", "worker.turnDone", "worker.needsInput", "worker.permission", "worker.answered", "worker.stopped", "worker.removed", "domain.recap", "domain.removing"]) {
         assert.ok(kinds.has(kind), `history has ${kind}`);
     }
 

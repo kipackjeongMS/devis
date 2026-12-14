@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 const tx = await import("../chat-transcript.mjs");
 const steps = await import("../web/chatSteps.js");
 const pane = await import("../web/chatPane.js");
-const model = await import("../web/taskChatModel.js");
+const model = await import("../web/domainChatModel.js");
 const reviewer = await import("../web/reviewerChatModel.js");
 
 let n = 0;
@@ -20,7 +20,7 @@ const done = (toolCallId, success = true) => ev("tool.execution_complete", { too
 {
     const text = "The change is already checked in. No further action is needed.";
     const complete = ev("session.task_complete", { summary: text, success: true });
-    const onlyTools = [user("Is that done?"), start("status", "task_status", { text: "Checked in" }), done("status"),
+    const onlyTools = [user("Is that done?"), start("status", "domain_status", { text: "Checked in" }), done("status"),
         start("complete", "task_complete", { summary: text }), done("complete")];
     const t = new tx.ChatTranscript();
     for (const e of onlyTools) t.add(e);
@@ -134,7 +134,7 @@ const done = (toolCallId, success = true) => ev("tool.execution_complete", { too
     assert.equal(t.messages()[2].steps[0].status, "running");
 }
 {
-    // Sub-agents' calls stay out; the task call that ran the sub-agent stays in.
+    // Sub-agents' calls stay out; the domain call that ran the sub-agent stays in.
     const list = tx.chatMessagesFromEvents([
         user("research"),
         start("t1", "task", { description: "Explore the repo", prompt: "..." }),

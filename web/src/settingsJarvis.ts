@@ -1,9 +1,9 @@
-// Settings' Jarvis workspace section: the folder new tasks get their own folder
+// Settings' Jarvis workspace section: the folder new domains get their own folder
 // in, where what needs you shows (its own panel or Devis's chat), and the
 // codebase, the repositories Jarvis workers can work in. Repos are
 // picked from Azure DevOps live (organization, then project, then its repos);
 // the app clones each once under the Jarvis folder, and each worker gets its
-// own git worktree of the ones its task needs.
+// own git worktree of the ones its domain needs.
 
 import { getJSON, postJSON } from "./api.js";
 import { el } from "./dom.js";
@@ -33,7 +33,7 @@ interface RepoInfo {
 export interface JarvisSettings {
   section: HTMLElement;
   /** What Save writes to the config. */
-  values(): { codebase: CodebaseRepo[]; taskRoot: string; needsIn: NeedsIn };
+  values(): { codebase: CodebaseRepo[]; domainRoot: string; needsIn: NeedsIn };
   /** After Save: clone what's new, and show it cloning. */
   saved(): Promise<void>;
 }
@@ -60,20 +60,20 @@ export function jarvisSettings(config: Config, orgs: () => string[], card: CardF
   const section = el(`<section class="settings-group" aria-labelledby="settingsJarvis"></section>`);
   section.appendChild(el(`<h2 id="settingsJarvis">Workspace</h2>`));
 
-  // ---- task folders ----
-  let taskRoot = config.taskRoot || "";
+  // ---- domain folders ----
+  let domainRoot = config.domainRoot || "";
   const rootCard = card(
     "folder",
-    "Task folders",
-    "Each new task gets its own folder here, named after its title in lowercase with dashes for spaces, like <code>some-work-needed</code>. Each of its workers works in a folder inside it, with a git worktree of every repository it needs. You can pick another folder when you add a task.",
-    "settingsTaskRoot",
+    "Domain folders",
+    "Each new domain gets its own folder here, named after its title in lowercase with dashes for spaces, like <code>some-work-needed</code>. Each of its workers works in a folder inside it, with a git worktree of every repository it needs. You can pick another folder when you add a domain.",
+    "settingsDomainRoot",
     true
   );
   const rootInput = el(
-    `<input type="text" class="settings-folder-input" aria-labelledby="settingsTaskRoot" placeholder="e.g. C:\\work\\tasks" />`
+    `<input type="text" class="settings-folder-input" aria-labelledby="settingsDomainRoot" placeholder="e.g. C:\\work\\domains" />`
   ) as HTMLInputElement;
-  rootInput.value = taskRoot;
-  rootInput.addEventListener("input", () => (taskRoot = rootInput.value));
+  rootInput.value = domainRoot;
+  rootInput.addEventListener("input", () => (domainRoot = rootInput.value));
   rootCard.querySelector<HTMLElement>(".settings-card-control")!.appendChild(rootInput);
   section.appendChild(rootCard);
 
@@ -318,7 +318,7 @@ export function jarvisSettings(config: Config, orgs: () => string[], card: CardF
 
   return {
     section,
-    values: () => ({ codebase: codebase.map((r) => ({ ...r })), taskRoot: taskRoot.trim(), needsIn }),
+    values: () => ({ codebase: codebase.map((r) => ({ ...r })), domainRoot: domainRoot.trim(), needsIn }),
     saved: async () => {
       try {
         const res: { repos: CodebaseEntry[]; dir: string } = await postJSON("/api/jarvis/codebase/sync", {});

@@ -137,7 +137,7 @@ const settleIn = async (promise, ms, label) => {
     assert.equal(rt.replyText(await sendAndSettle(s, { prompt: "Go" }, 5000, { chat: true })), "The direct answer");
 }
 
-// ---- autopilot ends on its idle once the task completes ----
+// ---- autopilot ends on its idle once the domain completes ----
 for (const done of ["session.task_complete", "session.autopilot_stopped"]) {
     const s = new Fake(async (s) => {
         s.emit("assistant.message", { content: "Step one" });
@@ -167,7 +167,7 @@ for (const done of ["session.task_complete", "session.autopilot_stopped"]) {
 // ---- THE BUG: the turn finished but its session.idle never came ----
 {
     const s = new Fake(async (s) => {
-        s.emit("tool.execution_start", { toolCallId: "t1", toolName: "task_status" });
+        s.emit("tool.execution_start", { toolCallId: "t1", toolName: "domain_status" });
         s.emit("tool.execution_complete", { toolCallId: "t1", success: true });
         s.emit("assistant.message", { content: "Posted the status." });
         s.processing = false; // …and no session.idle

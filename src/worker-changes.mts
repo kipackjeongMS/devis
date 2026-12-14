@@ -10,7 +10,7 @@ import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { diffLines, type Hunk } from "./ado.mjs";
 import { GIT_LIMITS } from "./jarvis-codebase.mjs";
-import { JarvisError, asJarvisId, getTask, getWorker, listWorktrees, type JarvisWorker, type Worktree } from "./jarvis-store.mjs";
+import { JarvisError, asJarvisId, getDomain, getWorker, listWorktrees, type JarvisWorker, type Worktree } from "./jarvis-store.mjs";
 import { isWorkerBusy } from "./jarvis-workers.mjs";
 
 export type ChangesMode = "branch" | "uncommitted" | "last";
@@ -45,7 +45,7 @@ export interface RepoChanges {
 export interface WorkerChanges {
     mode: ChangesMode;
     at: string;
-    worker: { name: string; task: string; busy: boolean; state: string; taskId: string };
+    worker: { name: string; domain: string; busy: boolean; state: string; domainId: string };
     repos: RepoChanges[];
 }
 
@@ -416,12 +416,12 @@ async function addDiskFacts(root: string, files: ChangedFile[]): Promise<void> {
 export async function listWorkerChanges(sessionId: unknown, modeValue: unknown): Promise<WorkerChanges> {
     const mode = asMode(modeValue);
     const worker = await requireWorker(sessionId);
-    const [task, trees] = await Promise.all([getTask(worker.taskId), listWorktrees({ sessionId: worker.sessionId })]);
+    const [domain, trees] = await Promise.all([getDomain(worker.domainId), listWorktrees({ sessionId: worker.sessionId })]);
     const repos = await Promise.all(trees.map((t) => repoChanges(t, mode, worker.label)));
     return {
         mode,
         at: new Date().toISOString(),
-        worker: { name: worker.label, task: task?.title || "", busy: isWorkerBusy(worker.sessionId), state: worker.state, taskId: worker.taskId },
+        worker: { name: worker.label, domain: domain?.title || "", busy: isWorkerBusy(worker.sessionId), state: worker.state, domainId: worker.domainId },
         repos,
     };
 }

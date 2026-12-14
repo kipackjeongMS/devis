@@ -117,19 +117,19 @@ try {
 
     // ---- to-dos made from Needs you items ----
     {
-        const taskId = "11111111-2222-4333-8444-555555555555";
-        const src = (key, over = {}) => ({ key, taskId, taskTitle: "Canary   scope", who: "appconfig", ...over });
+        const domainId = "11111111-2222-4333-8444-555555555555";
+        const src = (key, over = {}) => ({ key, domainId, domainTitle: "Canary   scope", who: "appconfig", ...over });
         const answer = await notes.addTodo("Answer appconfig: Which region?", "you", src("need:req:s1:r1"));
-        assert.deepEqual(answer.source, { key: "need:req:s1:r1", taskId, taskTitle: "Canary scope", who: "appconfig" }, "it remembers the ask");
+        assert.deepEqual(answer.source, { key: "need:req:s1:r1", domainId, domainTitle: "Canary scope", who: "appconfig" }, "it remembers the ask");
         assert.equal(answer.doneNote, null);
         const again = await notes.addTodo("Answer it again", "you", src("need:req:s1:r1"));
         assert.equal(again.id, answer.id, "the same ask makes one to-do while it's open");
         assert.equal((await notes.listTodos()).filter((t) => t.source?.key === "need:req:s1:r1").length, 1);
         await assert.rejects(notes.addTodo("x", "you", src("need:other:s1")), /isn't a Needs you item/);
         await assert.rejects(notes.addTodo("x", "you", src("../../etc")), /isn't a Needs you item/);
-        await assert.rejects(notes.addTodo("x", "you", src("need:req:s1:r2", { taskId: "nope" })), /has no task/);
+        await assert.rejects(notes.addTodo("x", "you", src("need:req:s1:r2", { domainId: "nope" })), /has no domain/);
         const failed = await notes.addTodo("See why ui's turn failed", "you", src("need:fail:s2:2026-10-26T10:00:00.000Z", { who: "ui" }));
-        const proposal = await notes.addTodo("Review the validation chain", "you", src(`need:val:${taskId}:proposal:2026-10-26T09:00:00.000Z`));
+        const proposal = await notes.addTodo("Review the validation chain", "you", src(`need:val:${domainId}:proposal:2026-10-26T09:00:00.000Z`));
         assert.match(await notes.notesForAgent(), /Answer appconfig: Which region\? \(from Needs you: Canary scope\)/, "agents see where it came from");
 
         // The ask goes: its to-do ticks itself, once. What's still there stays open; skipped kinds aren't touched.
@@ -156,7 +156,7 @@ try {
         await notes.settleNeedTodos(new Set());
         assert.equal((await notes.listTodos()).find((t) => t.id === own.id).done, false);
         // Once its to-do is done, the same ask can be taken on again.
-        const reAdded = await notes.addTodo("Review it again", "you", src(`need:val:${taskId}:proposal:2026-10-26T09:00:00.000Z`));
+        const reAdded = await notes.addTodo("Review it again", "you", src(`need:val:${domainId}:proposal:2026-10-26T09:00:00.000Z`));
         assert.notEqual(reAdded.id, proposal.id);
     }
 
@@ -164,12 +164,12 @@ try {
     {
         const pr = { org: "MSAzure", project: "One", repoId: "0d3c1a2b-1111-4222-8333-444455556666", id: 12345 };
         const url = "https://dev.azure.com/msazure/One/_git/AppConfig-Service/pullrequest/12345";
-        const src = (over = {}) => ({ key: "pr:msazure:12345", taskId: "ignored", taskTitle: "PR 12345:   Fix the   cache", who: "Dana's PR", link: url, pr, ...over });
+        const src = (over = {}) => ({ key: "pr:msazure:12345", domainId: "ignored", domainTitle: "PR 12345:   Fix the   cache", who: "Dana's PR", link: url, pr, ...over });
         assert.equal(notes.prTodoKey("MSAzure", 12345), "pr:msazure:12345", "the org is lowercased");
         const review = await notes.addTodo("Review PR 12345: Fix the cache", "you", src());
         assert.deepEqual(
             review.source,
-            { key: "pr:msazure:12345", taskId: "", taskTitle: "PR 12345: Fix the cache", who: "Dana's PR", link: url, pr },
+            { key: "pr:msazure:12345", domainId: "", domainTitle: "PR 12345: Fix the cache", who: "Dana's PR", link: url, pr },
             "it remembers the PR, its project and repo, and its page in Azure DevOps",
         );
         assert.equal((await notes.addTodo("Review it twice", "you", src())).id, review.id, "the same PR makes one to-do while it's open");
@@ -239,7 +239,7 @@ try {
         await assert.rejects(notes.addTodo("x", "you", undefined, { due: "2026-02-30" }), /real date/);
         await assert.rejects(notes.addTodo("x", "you", undefined, { due: "tomorrow" }), /YYYY-MM-DD/);
         await assert.rejects(
-            notes.addTodo("x", "you", { key: "need:req:s1:r1", taskId: "11111111-2222-4333-8444-555555555555" }, { parentId: ship.id }),
+            notes.addTodo("x", "you", { key: "need:req:s1:r1", domainId: "11111111-2222-4333-8444-555555555555" }, { parentId: ship.id }),
             /top of the list/,
             "a to-do from Needs you can't be a subtask",
         );
@@ -302,7 +302,7 @@ try {
         assert.match(read, new RegExp(`- \\[${ship.id}\\] Ship it! \\(low priority, due 2026-01-31\\)\\n  - \\[${s1.id}\\] Write the code\\n    - \\[${s1a.id}\\] Tests first\\n`), "subtasks are indented under their to-do");
         assert.match(read, new RegExp(`  - \\[${s2.id}\\] Get it reviewed \\(done, due 2026-02-02\\)`), "a done subtask shows as done");
 
-        // Starting a task: groups are checked, a subtask goes with its picked parent, and each must be open.
+        // Starting a domain: groups are checked, a subtask goes with its picked parent, and each must be open.
         const plan = await notes.planTodoStart([[s1a.id, ship.id], [other.id, s1a.id], []]);
         assert.deepEqual(plan.groups, [[ship.id], [other.id]], "a subtask goes with its picked to-do; a repeat counts once; empty groups go");
         assert.deepEqual(
@@ -319,15 +319,15 @@ try {
         await assert.rejects(notes.planTodoStart([[123456]]), /gone/);
         await assert.rejects(notes.planTodoStart(Array.from({ length: notes.TODO_START_MAX_WORKERS + 1 }, () => [ship.id])), /at most/);
 
-        // Linked to a task, its to-dos show it, and tick when it's done.
+        // Linked to a domain, its to-dos show it, and tick when it's done.
         const store = await import("../jarvis-store.mjs");
-        const { task } = await store.createTask({ title: "Ship it", description: "" });
-        await notes.linkTodosToTask([ship.id], task.id);
-        assert.equal((await byId()).get(ship.id).taskId, task.id);
-        await store.updateTask(task.id, { status: "done" });
+        const { domain } = await store.createDomain({ title: "Ship it", description: "" });
+        await notes.linkTodosToDomain([ship.id], domain.id);
+        assert.equal((await byId()).get(ship.id).domainId, domain.id);
+        await store.updateDomain(domain.id, { status: "done" });
         await new Promise((r) => setTimeout(r, 50));
         m = await byId();
-        assert.deepEqual([m.get(ship.id).done, m.get(ship.id).doneNote, m.get(s1a.id).done], [true, notes.TASK_DONE_NOTE, true], "the task done ticks its to-dos");
+        assert.deepEqual([m.get(ship.id).done, m.get(ship.id).doneNote, m.get(s1a.id).done], [true, notes.DOMAIN_DONE_NOTE, true], "the domain done ticks its to-dos");
         assert.equal(m.get(other.id).done, false, "other to-dos are left alone");
 
         // Deleting and clearing take the subtasks too; done ones past the limit go whole.

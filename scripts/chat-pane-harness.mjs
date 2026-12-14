@@ -125,7 +125,7 @@ assert.ok(withHost.indexOf('m:a"') < withHost.indexOf("nt:x") && withHost.indexO
 assert.notEqual(c.chatLogSig({ items: [hostItem] }), c.chatLogSig({ items: [{ ...hostItem, sig: "2" }] }), "a host item that changed repaints");
 
 // ---- a message sent with a notice attached: its name over the words, its details only for Devis ----
-const aboutMsg = c.messageHtml(msg("user", "[Needs you: Nova's question]\nTask (id t1).\n---\nIs it quick?", "u9"));
+const aboutMsg = c.messageHtml(msg("user", "[Needs you: Nova's question]\nDomain (id t1).\n---\nIs it quick?", "u9"));
 assert.match(aboutMsg, /class="chat-about">.*Nova.{1,6}s question<\/span><\/span><p>Is it quick\?<\/p>/);
 assert.doesNotMatch(aboutMsg, /id t1/, "the details are for Devis");
 assert.match(c.queueHtml({ queued: [{ id: "q9", text: "[Needs you: X]\nctx\n---\nlater" }] }), /chat-about[\s\S]*<p>later<\/p>/, "queued ones show it too");

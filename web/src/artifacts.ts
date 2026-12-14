@@ -1,6 +1,6 @@
-// Entry for artifacts.html: a task's Artifacts window. The desktop shell opens one per task with ?task=<id>, and
-// #file=<name> (with &edit=1 for the editor) names the file to show; the task's Artifacts tab opens it, and a second
-// open brings it forward on that file (src/artifacts-window.mts). The task's files are on the left, the open file on
+// Entry for artifacts.html: a domain's Artifacts window. The desktop shell opens one per domain with ?domain=<id>, and
+// #file=<name> (with &edit=1 for the editor) names the file to show; the domain's Artifacts tab opens it, and a second
+// open brings it forward on that file (src/artifacts-window.mts). The domain's files are on the left, the open file on
 // the right, read as Markdown and edited in place, saved as it's typed. Changes made here tell the Workspace
 // (artifactsWindow.ts).
 import { applyShellClasses } from "./shell.js";
@@ -29,7 +29,7 @@ import {
 } from "./jarvisModel.js";
 import { announceArtifactsChanged, artifactMediaUrl, artifactsHash, readArtifactsHash, resolveArtifactMedia } from "./artifactsWindow.js";
 
-const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DOMAIN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POLL_MS = 10_000;
 /** Typing pauses this long before it's written. */
 const SAVE_MS = 700;
@@ -43,8 +43,9 @@ applyShellClasses(params);
 
 const root = document.getElementById("arts") as HTMLElement;
 const titleEl = document.getElementById("artsTitle") as HTMLElement;
-const rawTask = (params.get("task") || "").trim();
-const taskId = TASK_ID.test(rawTask) ? rawTask.toLowerCase() : "";
+// ?task= is a window opened before tasks were renamed domains.
+const rawDomain = (params.get("domain") || params.get("task") || "").trim();
+const domainId = DOMAIN_ID.test(rawDomain) ? rawDomain.toLowerCase() : "";
 
 /** "edit" holds what's typed until it's on disk, so polls don't repaint it; "new" is the new-note form. */
 type Mode = "view" | "edit" | "new";
@@ -55,7 +56,7 @@ let dir = "";
 let listError = "";
 let listToken = 0;
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
-/** The task was removed: the window says so and stops asking. */
+/** The domain was removed: the window says so and stops asking. */
 let gone = false;
 
 /** The file on the right. */
@@ -98,7 +99,7 @@ function mount(): void {
       <p class="tm-path aw-dir" hidden></p>
     </aside>
     <section class="aw-main" aria-label="File"></section>`;
-  asks = mountArtifactAsks({ root, taskId, file: () => file, files: entries, workers: () => workers,
+  asks = mountArtifactAsks({ root, domainId, file: () => file, files: entries, workers: () => workers,
     canAsk: () => !gone && mode !== "new", open: name => pick(name), text: draft,
     block: () => { const area = live?.area(); return area && live ? { area, index: live.index() } : null; } });
 }
@@ -122,8 +123,8 @@ function stateHtml(tone: string, ic: "warning" | "file", title: string, text: st
   );
 }
 
-function paintNoTask(): void {
-  root.innerHTML = `<div class="cw-gone">${stateHtml("bad", "warning", "This window needs a task", "Open it from a task's Artifacts tab.")}</div>`;
+function paintNoDomain(): void {
+  root.innerHTML = `<div class="cw-gone">${stateHtml("bad", "warning", "This window needs a domain", "Open it from a domain's Artifacts tab.")}</div>`;
 }
 
 function paintGone(): void {
@@ -131,14 +132,14 @@ function paintGone(): void {
   root.innerHTML = `<div class="cw-gone">${stateHtml(
     "bad",
     "warning",
-    "This task is gone",
+    "This domain is gone",
     "It was removed from your Workspace.",
     `<button type="button" class="btn sm ghost" data-act="aw-close">Close window</button>`
   )}</div>`;
   root.querySelector<HTMLElement>('[data-act="aw-close"]')?.focus();
 }
 
-/** The task was removed. Text that wasn't saved stays, read-only, so it can still be copied. */
+/** The domain was removed. Text that wasn't saved stays, read-only, so it can still be copied. */
 function markGone(): void {
   if (gone) return;
   const text = unsaved() ? draft() : null;
@@ -165,12 +166,12 @@ function markGone(): void {
     `<span class="aw-crumb" title="${esc(name)}">Unsaved ${esc(name)}</span>` +
     `<button type="button" class="btn sm ghost" data-act="aw-close">Close window</button>`;
   area.focus();
-  toast("This task was removed, so the edit can't be saved. Copy the text if you need it.", "err");
+  toast("This domain was removed, so the edit can't be saved. Copy the text if you need it.", "err");
 }
 
 // ---- the file list --------------------------------------------------------------------
 
-/** The task's files; the shared note is always there to read and write, even before anyone wrote it. */
+/** The domain's files; the shared note is always there to read and write, even before anyone wrote it. */
 function entries(): ArtifactInfo[] {
   if (!list) return [];
   if (list.some((i) => sameName(i.name, NOTE_NAME))) return list;
@@ -225,7 +226,7 @@ async function loadList(): Promise<void> {
   clearTimeout(pollTimer);
   const token = ++listToken;
   try {
-    const res = await getJSON(`/api/jarvis/artifacts?id=${encodeURIComponent(taskId)}`);
+    const res = await getJSON(`/api/jarvis/artifacts?id=${encodeURIComponent(domainId)}`);
     if (token !== listToken || gone) return;
     list = Array.isArray(res?.artifacts) ? res.artifacts : [];
     workers = Array.isArray(res?.workers) ? res.workers : [];
@@ -278,7 +279,7 @@ async function openFile(name: string, edit = false): Promise<void> {
   if (!same) paintMain();
   const token = ++fileToken;
   try {
-    const res = await getJSON(`/api/jarvis/artifact?id=${encodeURIComponent(taskId)}&name=${encodeURIComponent(name)}`);
+    const res = await getJSON(`/api/jarvis/artifact?id=${encodeURIComponent(domainId)}&name=${encodeURIComponent(name)}`);
     if (token !== fileToken || gone) return;
     file = res.artifact as Artifact;
     // Only text opens in the editor; a link asking to edit anything else shows it instead.
@@ -288,10 +289,10 @@ async function openFile(name: string, edit = false): Promise<void> {
     if (token !== fileToken || gone) return;
     const status = (e as ApiError).status;
     if (!sameName(name, NOTE_NAME) && (status === 404 || status === 400)) {
-      toast(status === 404 ? `${name} isn't in this task's Artifacts anymore.` : errorText(e), "warn");
+      toast(status === 404 ? `${name} isn't in this domain's Artifacts anymore.` : errorText(e), "warn");
       return openFile(NOTE_NAME);
     }
-    // The note always reads; a 404 for it means the task is gone, which the list confirms.
+    // The note always reads; a 404 for it means the domain is gone, which the list confirms.
     if (status === 404) void loadList();
     // A failed re-read of the file on screen leaves it there; the next poll tries again.
     fileError = errorText(e);
@@ -321,7 +322,7 @@ function paintMain(): void {
   } else if (!file) {
     body = `<p class="aw-muted"><span class="spinner"></span> Loading ${esc(name)}…</p>`;
   } else if (kind === "image" || kind === "video") {
-    const src = esc(artifactMediaUrl(taskId, name, `${file.modifiedAt}-${file.size}`));
+    const src = esc(artifactMediaUrl(domainId, name, `${file.modifiedAt}-${file.size}`));
     body = `<div class="aw-img-wrap">` + (kind === "image"
       ? `<img class="aw-img" src="${src}" alt="${esc(name)}">`
       : `<video class="aw-video" src="${src}" aria-label="${esc(name)}" controls playsinline preload="metadata"></video>`) + `</div>`;
@@ -357,10 +358,10 @@ function paintMain(): void {
   const paper = main.querySelector<HTMLElement>(".aw-md, .aw-plain");
   if (paper && file) {
     const split = markdown
-      ? (src: string) => markdownPreviewBlocks(src, { localMedia: dest => resolveArtifactMedia(taskId, dest) })
+      ? (src: string) => markdownPreviewBlocks(src, { localMedia: dest => resolveArtifactMedia(domainId, dest) })
       : (src: string) => [{ start: 0, end: src.length, html: src.trim() ? `<pre class="aw-pre">${esc(src)}</pre>` : "" }];
     live = mountLiveEditor(paper, file.content, split, {
-      empty: isNote ? "This note is shared with the task's workers. Click to write." : "Empty. Click to write.",
+      empty: isNote ? "This note is shared with the domain's workers. Click to write." : "Empty. Click to write.",
       label: markdown ? "Markdown source" : `Text of ${name}`,
       begin: () => {
         if (gone || !file) return false;
@@ -496,7 +497,7 @@ async function write(name: string, content: string): Promise<boolean> {
   saveState = "saving";
   paintHead();
   try {
-    const res = await postJSON("/api/jarvis/artifact", { id: taskId, name, content, base: editBase });
+    const res = await postJSON("/api/jarvis/artifact", { id: domainId, name, content, base: editBase });
     if (gone) return false;
     // A read that left before the save would bring back the older text.
     ++fileToken;
@@ -507,7 +508,7 @@ async function write(name: string, content: string): Promise<boolean> {
     retryMs = 0;
     saveState = "saved";
     paintHead();
-    announceArtifactsChanged(taskId);
+    announceArtifactsChanged(domainId);
     void loadList();
     return true;
   } catch (e) {
@@ -536,7 +537,7 @@ async function write(name: string, content: string): Promise<boolean> {
 /** The file as a worker left it; deleted reads as empty, so keeping the edit writes it back. */
 async function readLatest(name: string): Promise<Artifact | null> {
   try {
-    const res = await getJSON(`/api/jarvis/artifact?id=${encodeURIComponent(taskId)}&name=${encodeURIComponent(name)}`);
+    const res = await getJSON(`/api/jarvis/artifact?id=${encodeURIComponent(domainId)}&name=${encodeURIComponent(name)}`);
     return res.artifact as Artifact;
   } catch (e) {
     return (e as ApiError).status === 404 && file ? { ...file, content: "", size: 0, modifiedAt: "" } : null;
@@ -653,7 +654,7 @@ async function startNew(): Promise<void> {
     <form class="aw-new" data-form="aw-new">
       <label class="rp-label" for="aw-new-name">New note</label>
       <input id="aw-new-name" class="ask-q jv-field" value="${esc(name)}" maxlength="80" spellcheck="false" autocomplete="off">
-      <p class="aw-muted">A file in this task's Artifacts, like design.md or findings.md. Workers can read it too.</p>
+      <p class="aw-muted">A file in this domain's Artifacts, like design.md or findings.md. Workers can read it too.</p>
       <div class="tm-note-actions">
         <button type="button" class="btn sm ghost" data-act="aw-new-cancel">Cancel</button>
         <button type="submit" class="btn sm accent">Create</button>
@@ -678,8 +679,8 @@ async function createNote(form: HTMLFormElement): Promise<void> {
   if (!input || !name || button?.disabled) return input?.focus();
   if (button) button.disabled = true;
   try {
-    const res = await postJSON("/api/jarvis/artifact", { id: taskId, name, content: newArtifactText(name), create: true });
-    announceArtifactsChanged(taskId);
+    const res = await postJSON("/api/jarvis/artifact", { id: domainId, name, content: newArtifactText(name), create: true });
+    announceArtifactsChanged(domainId);
     void loadList();
     // Cancelled while it was made: the file is in the list, and the view stays.
     if (mode !== "new" || gone) return;
@@ -706,13 +707,13 @@ function confirmDelete(): void {
   openActionDialog({
     title: "Delete artifact",
     loc: name,
-    body: `<p class="pa-note">Deletes <strong>${esc(name)}</strong> from this task's Artifacts. Workers won't see it anymore.</p>`,
+    body: `<p class="pa-note">Deletes <strong>${esc(name)}</strong> from this domain's Artifacts. Workers won't see it anymore.</p>`,
     confirmLabel: "Delete",
     danger: true,
     onConfirm: async () => {
-      await postJSON("/api/jarvis/artifact/delete", { id: taskId, name });
+      await postJSON("/api/jarvis/artifact/delete", { id: domainId, name });
       toast(`Deleted ${name}`, "ok");
-      announceArtifactsChanged(taskId);
+      announceArtifactsChanged(domainId);
       if (list) list = list.filter((i) => !sameName(i.name, name));
       if (sameName(open, name)) void openFile(NOTE_NAME);
       void loadList();
@@ -727,7 +728,7 @@ function confirmDelete(): void {
 async function openFolder(button: HTMLElement): Promise<void> {
   if (button instanceof HTMLButtonElement) button.disabled = true;
   try {
-    await postJSON("/api/jarvis/artifacts/open-folder", { id: taskId });
+    await postJSON("/api/jarvis/artifacts/open-folder", { id: domainId });
   } catch (e) {
     toast(errorText(e), "err");
   } finally {
@@ -741,7 +742,7 @@ async function revealOpenFile(button: HTMLElement): Promise<void> {
   if (!name || gone) return;
   if (button instanceof HTMLButtonElement) button.disabled = true;
   try {
-    await postJSON("/api/jarvis/artifact/reveal", { id: taskId, name });
+    await postJSON("/api/jarvis/artifact/reveal", { id: domainId, name });
   } catch (e) {
     toast(errorText(e), "err");
     if ((e as ApiError).status === 404) void loadList();
@@ -799,7 +800,7 @@ root.addEventListener("submit", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.defaultPrevented || gone || !taskId) return;
+  if (e.defaultPrevented || gone || !domainId) return;
   // A confirm dialog handles its own keys.
   if (document.querySelector(".ask-overlay")) return;
   const target = e.target as HTMLElement;
@@ -855,12 +856,12 @@ document.addEventListener("visibilitychange", () => {
 // Closing the window mid-edit: the last keystrokes go out on a request that outlives the page.
 window.addEventListener("pagehide", () => {
   if (gone || conflict || !unsaved() || !file) return;
-  const body = JSON.stringify({ id: taskId, name: file.name, content: draft(), base: savingText ?? editBase });
+  const body = JSON.stringify({ id: domainId, name: file.name, content: draft(), base: savingText ?? editBase });
   fetch("/api/jarvis/artifact", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body }).catch(() => {});
 });
 
 async function boot(): Promise<void> {
-  if (!taskId) return paintNoTask();
+  if (!domainId) return paintNoDomain();
   const want = readArtifactsHash(location.hash);
   open = want.file || NOTE_NAME;
   mount();

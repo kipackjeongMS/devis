@@ -1,6 +1,6 @@
 # Devis
 
-Devis is a desktop app for reviewing Azure DevOps pull requests with GitHub Copilot, with a Workspace where a lead agent and its workers take on tasks.
+Devis is a desktop app for reviewing Azure DevOps pull requests with GitHub Copilot, with a Workspace where a lead agent and its workers take on domains.
 
 ## Install
 

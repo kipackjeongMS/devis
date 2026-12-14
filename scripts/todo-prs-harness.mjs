@@ -35,8 +35,8 @@ prs.setTodoPrRuntime({
 
 const src = (id, org = "MSAzure") => ({
     key: `pr:${org.toLowerCase()}:${id}`,
-    taskId: "",
-    taskTitle: `PR ${id}: Something`,
+    domainId: "",
+    domainTitle: `PR ${id}: Something`,
     who: "Your PR",
     pr: { org, project: "One", repoId: "0d3c1a2b-1111-4222-8333-444455556666", id },
 });

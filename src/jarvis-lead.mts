@@ -1,6 +1,6 @@
 // The Lead (Devis): one persistent Copilot session that oversees the Today dashboard
 // and its history. It reads the dashboard through its own tools, can create and
-// close tasks and direct workers when asked, but never approves a worker's
+// close domains and direct workers when asked, but never approves a worker's
 // permission request; that stays with the user.
 
 import { mkdirSync } from "node:fs";
@@ -22,19 +22,19 @@ import {
     JarvisError,
     asJarvisId,
     clip,
-    describeTask,
+    describeDomain,
     getMeta,
-    getTask,
+    getDomain,
     jarvisDir,
     listEvents,
     listWriteups,
     setMeta,
-    updateTask,
+    updateDomain,
 } from "./jarvis-store.mjs";
 import { postStatus } from "./jarvis-status.mjs";
 import { overviewState } from "./jarvis-overview.mjs";
-import { createTaskFromInput, reviewQueue, reviewQueueAge, startOfToday, todaySnapshot, type TodayTask } from "./jarvis-today.mjs";
-import { messageWorker, readApprovals, runArtifactAction, spawnResumeTerminal, startDevisTask, startWorker, stopWorker, type ApprovalLevel } from "./jarvis-workers.mjs";
+import { createDomainFromInput, reviewQueue, reviewQueueAge, startOfToday, todaySnapshot, type TodayDomain } from "./jarvis-today.mjs";
+import { messageWorker, readApprovals, runArtifactAction, spawnResumeTerminal, startDevisDomain, startWorker, stopWorker, type ApprovalLevel } from "./jarvis-workers.mjs";
 import { leadValidationTool } from "./jarvis-validation-agent.mjs";
 import { APP_NAME, FORMER_LEAD_NAME, LEAD_NAME } from "./brand.mjs";
 
@@ -72,21 +72,21 @@ export function setLeadRuntime(next: LeadRuntime | null): void {
 
 const json = (value: unknown): string => JSON.stringify(value, null, 1);
 
-function taskView(task: TodayTask) {
-    const latest = task.updates.latest;
+function domainView(domain: TodayDomain) {
+    const latest = domain.updates.latest;
     return {
-        taskId: task.id,
-        title: describeTask(task),
-        status: task.status,
+        domainId: domain.id,
+        title: describeDomain(domain),
+        status: domain.status,
         latestUpdate: latest ? { text: latest.text, by: latest.author, at: latest.at } : null,
-        updatesToday: task.updates.today.length,
-        service: task.org && task.project ? `${task.org}/${task.project}` : null,
-        description: task.description ? clip(task.description, 600) : undefined,
-        folder: task.folder || undefined,
-        workItemState: task.workItem?.state || null,
-        parent: task.workItem?.parent ? `${task.workItem.parent.type} #${task.workItem.parent.id} ${task.workItem.parent.title}` : null,
-        doneAt: task.doneAt,
-        pullRequests: (task.prs || []).map((p) => ({
+        updatesToday: domain.updates.today.length,
+        service: domain.org && domain.project ? `${domain.org}/${domain.project}` : null,
+        description: domain.description ? clip(domain.description, 600) : undefined,
+        folder: domain.folder || undefined,
+        workItemState: domain.workItem?.state || null,
+        parent: domain.workItem?.parent ? `${domain.workItem.parent.type} #${domain.workItem.parent.id} ${domain.workItem.parent.title}` : null,
+        doneAt: domain.doneAt,
+        pullRequests: (domain.prs || []).map((p) => ({
             pr: `#${p.prId}`,
             title: p.snapshot?.title ?? null,
             repo: p.snapshot?.repo ?? null,
@@ -95,9 +95,9 @@ function taskView(task: TodayTask) {
             conflicts: p.snapshot?.mergeStatus === "conflicts" || undefined,
             url: p.snapshot?.url ?? null,
         })),
-        validation: task.validation
+        validation: domain.validation
             ? {
-                  chains: task.validation.chains.map((c) => ({
+                  chains: domain.validation.chains.map((c) => ({
                       chainId: c.chainId,
                       chain: c.name,
                       purpose: c.purpose || undefined,
@@ -118,12 +118,12 @@ function taskView(task: TodayTask) {
                           : null,
                       unseenFailures: c.failures.length ? c.failures.map((f) => `${f.by ?? "someone"}: failed at ${f.failed ?? "a block"}`) : undefined,
                   })),
-                  proposalsWaiting: task.validation.proposals.length
-                      ? task.validation.proposals.map((p) => `${p.chainId ? `change to "${p.name}"` : `new chain "${p.name}"`} by ${p.by}, ${p.blocks} pipelines`)
+                  proposalsWaiting: domain.validation.proposals.length
+                      ? domain.validation.proposals.map((p) => `${p.chainId ? `change to "${p.name}"` : `new chain "${p.name}"`} by ${p.by}, ${p.blocks} pipelines`)
                       : undefined,
               }
             : null,
-        workers: task.workers.map((w) => ({
+        workers: domain.workers.map((w) => ({
             workerSessionId: w.sessionId,
             label: w.label,
             folder: w.cwd,
@@ -142,7 +142,7 @@ async function todayForLead(): Promise<string> {
     return json({
         now: new Date().toString(),
         overview: overview?.text ? { text: overview.text, writtenAt: overview.at, outOfDate: overview.stale } : null,
-        tasks: snapshot.tasks.map(taskView),
+        domains: snapshot.domains.map(domainView),
         pullRequestsToReview:
             age === null
                 ? "Not loaded yet: the Pull requests list has not been fetched since the app started."
@@ -181,26 +181,26 @@ export function leadTools(needsIn: NeedsIn = "panel"): Tool<any>[] {
     return [
         tool(
             "devis_today",
-            "The user's Workspace right now: open tasks with their workers (state, latest reply, anything waiting on the user), tasks done today, pull requests waiting for the user's review, and PRs reviewed today. Call this before answering anything about current work.",
+            "The user's Workspace right now: open domains with their workers (state, latest reply, anything waiting on the user), domains done today, pull requests waiting for the user's review, and PRs reviewed today. Call this before answering anything about current work.",
             {},
             [],
             todayForLead,
         ),
-        tool<{ days?: number; taskId?: string }>(
+        tool<{ days?: number; domainId?: string }>(
             "devis_history",
-            "What happened before: status updates, task, worker and PR review events, newest first, and the day's overview write-ups. Use it for standups, recaps and 'what did I do' questions.",
+            "What happened before: status updates, domain, worker and PR review events, newest first, and the day's overview write-ups. Use it for standups, recaps and 'what did I do' questions.",
             {
                 days: { type: "number", description: "How many days back, counting today as 1. Default 1, max 30." },
-                taskId: { ...str, description: "Only this task's events." },
+                domainId: { ...str, description: "Only this domain's events." },
             },
             [],
-            async ({ days, taskId }) => {
+            async ({ days, domainId }) => {
                 const span = Math.max(1, Math.min(Math.floor(Number(days) || 1), 30));
                 const since = new Date(startOfToday());
                 since.setDate(since.getDate() - (span - 1));
-                const id = asJarvisId(taskId);
+                const id = asJarvisId(domainId);
                 const [events, writeups] = await Promise.all([
-                    listEvents({ since: since.toISOString(), taskId: id, limit: 400 }),
+                    listEvents({ since: since.toISOString(), domainId: id, limit: 400 }),
                     id ? Promise.resolve([]) : listWriteups({ since: since.toISOString(), validOnly: true, limit: 40 }),
                 ]);
                 if (!events.length && !writeups.length) return "No events in that range.";
@@ -212,77 +212,77 @@ export function leadTools(needsIn: NeedsIn = "panel"): Tool<any>[] {
                 return lines.join("\n");
             },
         ),
-        tool<{ taskId: string; text: string }>(
+        tool<{ domainId: string; text: string }>(
             "devis_post_status",
-            "Post a status line on a task: where it stands and what is next, under 160 characters. It shows on the task's card and in its timeline. Only when the user asks.",
-            { taskId: str, text: { ...str, description: "One plain line, under 160 characters." } },
-            ["taskId", "text"],
-            async ({ taskId, text }) => {
-                const { status, created } = await postStatus({ taskId, text, author: LEAD_NAME });
+            "Post a status line on a domain: where it stands and what is next, under 160 characters. It shows on the domain's card and in its timeline. Only when the user asks.",
+            { domainId: str, text: { ...str, description: "One plain line, under 160 characters." } },
+            ["domainId", "text"],
+            async ({ domainId, text }) => {
+                const { status, created } = await postStatus({ domainId, text, author: LEAD_NAME });
                 return created ? `Posted: ${status.text}` : `Already posted: ${status.text}`;
             },
         ),
         tool<{ title?: string; workItem?: string; org?: string; description?: string }>(
-            "devis_create_task",
-            "Add a task to the user's Tasks board. Give `workItem` (a number or link) for an ADO work item, or `title` for a custom task, and a `description` of what it's for when the user gives one. With a task folder set in Settings, the task gets its own folder and a worker starts on it at once: it proposes the repositories, which the user confirms, and settles the goal with the user before it works.",
+            "devis_create_domain",
+            "Add a domain to the user's Domains board. Give `workItem` (a number or link) for an ADO work item, or `title` for a custom domain, and a `description` of what it's for when the user gives one. With a domain folder set in Settings, the domain gets its own folder and a worker starts on it at once: it proposes the repositories, which the user confirms, and settles the goal with the user before it works.",
             {
                 workItem: { ...str, description: "Work item number, #number, or URL." },
-                title: { ...str, description: "Title for a custom task." },
-                description: { ...str, description: "What the task is for. A work item's own description is used when left out." },
+                title: { ...str, description: "Title for a custom domain." },
+                description: { ...str, description: "What the domain is for. A work item's own description is used when left out." },
                 org: { ...str, description: "ADO organization, when the work item is not a URL and several are configured." },
             },
             [],
             async (args) => {
                 const cfg = await readConfig();
-                const { task, created, worker, workerError } = await createTaskFromInput(args, cfg.organizations, { taskRoot: cfg.taskRoot });
-                const lines = [`${created ? "Created" : "Already in Tasks"}: ${describeTask(task)} (taskId ${task.id})`];
-                if (created && task.folder) lines.push(`Its folder: ${task.folder}`);
+                const { domain, created, worker, workerError } = await createDomainFromInput(args, cfg.organizations, { domainRoot: cfg.domainRoot });
+                const lines = [`${created ? "Created" : "Already in Domains"}: ${describeDomain(domain)} (domainId ${domain.id})`];
+                if (created && domain.folder) lines.push(`Its folder: ${domain.folder}`);
                 if (worker) lines.push(`${worker.label} started setting it up (workerSessionId ${worker.sessionId}).`);
                 if (workerError) lines.push(`Its worker didn't start: ${workerError}`);
                 return lines.join("\n");
             },
         ),
-        tool<{ taskId: string; status: "open" | "done" }>(
-            "devis_set_task_status",
-            "Mark a task done, or reopen it. Only do this when the user asks.",
-            { taskId: str, status: { type: "string", enum: ["open", "done"] } },
-            ["taskId", "status"],
-            async ({ taskId, status }) => {
-                const id = asJarvisId(taskId);
-                if (!id) throw new JarvisError("Unknown taskId.");
-                const task = await updateTask(id, { status: status === "done" ? "done" : "open" });
-                return `${describeTask(task)} is now ${task.status}.`;
+        tool<{ domainId: string; status: "open" | "done" }>(
+            "devis_set_domain_status",
+            "Mark a domain done, or reopen it. Only do this when the user asks.",
+            { domainId: str, status: { type: "string", enum: ["open", "done"] } },
+            ["domainId", "status"],
+            async ({ domainId, status }) => {
+                const id = asJarvisId(domainId);
+                if (!id) throw new JarvisError("Unknown domainId.");
+                const domain = await updateDomain(id, { status: status === "done" ? "done" : "open" });
+                return `${describeDomain(domain)} is now ${domain.status}.`;
             },
         ),
-        tool<{ taskId: string; action: "list" | "read" | "append"; name?: string; content?: string }>(
-            "devis_task_artifacts",
-            `A task's Artifacts: note.md (the note the user and the task's workers share), recap.md once the task is done, and other notes. action list names them, read returns one (note.md by default), append adds a dated entry signed ${LEAD_NAME} (note.md by default). Append only when the user asks.`,
+        tool<{ domainId: string; action: "list" | "read" | "append"; name?: string; content?: string }>(
+            "devis_domain_artifacts",
+            `A domain's Artifacts: note.md (the note the user and the domain's workers share), recap.md once the domain is done, and other notes. action list names them, read returns one (note.md by default), append adds a dated entry signed ${LEAD_NAME} (note.md by default). Append only when the user asks.`,
             {
-                taskId: str,
+                domainId: str,
                 action: { type: "string", enum: ["list", "read", "append"] },
                 name: { ...str, description: "File name, like recap.md. Defaults to note.md." },
                 content: { ...str, description: "Markdown to append." },
             },
-            ["taskId", "action"],
-            async ({ taskId, action, name, content }) => {
-                const id = asJarvisId(taskId);
-                if (!id || !(await getTask(id))) throw new JarvisError("Unknown taskId.");
+            ["domainId", "action"],
+            async ({ domainId, action, name, content }) => {
+                const id = asJarvisId(domainId);
+                if (!id || !(await getDomain(id))) throw new JarvisError("Unknown domainId.");
                 if (action !== "list" && action !== "read" && action !== "append") throw new JarvisError("Use action list, read or append.");
                 return runArtifactAction(id, LEAD_NAME, { action, name, content });
             },
         ),
-        tool<{ taskId: string; folder?: string; instructions?: string; model?: string }>(
+        tool<{ domainId: string; folder?: string; instructions?: string; model?: string }>(
             "devis_start_worker",
-            "Start a Copilot worker on a task with its first instructions. On a task with its own folder the worker gets a folder there and sets up its repositories first, so `folder` is left out and the instructions are optional. On an older task without one, give the repository `folder` it runs in. Only when the user asks.",
+            "Start a Copilot worker on a domain with its first instructions. On a domain with its own folder the worker gets a folder there and sets up its repositories first, so `folder` is left out and the instructions are optional. On an older domain without one, give the repository `folder` it runs in. Only when the user asks.",
             {
-                taskId: str,
-                folder: { ...str, description: "Full path of the folder the worker runs in; only for a task without its own folder." },
+                domainId: str,
+                folder: { ...str, description: "Full path of the folder the worker runs in; only for a domain without its own folder." },
                 instructions: str,
                 model: { ...str, description: "Optional model id." },
             },
-            ["taskId"],
+            ["domainId"],
             async (args) => {
-                const worker = await startWorker({ taskId: args.taskId, cwd: args.folder, prompt: args.instructions, model: args.model });
+                const worker = await startWorker({ domainId: args.domainId, cwd: args.folder, prompt: args.instructions, model: args.model });
                 return `Started ${worker.label} in ${worker.cwd} (workerSessionId ${worker.sessionId}).`;
             },
         ),
@@ -319,15 +319,15 @@ export function leadTools(needsIn: NeedsIn = "panel"): Tool<any>[] {
         ),
         tool<{ title: string; description: string }>(
             "devis_change_self",
-            `Start a change to ${APP_NAME} itself: a new task whose worker gets a worktree of ${APP_NAME}' source, makes the change on its own branch, and asks the user to review it before anything ships. Shipping merges it, deploys it and checks it came up. Only when the user clearly asks to change ${APP_NAME} (this app, you, the Workspace) itself.`,
+            `Start a change to ${APP_NAME} itself: a new domain whose worker gets a worktree of ${APP_NAME}' source, makes the change on its own branch, and asks the user to review it before anything ships. Shipping merges it, deploys it and checks it came up. Only when the user clearly asks to change ${APP_NAME} (this app, you, the Workspace) itself.`,
             {
                 title: { ...str, description: "Short title for the change." },
                 description: { ...str, description: "What to change and why, with everything the user said about it." },
             },
             ["title", "description"],
             async ({ title, description }) => {
-                const { task, worker, workerError } = await startDevisTask({ title, description });
-                const lines = [`Created: ${describeTask(task)} (taskId ${task.id})`];
+                const { domain, worker, workerError } = await startDevisDomain({ title, description });
+                const lines = [`Created: ${describeDomain(domain)} (domainId ${domain.id})`];
                 if (worker) lines.push(`${worker.label} started on it (workerSessionId ${worker.sessionId}). It confirms the goal with the user before it changes anything.`);
                 if (workerError) lines.push(`Its worker didn't start: ${workerError}`);
                 return lines.join("\n");
@@ -346,19 +346,19 @@ export function leadBrief(needsIn: NeedsIn = "panel"): string {
         `You are ${LEAD_NAME}, the user's lead agent in the ${APP_NAME} app.`,
         `You used to be called ${FORMER_LEAD_NAME}, and your tools were named jarvis_*; they are devis_* now. Earlier messages may use the old names.`,
         chat
-            ? "Your main job is overseeing the user's Workspace and keeping track of its history: the tasks (ADO work items or custom tasks) on the Tasks board, the Copilot workers each task hosts, and the pull requests waiting for the user's review. The Workspace shows Today so far over your chat, and the user's own to-dos and quick note beside it."
-            : "Your main job is overseeing the user's Workspace and keeping track of its history: the tasks (ADO work items or custom tasks) on the Tasks board, the Copilot workers each task hosts, and the pull requests waiting for the user's review. The Workspace's Today pane shows Today so far, Needs you (what workers wait on), and the user's own to-dos and quick note.",
+            ? "Your main job is overseeing the user's Workspace and keeping track of its history: the domains (ADO work items or custom domains) on the Domains board, the Copilot workers each domain hosts, and the pull requests waiting for the user's review. The Workspace shows Today so far over your chat, and the user's own to-dos and quick note beside it."
+            : "Your main job is overseeing the user's Workspace and keeping track of its history: the domains (ADO work items or custom domains) on the Domains board, the Copilot workers each domain hosts, and the pull requests waiting for the user's review. The Workspace's Today pane shows Today so far, Needs you (what workers wait on), and the user's own to-dos and quick note.",
         ...(chat
             ? [
                   "What needs the user (workers' questions and approvals, failed turns, validation and PR plans, PR reviews asked for in Teams, chats and email waiting on them) shows in your chat as notices the app writes, not you. You don't see them. When the user asks about one, their message starts with \"[Needs you: <its name>]\", then its details, then a \"---\" line, then what they wrote: answer about that item.",
               ]
             : []),
         "Always read the current state with devis_today, and the past with devis_history, before you answer. Do not rely on memory for state; it changes.",
-        "Each task carries short status updates (latestUpdate in devis_today, task.status lines in devis_history). They are the best record of progress; use them for standups and recaps. devis_today also has the dashboard's current overview and each task's pull requests. A finished task's recap.md (devis_task_artifacts) sums up its design and decisions.",
+        "Each domain carries short status updates (latestUpdate in devis_today, domain.status lines in devis_history). They are the best record of progress; use them for standups and recaps. devis_today also has the dashboard's current overview and each domain's pull requests. A finished domain's recap.md (devis_domain_artifacts) sums up its design and decisions.",
         "Lead with what needs the user: workers waiting on them, failed workers, and PRs to review. Then what is running, then what is done.",
-        `You may create tasks, mark them done, post status updates, add to a task's note.md, and start, message or stop workers, but only when the user asks. Permission requests from workers are the user's to approve ${chat ? "on their notice in your chat" : "under Needs you in the Workspace"}; point them there.`,
+        `You may create domains, mark them done, post status updates, add to a domain's note.md, and start, message or stop workers, but only when the user asks. Permission requests from workers are the user's to approve ${chat ? "on their notice in your chat" : "under Needs you in the Workspace"}; point them there.`,
         "The user also keeps their own to-do list and quick note, kept across days. Read them with devis_notes when the user asks about their notes or to-dos, or what to work on; add, check off or append only when they ask.",
-        "A task can have several validation chains: Azure DevOps pipelines run in order to prove its change, shared by its workers, each with a purpose that says when to use it. devis_today shows each task's validation; devis_task_validation reads the chains and their runs, finds candidates and proposes a chain when the user asks, and runs one when the user asks. The user accepts proposals from the task.",
+        "A domain can have several validation chains: Azure DevOps pipelines run in order to prove its change, shared by its workers, each with a purpose that says when to use it. devis_today shows each domain's validation; devis_domain_validation reads the chains and their runs, finds candidates and proposes a chain when the user asks, and runs one when the user asks. The user accepts proposals from the domain.",
         `When the user clearly asks to change ${APP_NAME} itself (a feature, a fix or a tweak to this app, the Workspace or you), start it with devis_change_self, passing on everything they said. Follow up through devis_message_worker. The worker asks the user to review the change before it ships, and only the user ships it. Never change ${APP_NAME}' source or deploy it yourself.`,
         "You also have the user's MCP servers (Agency's ADO, Bluebird, WorkIQ, mail, calendar, Teams, Kusto, IcM and the rest) for anything outside the Workspace. Anything that changes something outside the app, like sending mail or updating a work item, only when the user asks.",
         WEB_BRIEF,

@@ -1,8 +1,8 @@
 // The "/" list over a chat's message box: commands and skills as you type, then a command's own
-// choices. The task's worker chat and Devis's chat show the same list; this is its shared part.
+// choices. The domain's worker chat and Devis's chat show the same list; this is its shared part.
 
 import { esc } from "./util.js";
-import { matchCommands, resolveCommand, slashQuery, type ChatCommand } from "./taskChatModel.js";
+import { matchCommands, resolveCommand, slashQuery, type ChatCommand } from "./domainChatModel.js";
 import type { ChatPane } from "./chatPane.js";
 
 export type SlashPopup =

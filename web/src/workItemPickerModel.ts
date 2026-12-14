@@ -1,4 +1,4 @@
-// The New task dialog's work item picker, its DOM-free rules, so they unit-test under plain node
+// The New domain dialog's work item picker, its DOM-free rules, so they unit-test under plain node
 // (see scripts/workitem-picker-harness.mjs). workItemPicker.ts draws and wires it.
 
 /** A work item the picker lists, as GET /api/jarvis/workitems returns it. */

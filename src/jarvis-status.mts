@@ -1,14 +1,14 @@
-// Status updates: short, timestamped lines that build up a task's day. Workers
+// Status updates: short, timestamped lines that build up a domain's day. Workers
 // post one at the end of a turn, the Lead posts one when asked, and the user
-// posts from a task card. Every path goes through postStatus so the rules hold
+// posts from a domain card. Every path goes through postStatus so the rules hold
 // everywhere: one clean line, no repeats, a daily cap, and a line in history.
-// The timeline is the task's progress record; note.md is not.
+// The timeline is the domain's progress record; note.md is not.
 
 import {
     JarvisError,
     asJarvisId,
     countStatuses,
-    getTask,
+    getDomain,
     latestStatuses,
     insertStatus,
     recordEvent,
@@ -16,7 +16,7 @@ import {
 } from "./jarvis-store.mjs";
 
 export const STATUS_MAX = 160;
-/** A runaway worker can't flood a task's timeline. */
+/** A runaway worker can't flood a domain's timeline. */
 export const STATUS_DAILY_CAP = 100;
 /** The same line from the same author within this window is a repeat. */
 const REPEAT_WINDOW_MS = 10 * 60_000;
@@ -91,7 +91,7 @@ export function statusFromSummary(summary: string): string {
 }
 
 export interface PostStatus {
-    taskId: unknown;
+    domainId: unknown;
     text: unknown;
     author: string;
     sessionId?: string | null;
@@ -99,14 +99,14 @@ export interface PostStatus {
 
 /** Post a status line. A repeat of the author's last line returns that line instead. */
 export async function postStatus(input: PostStatus): Promise<{ status: StatusUpdate; created: boolean }> {
-    const taskId = asJarvisId(input.taskId);
-    const task = taskId ? await getTask(taskId) : null;
-    if (!task) throw new JarvisError("Task not found.", 404);
+    const domainId = asJarvisId(input.domainId);
+    const domain = domainId ? await getDomain(domainId) : null;
+    if (!domain) throw new JarvisError("Domain not found.", 404);
     const text = cleanStatusText(input.text);
     if (!text) throw new JarvisError("Write a short status line.");
     const author = cleanStatusText(input.author).slice(0, 60) || "you";
 
-    const last = (await latestStatuses([task.id])).get(task.id);
+    const last = (await latestStatuses([domain.id])).get(domain.id);
     if (
         last &&
         last.author === author &&
@@ -117,13 +117,13 @@ export async function postStatus(input: PostStatus): Promise<{ status: StatusUpd
     }
     const dayStart = new Date();
     dayStart.setHours(0, 0, 0, 0);
-    if ((await countStatuses(task.id, dayStart.toISOString())) >= STATUS_DAILY_CAP) {
-        throw new JarvisError(`This task already has ${STATUS_DAILY_CAP} updates today.`, 429);
+    if ((await countStatuses(domain.id, dayStart.toISOString())) >= STATUS_DAILY_CAP) {
+        throw new JarvisError(`This domain already has ${STATUS_DAILY_CAP} updates today.`, 429);
     }
 
-    const status = await insertStatus({ taskId: task.id, author, sessionId: input.sessionId ?? null, text });
-    await recordEvent("task.status", `${author}: ${text}`, {
-        taskId: task.id,
+    const status = await insertStatus({ domainId: domain.id, author, sessionId: input.sessionId ?? null, text });
+    await recordEvent("domain.status", `${author}: ${text}`, {
+        domainId: domain.id,
         sessionId: input.sessionId ?? null,
         ref: { statusId: status.id },
     });

@@ -2,7 +2,7 @@
 //   1. Sign in & tools: the machine's checks, each gap with its Install or Sign in button.
 //      Continue unlocks once Azure DevOps answers, since pull requests and reviews need it.
 //   2. Azure DevOps: the organizations your profile belongs to, and projects to narrow each one.
-//   3. Your Workspace: the task folder, starting with Windows, and the Teams catch-up.
+//   3. Your Workspace: the domain folder, starting with Windows, and the Teams catch-up.
 // Open Devis saves it all, marks setup done (setup.json) and reloads into the app, restarting
 // first when Agency was installed so Copilot switches to it. "Set up later" skips to the app;
 // the same checks stay in Settings › Setup. Installs that predate this never see it.
@@ -20,7 +20,7 @@ const PILLS_SHOWN = 12;
 const STEPS = [
   { title: "Sign in and check the tools", lead: "Devis brings Copilot and Git with it, installs what's missing, and needs you to sign in." },
   { title: "Which pull requests should Devis watch?", lead: "These are the organizations your Azure DevOps profile belongs to. Pick projects to see all of their active PRs, or leave them empty for only the PRs that name you." },
-  { title: "Set up your Workspace", lead: "Where tasks keep their files, and how Devis runs. Repos for workers can wait until a task needs them." },
+  { title: "Set up your Workspace", lead: "Where domains keep their files, and how Devis runs. Repos for workers can wait until a domain needs them." },
 ] as const;
 const RAIL = ["Sign in & tools", "Azure DevOps", "Your Workspace"];
 
@@ -96,7 +96,7 @@ export function showFirstRun(config: Config): void {
   for (const org of config.organizations || []) picks.set(org.toLowerCase(), newPick(org, true, config.projects?.[org]));
   let orgsRead: Promise<void> | null = null;
   let orgsError = "";
-  let taskRoot = config.taskRoot || "";
+  let domainRoot = config.domainRoot || "";
   let startAtSignIn = true;
   let catchUp = true;
   let azureReady = false;
@@ -312,25 +312,25 @@ export function showFirstRun(config: Config): void {
     const browse = inDesktopShell() ? `<button type="button" class="btn sm ghost" data-fr="browse">${icon("folder")}<span>Browse</span></button>` : "";
     body.innerHTML = `
       <div class="fr-field">
-        <label for="frTaskRoot">Task folder</label>
-        <div class="fr-input-row"><input type="text" id="frTaskRoot" class="settings-folder-input" placeholder="e.g. C:\\work\\tasks" />${browse}</div>
-        <p class="fr-note">Each task gets a folder in here. Leave it empty to pick one for each task.</p>
+        <label for="frDomainRoot">Domain folder</label>
+        <div class="fr-input-row"><input type="text" id="frDomainRoot" class="settings-folder-input" placeholder="e.g. C:\\work\\domains" />${browse}</div>
+        <p class="fr-note">Each domain gets a folder in here. Leave it empty to pick one for each domain.</p>
       </div>
       <label class="fr-toggle"><input type="checkbox" role="switch" class="param-switch" data-fr="startup" /><span><b>Start Devis when I sign in to Windows</b><span>Its background service runs without a window, so scheduled catch-ups are done before you open Devis.</span></span></label>
       <label class="fr-toggle"><input type="checkbox" role="switch" class="param-switch" data-fr="catchup" /><span><b>Catch me up on Teams</b><span>Chat summaries, meeting recaps and PR review asks since the last scan.${agencyNote()}</span></span></label>`;
-    const root = body.querySelector<HTMLInputElement>("#frTaskRoot")!;
+    const root = body.querySelector<HTMLInputElement>("#frDomainRoot")!;
     const startup = body.querySelector<HTMLInputElement>("[data-fr='startup']")!;
     const teams = body.querySelector<HTMLInputElement>("[data-fr='catchup']")!;
-    root.value = taskRoot;
+    root.value = domainRoot;
     startup.checked = startAtSignIn;
     teams.checked = catchUp;
-    root.addEventListener("input", () => (taskRoot = root.value));
+    root.addEventListener("input", () => (domainRoot = root.value));
     startup.addEventListener("change", () => (startAtSignIn = startup.checked));
     teams.addEventListener("change", () => (catchUp = teams.checked));
     body.querySelector<HTMLButtonElement>("[data-fr='browse']")?.addEventListener("click", async () => {
       const picked = await pickFolder();
       if (picked) {
-        root.value = taskRoot = picked;
+        root.value = domainRoot = picked;
         root.focus();
       }
     });
@@ -354,7 +354,7 @@ export function showFirstRun(config: Config): void {
       const projects: Record<string, string[]> = {};
       for (const p of picks.values()) if (p.on && p.projects.size) projects[p.org] = [...p.projects];
       // writeConfig resets what a save leaves out, so the rest of the config goes back as it was.
-      await postJSON("/api/config", { ...config, organizations, projects, taskRoot: taskRoot.trim() });
+      await postJSON("/api/config", { ...config, organizations, projects, domainRoot: domainRoot.trim() });
       if (catchUp) {
         for (const source of ["teams", "chats", "meetings"]) {
           await postJSON("/api/jarvis/comms/enabled", { enabled: true, source }).catch((e: Error) => console.warn(`[setup] catch-up ${source}: ${e.message}`));

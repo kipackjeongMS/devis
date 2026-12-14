@@ -3,10 +3,12 @@
 // the UI polls /api/review-result?prId=… to render the result.
 // Zero-dependency: node:sqlite is a Node built-in.
 
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { migrateTasksToDomains, needsDomainMigration } from "./domain-migration.mjs";
 import { canonicalReviewFilePath } from "./review-path.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -173,8 +175,17 @@ async function initializeDb(): Promise<DatabaseSync> {
     const connection = new DatabaseSync(DB_PATH);
     connection.exec("PRAGMA busy_timeout = 5000");
     connection.prepare("PRAGMA journal_mode = WAL").get();
+    const preDomains = join(dirname(DB_PATH), "reviews.pre-domains.db");
+    if (needsDomainMigration(connection) && !existsSync(preDomains)) {
+        try {
+            connection.prepare("VACUUM INTO ?").run(preDomains);
+        } catch (e) {
+            console.warn(`[store] couldn't back up the database before renaming tasks to domains: ${e instanceof Error ? e.message : e}`);
+        }
+    }
     connection.exec("BEGIN IMMEDIATE");
     try {
+        migrateTasksToDomains(connection);
         connection.exec(`
             CREATE TABLE IF NOT EXISTS reviews (
                 review_key         TEXT PRIMARY KEY,
@@ -488,12 +499,12 @@ async function initializeDb(): Promise<DatabaseSync> {
         if (!commandCols.some((c) => c.name === "payload")) {
             connection.exec("ALTER TABLE pipeline_run_commands ADD COLUMN payload TEXT");
         }
-        // A Jarvis task's validation chain: temporary, and removed with its task.
+        // A Jarvis domain's validation chain: temporary, and removed with its domain.
         const chainCols = connection.prepare("PRAGMA table_info(pipeline_chains)").all() as Array<{ name: string }>;
-        if (!chainCols.some((c) => c.name === "owner_task_id")) {
-            connection.exec("ALTER TABLE pipeline_chains ADD COLUMN owner_task_id TEXT");
+        if (!chainCols.some((c) => c.name === "owner_domain_id")) {
+            connection.exec("ALTER TABLE pipeline_chains ADD COLUMN owner_domain_id TEXT");
         }
-        connection.exec("CREATE INDEX IF NOT EXISTS idx_pipeline_chains_owner ON pipeline_chains(owner_task_id)");
+        connection.exec("CREATE INDEX IF NOT EXISTS idx_pipeline_chains_owner ON pipeline_chains(owner_domain_id)");
         // A run says who started it and whose branches it builds; a chain can have several at once.
         const runCols = connection.prepare("PRAGMA table_info(pipeline_runs)").all() as Array<{ name: string }>;
         if (!runCols.some((c) => c.name === "trigger_json")) connection.exec("ALTER TABLE pipeline_runs ADD COLUMN trigger_json TEXT");
@@ -586,7 +597,7 @@ export function getReviewJob(runId: string): ReviewJobRow | null {
     );
 }
 
-/** Persist review tasks before dispatch. An active PR is returned as skipped. */
+/** Persist review domains before dispatch. An active PR is returned as skipped. */
 export function enqueueReviewJobs(inputs: ReviewJobInput[]): {
     accepted: ReviewJobRow[];
     skipped: ReviewJobRow[];
@@ -782,7 +793,7 @@ function jobReviewInput(row: ReviewJobRow): ReviewInput {
     };
 }
 
-/** Record create_session outcomes without overwriting a child that already claimed its task. */
+/** Record create_session outcomes without overwriting a child that already claimed its domain. */
 export function acknowledgeReviewJobs(
     dispatcherSessionId: string,
     batchId: string,
@@ -865,7 +876,7 @@ export function claimReviewTask(
             throw new Error(`Review job cannot be claimed while ${row.status}`);
         }
         if (!row.task_prompt) {
-            throw new Error("Review job task prompt is no longer available");
+            throw new Error("Review job domain prompt is no longer available");
         }
         const now = new Date().toISOString();
         connection
@@ -935,7 +946,7 @@ export function getActiveReviewJobBySession(appSessionId: string): ReviewJobRow 
 /**
  * Return unfinished jobs started by an earlier app process to the queue. Their
  * reviewer sessions ended with that process, so each restarts from its stored
- * task; a job whose task is gone can only fail.
+ * domain; a job whose domain is gone can only fail.
  */
 export function requeueOrphanedReviewJobs(runnerId: string): number {
     const connection = requireDb();
@@ -961,7 +972,7 @@ export function requeueOrphanedReviewJobs(runnerId: string): number {
                     .run(runnerId, now, row.run_id);
                 upsertReview({ ...jobReviewInput(row), status: "queued", error: null });
             } else {
-                const error = "The review was interrupted and its task is no longer available.";
+                const error = "The review was interrupted and its domain is no longer available.";
                 connection
                     .prepare(
                         `UPDATE review_jobs SET status = 'error', error = ?, updated_at = ?

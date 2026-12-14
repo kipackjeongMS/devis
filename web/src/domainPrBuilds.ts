@@ -1,4 +1,4 @@
-// The build side of the task's Pull requests tab: a PR's failed blocking builds, the worker's
+// The build side of the domain's Pull requests tab: a PR's failed blocking builds, the worker's
 // plan for each one (a fix or a rerun), and the user's call on it. Nothing reruns and no code
 // changes until the user accepts; reruns go out now, approved fixes go to the worker.
 
@@ -22,7 +22,7 @@ import {
 export type OpenKind = "why" | "note";
 
 export interface BuildsHost {
-  taskId: string;
+  domainId: string;
   /** The user opened this item's reasoning or note box. `item` is the item's data-key. */
   opened(kind: OpenKind, pr: { org: string; prId: number }, item: string): boolean;
   open(): boolean;
@@ -46,18 +46,18 @@ export interface BuildsPart {
   onChange(t: HTMLElement, pr: PrBuildsPr): boolean;
   onInput(t: HTMLElement, pr: PrBuildsPr): boolean;
   prune(view: PrBuildsView): void;
-  /** This task's drafts, for the panel's paint signature. */
+  /** This domain's drafts, for the panel's paint signature. */
   drafts(): unknown;
 }
 
 const svg = (name: IconName): string => icon(name);
 
-/** Opens a plan item's note box for the worker; shared with taskPrComments.ts. */
+/** Opens a plan item's note box for the worker; shared with domainPrComments.ts. */
 export const NOTE_BUTTON = `<button type="button" class="tpc-why-btn" data-ui="note" aria-label="Add a note for the worker">${icon("add")}<span>Note</span></button>`;
 
 /**
  * A plan item's reasoning, folded behind a Why button so the item reads in a few lines; shared
- * with taskPrComments.ts. `lead` is HTML that goes before the reason. No reasoning, no button.
+ * with domainPrComments.ts. `lead` is HTML that goes before the reason. No reasoning, no button.
  */
 export function whyHtml(open: boolean, lead: string, reason: string): { button: string; body: string } {
   if (!lead && !reason) return { button: "", body: "" };
@@ -73,7 +73,7 @@ const CONFIDENCE: Record<"high" | "medium" | "low", string> = {
   low: "Low confidence",
 };
 
-/** A plan item's confidence when it isn't high: a mark by its name, the level on hover; shared with taskPrComments.ts. */
+/** A plan item's confidence when it isn't high: a mark by its name, the level on hover; shared with domainPrComments.ts. */
 export function confidenceHtml(level: "high" | "medium" | "low"): string {
   if (level === "high") return "";
   const text = CONFIDENCE[level];
@@ -82,7 +82,7 @@ export function confidenceHtml(level: "high" | "medium" | "low"): string {
 
 /**
  * A plan item's options as one radio each: the label, a star on the recommended one, and the
- * plan (and `extra`, like the files it touches) on hover; shared with taskPrComments.ts.
+ * plan (and `extra`, like the files it touches) on hover; shared with domainPrComments.ts.
  */
 export function optionsHtml(
   group: string,
@@ -133,7 +133,7 @@ interface Decided {
   note: string;
 }
 
-/** Decisions in progress, by task, PR, proposal and build; they outlive closing the task sheet. */
+/** Decisions in progress, by domain, PR, proposal and build; they outlive closing the domain sheet. */
 const drafts = new Map<string, Draft>();
 
 const prKey = (pr: { org: string; prId: number }): string => `${pr.org.toLowerCase()}|${pr.prId}`;
@@ -166,21 +166,21 @@ function planText(item: BuildProposalItem, d: Decided): string {
 
 export function createBuildsPart(host: BuildsHost): BuildsPart {
   const draftKey = (pr: { org: string; prId: number }, proposalId: string, evaluationId: string): string =>
-    `${host.taskId}|${prKey(pr)}|${proposalId}|${evaluationId}`;
+    `${host.domainId}|${prKey(pr)}|${proposalId}|${evaluationId}`;
 
   const draftOf = (pr: PrBuildsPr, p: BuildProposal, item: BuildProposalItem): Decided =>
     decided(item, drafts.get(draftKey(pr, p.id, item.evaluationId)) ?? {});
 
   function clearDrafts(pr: { org: string; prId: number }, proposalId: string | undefined): void {
     if (!proposalId) return;
-    const prefix = `${host.taskId}|${prKey(pr)}|${proposalId}|`;
+    const prefix = `${host.domainId}|${prKey(pr)}|${proposalId}|`;
     for (const k of [...drafts.keys()]) if (k.startsWith(prefix)) drafts.delete(k);
   }
 
   function prune(v: PrBuildsView): void {
-    const live = v.prs.filter((p) => p.proposal).map((p) => `${host.taskId}|${prKey(p)}|${p.proposal!.id}|`);
+    const live = v.prs.filter((p) => p.proposal).map((p) => `${host.domainId}|${prKey(p)}|${p.proposal!.id}|`);
     for (const k of [...drafts.keys()]) {
-      if (k.startsWith(`${host.taskId}|`) && !live.some((prefix) => k.startsWith(prefix))) drafts.delete(k);
+      if (k.startsWith(`${host.domainId}|`) && !live.some((prefix) => k.startsWith(prefix))) drafts.delete(k);
     }
   }
 
@@ -194,7 +194,7 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
   // ---- paint ----------------------------------------------------------------------------
 
   function auditButton(label: string, primary = false): string {
-    const off = !host.open() ? "The task is done" : !host.workers() ? "Start a worker first" : "";
+    const off = !host.open() ? "The domain is done" : !host.workers() ? "Start a worker first" : "";
     return `<button type="button" class="btn sm${primary ? " accent" : " ghost"}" data-bact="audit"${off ? ` disabled title="${off}"` : ""}>${svg("sparkle")}<span>${label}</span></button>`;
   }
 
@@ -335,7 +335,7 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
 
   // ---- actions -----------------------------------------------------------------------------
 
-  const post = (action: string, body: Record<string, unknown>) => postJSON(`/api/jarvis/pr-builds/${action}`, { id: host.taskId, ...body });
+  const post = (action: string, body: Record<string, unknown>) => postJSON(`/api/jarvis/pr-builds/${action}`, { id: host.domainId, ...body });
 
   function confirmAccept(pr: PrBuildsPr): void {
     const p = pr.proposal;
@@ -458,7 +458,7 @@ export function createBuildsPart(host: BuildsHost): BuildsPart {
     return true;
   }
 
-  const mine = (): unknown => [...drafts].filter(([k]) => k.startsWith(`${host.taskId}|`));
+  const mine = (): unknown => [...drafts].filter(([k]) => k.startsWith(`${host.domainId}|`));
 
   return { shows, state, html, onClick, onChange, onInput, prune, drafts: mine };
 }

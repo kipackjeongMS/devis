@@ -46,11 +46,11 @@ try {
     git(clone, "add", "-A");
     git(clone, "commit", "-q", "-m", "base");
 
-    const tree = join(root, "Task folder", "atlas", "repo");
-    git(clone, "worktree", "add", "-q", "-b", "me/task/atlas", tree, "master");
-    const { task } = await store.createTask({ title: "Code window" });
-    const atlas = await store.insertWorker({ sessionId: randomUUID(), taskId: task.id, label: "atlas", cwd: dirname(tree), model: null, state: "turnDone", summary: "" });
-    const wt = { sessionId: atlas.sessionId, taskId: task.id, org: "org", project: "proj", repo: "repo", path: tree, branch: "me/task/atlas", base: "master", clonePath: clone };
+    const tree = join(root, "Domain folder", "atlas", "repo");
+    git(clone, "worktree", "add", "-q", "-b", "me/domain/atlas", tree, "master");
+    const { domain } = await store.createDomain({ title: "Code window" });
+    const atlas = await store.insertWorker({ sessionId: randomUUID(), domainId: domain.id, label: "atlas", cwd: dirname(tree), model: null, state: "turnDone", summary: "" });
+    const wt = { sessionId: atlas.sessionId, domainId: domain.id, org: "org", project: "proj", repo: "repo", path: tree, branch: "me/domain/atlas", base: "master", clonePath: clone };
     await store.insertWorktree(wt);
     const key = "org/proj/repo";
 
@@ -89,12 +89,12 @@ try {
     const byPath = (repo) => Object.fromEntries(repo.files.map((f) => [f.path, f]));
     const branch = await changes.listWorkerChanges(atlas.sessionId, "branch");
     assert.equal(branch.mode, "branch");
-    assert.deepEqual(branch.worker, { name: "atlas", task: "Code window", busy: false, state: "turnDone", taskId: task.id });
+    assert.deepEqual(branch.worker, { name: "atlas", domain: "Code window", busy: false, state: "turnDone", domainId: domain.id });
     assert.equal(branch.repos.length, 1);
     const repo = branch.repos[0];
     assert.equal(repo.key, key);
     assert.equal(repo.name, "repo");
-    assert.equal(repo.branch, "me/task/atlas");
+    assert.equal(repo.branch, "me/domain/atlas");
     assert.equal(repo.base, "master");
     assert.equal(repo.fromRef, git(clone, "rev-parse", "master").slice(0, 7));
     assert.equal(repo.error, undefined);
@@ -202,11 +202,11 @@ try {
     }
 
     // ---- other workers and repos ----
-    const birchTree = join(root, "Task folder", "birch", "repo");
-    git(clone, "worktree", "add", "-q", "-b", "me/task/birch", birchTree, "master");
-    const birch = await store.insertWorker({ sessionId: randomUUID(), taskId: task.id, label: "birch", cwd: dirname(birchTree), model: null, state: "idle", summary: "" });
-    await store.insertWorktree({ ...wt, sessionId: birch.sessionId, path: birchTree, branch: "me/task/birch" });
-    await store.insertWorktree({ ...wt, sessionId: birch.sessionId, repo: "gone", path: join(root, "Task folder", "birch", "gone") });
+    const birchTree = join(root, "Domain folder", "birch", "repo");
+    git(clone, "worktree", "add", "-q", "-b", "me/domain/birch", birchTree, "master");
+    const birch = await store.insertWorker({ sessionId: randomUUID(), domainId: domain.id, label: "birch", cwd: dirname(birchTree), model: null, state: "idle", summary: "" });
+    await store.insertWorktree({ ...wt, sessionId: birch.sessionId, path: birchTree, branch: "me/domain/birch" });
+    await store.insertWorktree({ ...wt, sessionId: birch.sessionId, repo: "gone", path: join(root, "Domain folder", "birch", "gone") });
     const birchLast = await changes.listWorkerChanges(birch.sessionId, "last");
     const [gone, fresh] = birchLast.repos.sort((a, b) => a.name.localeCompare(b.name));
     assert.match(gone.error, /folder is gone/, "a missing worktree fails alone");
@@ -216,7 +216,7 @@ try {
     await assert.rejects(changes.workerFileDiff(birch.sessionId, key, "../atlas/repo/a.txt", "branch"), (e) => e.status === 400);
     await assert.rejects(changes.workerFileDiff(birch.sessionId, "org/proj/other", "a.txt", "branch"), (e) => e.status === 404);
 
-    const legacy = await store.insertWorker({ sessionId: randomUUID(), taskId: task.id, label: "legacy", cwd: root, model: null, state: "idle", summary: "" });
+    const legacy = await store.insertWorker({ sessionId: randomUUID(), domainId: domain.id, label: "legacy", cwd: root, model: null, state: "idle", summary: "" });
     assert.deepEqual((await changes.listWorkerChanges(legacy.sessionId)).repos, [], "a worker with no worktrees has no changes");
     await assert.rejects(changes.listWorkerChanges(atlas.sessionId, "all"), (e) => e.status === 400);
     await assert.rejects(changes.listWorkerChanges(randomUUID(), "branch"), (e) => e.status === 404);

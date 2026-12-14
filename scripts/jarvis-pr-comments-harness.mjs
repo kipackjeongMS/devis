@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Review comments on a task's PR, end to end: the worker audits them in a read-only turn,
+// Review comments on a domain's PR, end to end: the worker audits them in a read-only turn,
 // proposes per thread, the user accepts, the worker applies, the app posts and resolves.
 // Azure DevOps, git and the worker's turns are fakes; nothing here leaves the machine.
 
@@ -117,7 +117,7 @@ const finishTurn = async (how = "done") => {
     await new Promise((r) => setTimeout(r, 30));
 };
 
-// ---- a task, its worker and its PR ----------------------------------------------------------------------
+// ---- a domain, its worker and its PR ----------------------------------------------------------------------
 
 const snapshot = (prId, over = {}) => ({
     project: "Azure AppConfig",
@@ -140,22 +140,22 @@ const snapshot = (prId, over = {}) => ({
     ...over,
 });
 
-const { task } = await store.createTask({ title: "Ship the cache" });
-await store.upsertTaskPr(task.id, "msazure", 1234, "user", snapshot(1234));
-await store.insertWorker({ sessionId: "w1", taskId: task.id, label: "W1", cwd: root, model: null, state: "idle", summary: "" });
-// Someone else's PR on the same task: the user isn't the one answering its comments.
-await store.upsertTaskPr(task.id, "msazure", 99, "user", snapshot(99, { authorId: "someone", author: "Someone" }));
-// A worker on another task, who has nothing to do with PR 1234.
-const { task: other } = await store.createTask({ title: "Other work" });
-await store.insertWorker({ sessionId: "w2", taskId: other.id, label: "W2", cwd: root, model: null, state: "idle", summary: "" });
+const { domain } = await store.createDomain({ title: "Ship the cache" });
+await store.upsertDomainPr(domain.id, "msazure", 1234, "user", snapshot(1234));
+await store.insertWorker({ sessionId: "w1", domainId: domain.id, label: "W1", cwd: root, model: null, state: "idle", summary: "" });
+// Someone else's PR on the same domain: the user isn't the one answering its comments.
+await store.upsertDomainPr(domain.id, "msazure", 99, "user", snapshot(99, { authorId: "someone", author: "Someone" }));
+// A worker on another domain, who has nothing to do with PR 1234.
+const { domain: other } = await store.createDomain({ title: "Other work" });
+await store.insertWorker({ sessionId: "w2", domainId: other.id, label: "W2", cwd: root, model: null, state: "idle", summary: "" });
 
-const tool = prc.taskPrCommentsTool();
-assert.equal(tool.name, "task_pr_comments");
+const tool = prc.domainPrCommentsTool();
+assert.equal(tool.name, "domain_pr_comments");
 const call = (args, sessionId = "w1") => tool.handler({ prId: 1234, ...args }, { sessionId });
-const ids = { id: task.id, org: "msazure", prId: 1234 };
-const view = async () => (await prc.prCommentsView(task.id)).prs.find((p) => p.prId === 1234);
-const summary = async () => (await prc.prCommentSummaries([task.id])).get(task.id)?.find((s) => s.prId === 1234) ?? null;
-const prNeeds = async () => [...needs.needKeys((await today.todaySnapshot()).tasks)].filter((k) => k.startsWith("need:pr:"));
+const ids = { id: domain.id, org: "msazure", prId: 1234 };
+const view = async () => (await prc.prCommentsView(domain.id)).prs.find((p) => p.prId === 1234);
+const summary = async () => (await prc.prCommentSummaries([domain.id])).get(domain.id)?.find((s) => s.prId === 1234) ?? null;
+const prNeeds = async () => [...needs.needKeys((await today.todaySnapshot()).domains)].filter((k) => k.startsWith("need:pr:"));
 
 // ---- 1. which threads wait on the user ---------------------------------------------------------------------
 
@@ -174,12 +174,12 @@ const prNeeds = async () => [...needs.needKeys((await today.todaySnapshot()).tas
 let v = await view();
 assert.equal(v.state, "watching");
 assert.equal(v.proposal, null);
-assert.deepEqual((await prc.prCommentsView(task.id)).prs.map((p) => p.prId), [1234], "only the user's own PRs");
-assert.equal((await prc.prCommentsView(task.id)).auto, true, "automatic reviews are on by default");
+assert.deepEqual((await prc.prCommentsView(domain.id)).prs.map((p) => p.prId), [1234], "only the user's own PRs");
+assert.equal((await prc.prCommentsView(domain.id)).auto, true, "automatic reviews are on by default");
 await prc.prCommentsTick();
 assert.equal(await summary(), null, "a quiet PR shows nothing");
 assert.deepEqual(await prNeeds(), []);
-await assert.rejects(prc.auditPrCommentsNow({ id: task.id, org: "msazure", prId: 99 }), /Only open pull requests you opened/, "not the user's PR");
+await assert.rejects(prc.auditPrCommentsNow({ id: domain.id, org: "msazure", prId: 99 }), /Only open pull requests you opened/, "not the user's PR");
 await assert.rejects(prc.acceptPrComments({ ...ids, decisions: [] }), /isn't waiting on you/);
 
 // ---- 3. reviewers comment: wait for them to go quiet ----------------------------------------------------------
@@ -210,7 +210,7 @@ assert.match(text, /Thread 3 · the PR overall/);
 assert.match(text, /<<<\n {4}This cache never expires\. Add a TTL\?\n {2}>>>/, "comment text is fenced");
 assert.doesNotMatch(text, /Thread 9|Thread 10/, "answered and resolved threads aren't listed");
 assert.match(await call({ action: "propose", items: [] }), /only when the app asks you/);
-assert.match(await call({ action: "threads" }, "w2"), /!1234 isn't linked to this task/, "another task's worker");
+assert.match(await call({ action: "threads" }, "w2"), /!1234 isn't linked to this domain/, "another domain's worker");
 assert.match(await call({ action: "threads" }, "nobody"), /not one of the Workspace's workers/);
 assert.match(await call({ action: "threads", prId: 0 }), /Pass prId/);
 assert.match(await call({ action: "nope" }), /Use action threads, propose, check or done/);
@@ -262,7 +262,7 @@ const items = () => [
     { threadId: 4, ask: "Rename the setting.", verdict: "nochange", confidence: "high", reason: "The public name is fixed.", reply: "It's a public name, so it stays." },
 ];
 
-assert.match(await call({ action: "propose", items: items() }), /Call task_pr_comments with action threads and prId 1234 first/);
+assert.match(await call({ action: "propose", items: items() }), /Call domain_pr_comments with action threads and prId 1234 first/);
 text = await call({ action: "threads" });
 assert.doesNotMatch(text, /Your earlier proposal/);
 const without = (i, field) => items().map((x) => (x.threadId === i ? { ...x, [field]: undefined } : x));
@@ -284,7 +284,7 @@ advance(1);
 say(4, "Bo", "Or at least alias it?");
 assert.match(await call({ action: "propose", items: items() }), /^New comments came in while you read \(thread 4\)/);
 await call({ action: "threads" });
-assert.equal(await call({ action: "propose", summary: "Two fixes, a question, one no.", items: items() }), "Saved. The user reviews it in the task's Pull requests tab; nothing is posted or changed until they accept. End your turn now with one line.");
+assert.equal(await call({ action: "propose", summary: "Two fixes, a question, one no.", items: items() }), "Saved. The user reviews it in the domain's Pull requests tab; nothing is posted or changed until they accept. End your turn now with one line.");
 assert.match(await call({ action: "propose", items: items() }), /only when the app asks you/, "one proposal per audit");
 await finishTurn();
 
@@ -313,10 +313,10 @@ assert.deepEqual(
     { state: "awaiting", attention: "proposal", items: 4, ready: 1, choice: 1, unclear: 1, nochange: 1, worker: "W1" },
 );
 assert.equal(s.at, proposal.at);
-let todayTask = (await today.todaySnapshot()).tasks.find((t) => t.id === task.id);
-assert.equal(todayTask.prComments.length, 1, "Today carries the review");
-assert.deepEqual(await prNeeds(), [needs.prNeedKey(task.id, s)], "Needs you shows it");
-assert.equal(needs.prNeedKey(task.id, s), `need:pr:${task.id}:msazure:1234:${proposal.at}`);
+let todayDomain = (await today.todaySnapshot()).domains.find((t) => t.id === domain.id);
+assert.equal(todayDomain.prComments.length, 1, "Today carries the review");
+assert.deepEqual(await prNeeds(), [needs.prNeedKey(domain.id, s)], "Needs you shows it");
+assert.equal(needs.prNeedKey(domain.id, s), `need:pr:${domain.id}:msazure:1234:${proposal.at}`);
 await prc.prCommentsTick();
 assert.equal((await view()).state, "awaiting", "a tick with nothing new leaves it be");
 
@@ -412,7 +412,7 @@ assert.equal(await call({ action: "check", commit: "bbb2222" }), "In scope: src/
 diffs.set(`aaa1111..${full("ccc3333")}`, "src/cache.ts\nsrc/other.ts");
 assert.match(await call({ action: "check", commit: "ccc3333" }), /^Outside the approved files: src\/other\.ts\./);
 assert.match(await call({ action: "done", commit: "bbb2222" }), /Pass outcome applied/);
-assert.match(await call({ action: "done", outcome: "applied", commit: "bbb2222" }, "w2"), /isn't linked to this task/);
+assert.match(await call({ action: "done", outcome: "applied", commit: "bbb2222" }, "w2"), /isn't linked to this domain/);
 const statusesBefore = statuses.length;
 assert.equal(await call({ action: "done", outcome: "applied", commit: "bbb2222", files: ["src/cache.ts"] }), "Posted 2 replies and resolved the threads. Done.");
 assert.deepEqual(replies.slice(2).map((r) => [r.threadId, r.content]), [
@@ -431,9 +431,9 @@ assert.match(await call({ action: "done", outcome: "applied", commit: "bbb2222" 
 await prc.prCommentsTick();
 assert.equal(await summary(), null, "deferred-then-answered threads don't come back");
 assert.equal(turns.length, 2);
-const events = await store.listEvents({ taskId: task.id });
-assert.ok(events.some((e) => e.kind === "task.prComments" && /W1 proposed how to handle 4 review comments on !1234/.test(e.text)));
-assert.ok(events.some((e) => e.kind === "task.prComments" && /pushed in bbb22220; 2 replies posted/.test(e.text)));
+const events = await store.listEvents({ domainId: domain.id });
+assert.ok(events.some((e) => e.kind === "domain.prComments" && /W1 proposed how to handle 4 review comments on !1234/.test(e.text)));
+assert.ok(events.some((e) => e.kind === "domain.prComments" && /pushed in bbb22220; 2 replies posted/.test(e.text)));
 
 // One round of review: a new thread, audited now, accepted for a change.
 const round = async (threadId, file, verdict = "ready") => {
@@ -464,7 +464,7 @@ assert.match(v.note, /^W1 changed files outside the approved ones: src\/b\.ts\. 
 assert.equal(v.apply.commit, full("ddd4444"));
 s = await summary();
 assert.equal(s.attention, "error");
-assert.deepEqual(await prNeeds(), [needs.prNeedKey(task.id, s)], "Needs you shows the trouble");
+assert.deepEqual(await prNeeds(), [needs.prNeedKey(domain.id, s)], "Needs you shows the trouble");
 await prc.prCommentsTick();
 assert.equal((await view()).state, "error", "waits for the user, not a new comment");
 assert.equal(await prc.postAppliedAnyway(ids), 1);
@@ -483,7 +483,7 @@ assert.equal(v.state, "error");
 assert.equal(v.note, "W1 stopped: Needs a schema change.");
 // The user drops it: the thread counts as handled until someone writes again.
 await assert.rejects(prc.dismissPrComments({ ...ids, proposalId: "old-id" }), /proposal changed/);
-const proposalId = (await prc.prCommentsView(task.id)).prs[0].proposal?.id;
+const proposalId = (await prc.prCommentsView(domain.id)).prs[0].proposal?.id;
 await prc.dismissPrComments({ ...ids, proposalId });
 assert.equal((await view()).state, "watching");
 assert.equal(messages.length, 3, "the worker wasn't applying anymore: no message");
@@ -611,7 +611,7 @@ v = await view();
 assert.equal(v.state, "awaiting");
 assert.deepEqual(v.proposal.items.map((i) => i.threadId), [11]);
 // The branch moved: the proposal was made against older code.
-await store.upsertTaskPr(task.id, "msazure", 1234, "user", snapshot(1234, { sourceCommit: "fff6666" }));
+await store.upsertDomainPr(domain.id, "msazure", 1234, "user", snapshot(1234, { sourceCommit: "fff6666" }));
 await prc.prCommentsTick();
 v = await view();
 assert.equal(v.state, "collecting", "the push makes it stale");
@@ -625,7 +625,7 @@ assert.equal(await summary(), null);
 // ---- 12. turning automatic reviews off, and a busy worker ------------------------------------------------------------------
 
 await prc.setPrCommentsAuto(false);
-assert.equal((await prc.prCommentsView(task.id)).auto, false);
+assert.equal((await prc.prCommentsView(domain.id)).auto, false);
 advance(1);
 thread(13, "/src/h.ts", 1, comment("Ana", "Hmm."));
 advance(20);
@@ -648,23 +648,23 @@ await finishTurn();
 // ---- 13. a PR nobody has looked at yet can be audited on demand ------------------------------------------------------------
 
 {
-    const { task: fresh } = await store.createTask({ title: "Fresh one" });
-    await store.upsertTaskPr(fresh.id, "msazure", 1234, "user", snapshot(1234));
-    await store.insertWorker({ sessionId: "w3", taskId: fresh.id, label: "W3", cwd: root, model: null, state: "idle", summary: "" });
+    const { domain: fresh } = await store.createDomain({ title: "Fresh one" });
+    await store.upsertDomainPr(fresh.id, "msazure", 1234, "user", snapshot(1234));
+    await store.insertWorker({ sessionId: "w3", domainId: fresh.id, label: "W3", cwd: root, model: null, state: "idle", summary: "" });
     await prc.auditPrCommentsNow({ id: fresh.id, org: "MSAZURE", prId: 1234 });
     await until(async () => turns.at(-1)?.sessionId === "w3", "the fresh audit");
     assert.equal((await prc.prCommentsView(fresh.id)).prs[0].state, "auditing");
     await finishTurn("stopped");
     await assert.rejects(prc.auditPrCommentsNow({ id: fresh.id, org: "msazure", prId: 5 }), /Nothing is being reviewed/);
     await assert.rejects(prc.auditPrCommentsNow({ id: fresh.id, org: "", prId: 1234 }), /Say which pull request/);
-    await assert.rejects(prc.auditPrCommentsNow({ id: "nope", org: "msazure", prId: 1234 }), /Task not found/);
-    // A finished task stops asking.
-    await store.updateTask(fresh.id, { status: "done" });
+    await assert.rejects(prc.auditPrCommentsNow({ id: "nope", org: "msazure", prId: 1234 }), /Domain not found/);
+    // A finished domain stops asking.
+    await store.updateDomain(fresh.id, { status: "done" });
     await prc.prCommentsTick();
-    assert.equal((await prc.prCommentSummaries([fresh.id])).get(fresh.id), undefined, "settled once the task is done");
-    // A removed task's reviews go with it.
+    assert.equal((await prc.prCommentSummaries([fresh.id])).get(fresh.id), undefined, "settled once the domain is done");
+    // A removed domain's reviews go with it.
     assert.equal((await summary()).attention, "proposal");
-    await prc.retirePrComments(task.id);
+    await prc.retirePrComments(domain.id);
     assert.equal(await summary(), null);
 }
 

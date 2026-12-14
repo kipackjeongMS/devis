@@ -1,4 +1,4 @@
-// The Today dashboard as data: open tasks with their workers' live state, tasks
+// The Today dashboard as data: open domains with their workers' live state, domains
 // done today, PRs waiting for the user's review, and today's review history.
 // The API serves it to the page and the Lead reads it through its tools.
 
@@ -16,53 +16,53 @@ import {
     JarvisError,
     cleanDescription,
     cleanFolderRoot,
-    createTask,
+    createDomain,
     latestStatuses,
-    listAllTaskPrs,
+    listAllDomainPrs,
     listEvents,
     listStatuses,
-    listTasks,
+    listDomains,
     listWorkers,
     listWorktrees,
     recentFolders,
     refreshWorkItems,
     type JarvisEvent,
-    type JarvisTask,
+    type JarvisDomain,
     type JarvisWorker,
     type StatusUpdate,
-    type TaskPr,
+    type DomainPr,
     type Worktree,
 } from "./jarvis-store.mjs";
 import { readApprovals, recapState, startWorker, workerLiveState, type RecapState, type WorkerLiveState } from "./jarvis-workers.mjs";
-import { linkTodosToTask, listTodos, planTodoStart, type Todo } from "./jarvis-notes.mjs";
+import { linkTodosToDomain, listTodos, planTodoStart, type Todo } from "./jarvis-notes.mjs";
 import { validationSummaries, type ValidationSummary } from "./jarvis-validation.mjs";
 import { prCommentSummaries, type PrCommentSummary } from "./jarvis-pr-comments.mjs";
 import { prBuildSummaries, type PrBuildSummary } from "./jarvis-pr-builds.mjs";
 
 export interface TodayWorker extends JarvisWorker, WorkerLiveState {
-    /** The repositories it works in, on a task with a folder. */
+    /** The repositories it works in, on a domain with a folder. */
     worktrees: Array<Pick<Worktree, "org" | "project" | "repo" | "path" | "branch" | "base">>;
 }
 
-export interface TaskUpdates {
+export interface DomainUpdates {
     /** The newest status update, from any day. */
     latest: StatusUpdate | null;
     /** Today's status updates, newest first. */
     today: StatusUpdate[];
 }
 
-export interface TodayTask extends JarvisTask {
+export interface TodayDomain extends JarvisDomain {
     workers: TodayWorker[];
-    updates: TaskUpdates;
+    updates: DomainUpdates;
     /** A recap on its way, or the reason the last one failed. */
     recap: RecapState | null;
-    /** Pull requests linked to the task, as last read from ADO. */
-    prs: TaskPr[];
-    /** The task's validation chains, their latest runs and any proposals; null when it has none. */
+    /** Pull requests linked to the domain, as last read from ADO. */
+    prs: DomainPr[];
+    /** The domain's validation chains, their latest runs and any proposals; null when it has none. */
     validation: ValidationSummary | null;
-    /** Comment reviews on the task's PRs that have something going on (see jarvis-pr-comments). */
+    /** Comment reviews on the domain's PRs that have something going on (see jarvis-pr-comments). */
     prComments: PrCommentSummary[];
-    /** Failed-build reviews on the task's PRs that have something going on (see jarvis-pr-builds). */
+    /** Failed-build reviews on the domain's PRs that have something going on (see jarvis-pr-builds). */
     prBuilds: PrBuildSummary[];
 }
 
@@ -80,13 +80,13 @@ export interface ReviewItem {
 }
 
 export interface TodaySnapshot {
-    tasks: TodayTask[];
+    domains: TodayDomain[];
     /** PR reviews and other review events since the start of the day. */
     reviewed: JarvisEvent[];
     folders: string[];
-    /** The tasks' validation couldn't be read this time, so it's missing from them (and from Needs you). */
+    /** The domains' validation couldn't be read this time, so it's missing from them (and from Needs you). */
     validationFailed?: boolean;
-    /** The tasks' PR comment reviews couldn't be read this time, so they're missing (and from Needs you). */
+    /** The domains' PR comment reviews couldn't be read this time, so they're missing (and from Needs you). */
     prCommentsFailed?: boolean;
     /** The same for the PRs' failed-build reviews. */
     prBuildsFailed?: boolean;
@@ -100,20 +100,20 @@ export function startOfToday(at = new Date()): string {
 }
 
 export async function todaySnapshot(since = startOfToday()): Promise<TodaySnapshot> {
-    const [tasks, workers, reviewed, folders, statuses, prs, worktrees] = await Promise.all([
-        listTasks(since),
+    const [domains, workers, reviewed, folders, statuses, prs, worktrees] = await Promise.all([
+        listDomains(since),
         listWorkers(),
         listEvents({ since, kinds: ["pr.reviewed"], limit: 100 }),
         recentFolders(),
         listStatuses({ since, limit: 2000 }),
-        listAllTaskPrs(),
+        listAllDomainPrs(),
         listWorktrees(),
     ]);
-    const prsByTask = new Map<string, TaskPr[]>();
+    const prsByDomain = new Map<string, DomainPr[]>();
     for (const pr of prs) {
-        const list = prsByTask.get(pr.taskId) || [];
+        const list = prsByDomain.get(pr.domainId) || [];
         list.push(pr);
-        prsByTask.set(pr.taskId, list);
+        prsByDomain.set(pr.domainId, list);
     }
     const treesBySession = new Map<string, TodayWorker["worktrees"]>();
     for (const w of worktrees) {
@@ -121,52 +121,52 @@ export async function todaySnapshot(since = startOfToday()): Promise<TodaySnapsh
         list.push({ org: w.org, project: w.project, repo: w.repo, path: w.path, branch: w.branch, base: w.base });
         treesBySession.set(w.sessionId, list);
     }
-    const byTask = new Map<string, TodayWorker[]>();
+    const byDomain = new Map<string, TodayWorker[]>();
     for (const worker of workers) {
-        const list = byTask.get(worker.taskId) || [];
+        const list = byDomain.get(worker.domainId) || [];
         list.push({ ...worker, ...workerLiveState(worker.sessionId), worktrees: treesBySession.get(worker.sessionId) || [] });
-        byTask.set(worker.taskId, list);
+        byDomain.set(worker.domainId, list);
     }
-    const todayByTask = new Map<string, StatusUpdate[]>();
+    const todayByDomain = new Map<string, StatusUpdate[]>();
     for (const status of statuses) {
-        const list = todayByTask.get(status.taskId) || [];
+        const list = todayByDomain.get(status.domainId) || [];
         list.push(status);
-        todayByTask.set(status.taskId, list);
+        todayByDomain.set(status.domainId, list);
     }
-    // Tasks quiet today still show their last word from an earlier day.
+    // Domains quiet today still show their last word from an earlier day.
     let validationFailed = false;
     let prCommentsFailed = false;
     let prBuildsFailed = false;
     const [older, validation, prComments, prBuilds] = await Promise.all([
-        latestStatuses(tasks.filter((t) => !todayByTask.has(t.id)).map((t) => t.id)),
-        validationSummaries(tasks.map((t) => t.id)).catch((error: Error) => {
+        latestStatuses(domains.filter((t) => !todayByDomain.has(t.id)).map((t) => t.id)),
+        validationSummaries(domains.map((t) => t.id)).catch((error: Error) => {
             console.warn(`[jarvis] validation summaries: ${error.message}`);
             validationFailed = true;
             return new Map<string, ValidationSummary>();
         }),
-        prCommentSummaries(tasks.map((t) => t.id)).catch((error: Error) => {
+        prCommentSummaries(domains.map((t) => t.id)).catch((error: Error) => {
             console.warn(`[jarvis] PR comment summaries: ${error.message}`);
             prCommentsFailed = true;
             return new Map<string, PrCommentSummary[]>();
         }),
-        prBuildSummaries(tasks.map((t) => t.id)).catch((error: Error) => {
+        prBuildSummaries(domains.map((t) => t.id)).catch((error: Error) => {
             console.warn(`[jarvis] PR build summaries: ${error.message}`);
             prBuildsFailed = true;
             return new Map<string, PrBuildSummary[]>();
         }),
     ]);
     return {
-        tasks: tasks.map((task) => {
-            const today = todayByTask.get(task.id) || [];
+        domains: domains.map((domain) => {
+            const today = todayByDomain.get(domain.id) || [];
             return {
-                ...task,
-                workers: byTask.get(task.id) || [],
-                updates: { latest: today[0] || older.get(task.id) || null, today },
-                recap: recapState(task.id),
-                prs: prsByTask.get(task.id) || [],
-                validation: validation.get(task.id) || null,
-                prComments: prComments.get(task.id) || [],
-                prBuilds: prBuilds.get(task.id) || [],
+                ...domain,
+                workers: byDomain.get(domain.id) || [],
+                updates: { latest: today[0] || older.get(domain.id) || null, today },
+                recap: recapState(domain.id),
+                prs: prsByDomain.get(domain.id) || [],
+                validation: validation.get(domain.id) || null,
+                prComments: prComments.get(domain.id) || [],
+                prBuilds: prBuilds.get(domain.id) || [],
             };
         }),
         reviewed,
@@ -246,7 +246,7 @@ export function rememberedPrList(): { prs: Pr[]; at: number } | null {
     return lastPrs ? { prs: lastPrs.prs, at: lastPrs.at } : null;
 }
 
-// ---- tasks from work items ----------------------------------------------------------
+// ---- domains from work items ----------------------------------------------------------
 
 /** "#123", "123" or a work item URL: the id, and the org when the URL names one. */
 export function parseWorkItemRef(input: string): { org: string | null; id: number } | null {
@@ -268,13 +268,13 @@ async function workItemWithParent(org: string, id: number) {
     return { ...item, parent };
 }
 
-export interface TaskInput {
+export interface DomainInput {
     title?: unknown;
     description?: unknown;
     workItem?: unknown;
     org?: unknown;
     project?: unknown;
-    /** Where the task's own folder goes; Settings' task folder when left out. */
+    /** Where the domain's own folder goes; Settings' domain folder when left out. */
     folderRoot?: unknown;
 }
 
@@ -295,7 +295,7 @@ function workItemOrg(ref: { org: string | null }, named: unknown, organizations:
     return org;
 }
 
-/** A work item's title and description, for the New task form to fill in before the task is made. */
+/** A work item's title and description, for the New domain form to fill in before the domain is made. */
 export async function previewWorkItem(input: { workItem?: unknown; org?: unknown }, organizations: string[]): Promise<WorkItemPreview> {
     const ref = typeof input.workItem === "string" ? parseWorkItemRef(input.workItem) : null;
     if (!ref) throw new JarvisError("Enter a work item number, like 2841124, or paste its link.");
@@ -344,7 +344,7 @@ export interface WorkItemLookups {
 }
 
 /**
- * Work items for the New task picker, from the projects opted in under Settings: with nothing
+ * Work items for the New domain picker, from the projects opted in under Settings: with nothing
  * typed, your open items, the most recently changed first; otherwise the open items that best
  * match what's typed. One org failing doesn't hide the others' items.
  */
@@ -373,47 +373,47 @@ export async function suggestWorkItems(
     return { scope, items: mergeWorkItemLists(lists), errors, noProjects: false };
 }
 
-export interface CreatedTask {
-    task: JarvisTask;
+export interface CreatedDomain {
+    domain: JarvisDomain;
     created: boolean;
-    /** The worker started to set the task up, on a new task with a folder. */
+    /** The worker started to set the domain up, on a new domain with a folder. */
     worker: JarvisWorker | null;
     /** Why that worker didn't start. */
     workerError: string | null;
 }
 
 /**
- * Create a task from a work item reference (`workItem`) or a plain title. A new
- * task gets its own folder (named after its title) under `folderRoot`, or
- * Settings' task folder, and a worker starts at once to set it up: it proposes
+ * Create a domain from a work item reference (`workItem`) or a plain title. A new
+ * domain gets its own folder (named after its title) under `folderRoot`, or
+ * Settings' domain folder, and a worker starts at once to set it up: it proposes
  * the repositories, gets worktrees of the ones the user confirms, settles the
  * goal with the user, and starts. With `skipWorker`, no worker starts: the caller starts its own.
  */
-export async function createTaskFromInput(
-    input: TaskInput,
+export async function createDomainFromInput(
+    input: DomainInput,
     organizations: string[],
-    options: { taskRoot?: string; requireFolder?: boolean; skipWorker?: boolean } = {},
-): Promise<CreatedTask> {
+    options: { domainRoot?: string; requireFolder?: boolean; skipWorker?: boolean } = {},
+): Promise<CreatedDomain> {
     const ref = typeof input.workItem === "string" && input.workItem.trim() ? parseWorkItemRef(input.workItem) : null;
     if (typeof input.workItem === "string" && input.workItem.trim() && !ref) {
         throw new JarvisError("Enter a work item number, like 2841124, or paste its link.");
     }
     const named = typeof input.folderRoot === "string" && input.folderRoot.trim() ? input.folderRoot.trim() : "";
-    const folderRoot = named || options.taskRoot?.trim() || null;
+    const folderRoot = named || options.domainRoot?.trim() || null;
     if (!folderRoot && options.requireFolder) {
-        throw new JarvisError("Choose where the task's folder goes, or set the task folder in Settings.");
+        throw new JarvisError("Choose where the domain's folder goes, or set the domain folder in Settings.");
     }
-    // Check the folder before anything is made, so a bad path doesn't leave a task behind.
+    // Check the folder before anything is made, so a bad path doesn't leave a domain behind.
     if (folderRoot) cleanFolderRoot(folderRoot);
     const description = cleanDescription(input.description);
-    let result: { task: JarvisTask; created: boolean };
+    let result: { domain: JarvisDomain; created: boolean };
     if (ref) {
         const org = workItemOrg(ref, input.org, organizations);
         const item = await workItemWithParent(org, ref.id);
         const fromItem = description ? "" : await getWorkItemDescription(org, ref.id).catch(() => "");
-        result = await createTask({ org, workItem: item, description: description || fromItem, folderRoot });
+        result = await createDomain({ org, workItem: item, description: description || fromItem, folderRoot });
     } else {
-        result = await createTask({
+        result = await createDomain({
             title: typeof input.title === "string" ? input.title : "",
             description,
             org: typeof input.org === "string" ? input.org : null,
@@ -421,9 +421,9 @@ export async function createTaskFromInput(
             folderRoot,
         });
     }
-    if (!result.created || !result.task.folder || options.skipWorker) return { ...result, worker: null, workerError: null };
+    if (!result.created || !result.domain.folder || options.skipWorker) return { ...result, worker: null, workerError: null };
     try {
-        const worker = await startWorker({ taskId: result.task.id });
+        const worker = await startWorker({ domainId: result.domain.id });
         return { ...result, worker, workerError: null };
     } catch (error) {
         return { ...result, worker: null, workerError: (error as Error).message };
@@ -434,7 +434,7 @@ export interface TodoStartInput {
     /** The to-do ids for each worker, one array per worker. */
     groups?: unknown;
     title?: unknown;
-    /** The user's notes for the task; the to-dos are added under them. */
+    /** The user's notes for the domain; the to-dos are added under them. */
     description?: unknown;
     folderRoot?: unknown;
     model?: unknown;
@@ -446,70 +446,70 @@ export interface TodoStartInput {
 }
 
 export interface TodoStart {
-    task: JarvisTask;
+    domain: JarvisDomain;
     workers: JarvisWorker[];
     /** Why a worker didn't start, one line each. */
     workerErrors: string[];
     todos: Todo[];
 }
 
-/** A worker's first message on a task started from to-dos: its own share, and that the others have the rest. */
+/** A worker's first message on a domain started from to-dos: its own share, and that the others have the rest. */
 export function todoWorkerPrompt(groupOutline: string, workers: number, instructions: string): string {
     const lines = [
         workers > 1
-            ? `This task was started from to-dos on the user's list and split between ${workers} workers. Your part is these to-dos, with their subtasks indented under them:`
-            : "This task was started from these to-dos on the user's list, with their subtasks indented under them:",
+            ? `This domain was started from to-dos on the user's list and split between ${workers} workers. Your part is these to-dos, with their subtasks indented under them:`
+            : "This domain was started from these to-dos on the user's list, with their subtasks indented under them:",
         groupOutline,
     ];
     if (workers > 1) {
-        lines.push("The other workers have the rest of the to-dos in the task's description. Keep to your part, and note in the task's shared note where your work meets theirs.");
+        lines.push("The other workers have the rest of the to-dos in the domain's description. Keep to your part, and note in the domain's shared note where your work meets theirs.");
     }
     if (instructions) lines.push(instructions);
     return lines.join("\n\n");
 }
 
 /**
- * Start a task from to-dos: make the task, with the to-dos in its description, start a worker
- * for each group and link the to-dos to the task. The task stays when a worker can't start.
+ * Start a domain from to-dos: make the domain, with the to-dos in its description, start a worker
+ * for each group and link the to-dos to the domain. The domain stays when a worker can't start.
  */
-export async function startTaskFromTodos(input: TodoStartInput, organizations: string[], options: { taskRoot?: string } = {}): Promise<TodoStart> {
+export async function startDomainFromTodos(input: TodoStartInput, organizations: string[], options: { domainRoot?: string } = {}): Promise<TodoStart> {
     const plan = await planTodoStart(input.groups);
     const typed = typeof input.title === "string" ? input.title.trim() : "";
     const title = typed || (plan.todos.length === 1 ? plan.todos[0].text : "");
-    if (!title) throw new JarvisError("Give the task a title.");
+    if (!title) throw new JarvisError("Give the domain a title.");
     const notes = typeof input.description === "string" ? input.description.trim() : "";
     const description = `${notes ? `${notes}\n\n` : ""}Started from these to-dos:\n${plan.outline}`;
     const instructions = typeof input.instructions === "string" ? input.instructions.trim() : "";
     const model = typeof input.model === "string" ? input.model : null;
     const effort = typeof input.effort === "string" ? input.effort : null;
     const approvals = input.approvals ? readApprovals(input.approvals) : null;
-    const { task } = await createTaskFromInput({ title, description, folderRoot: input.folderRoot }, organizations, {
-        taskRoot: options.taskRoot,
+    const { domain } = await createDomainFromInput({ title, description, folderRoot: input.folderRoot }, organizations, {
+        domainRoot: options.domainRoot,
         requireFolder: true,
         skipWorker: true,
     });
-    await linkTodosToTask(plan.groups.flat(), task.id);
+    await linkTodosToDomain(plan.groups.flat(), domain.id);
     const workers: JarvisWorker[] = [];
     const workerErrors: string[] = [];
-    // One at a time: each worker's name comes from the folders already in the task's folder.
+    // One at a time: each worker's name comes from the folders already in the domain's folder.
     for (const outline of plan.groupOutlines) {
         try {
-            workers.push(await startWorker({ taskId: task.id, prompt: todoWorkerPrompt(outline, plan.groups.length, instructions), model, effort, approvals }));
+            workers.push(await startWorker({ domainId: domain.id, prompt: todoWorkerPrompt(outline, plan.groups.length, instructions), model, effort, approvals }));
         } catch (error) {
             workerErrors.push((error as Error).message);
         }
     }
-    return { task, workers, workerErrors, todos: await listTodos() };
+    return { domain, workers, workerErrors, todos: await listTodos() };
 }
 
-/** Re-read every open work item task from ADO. Returns per-org errors. */
-export async function refreshTaskWorkItems(): Promise<string[]> {
-    const open = (await listTasks()).filter((task) => task.workItem && task.org && task.status === "open");
+/** Re-read every open work item domain from ADO. Returns per-org errors. */
+export async function refreshDomainWorkItems(): Promise<string[]> {
+    const open = (await listDomains()).filter((domain) => domain.workItem && domain.org && domain.status === "open");
     const byOrg = new Map<string, number[]>();
-    for (const task of open) {
-        const list = byOrg.get(task.org!.toLowerCase()) || [];
-        list.push(task.workItem!.id);
-        byOrg.set(task.org!.toLowerCase(), list);
+    for (const domain of open) {
+        const list = byOrg.get(domain.org!.toLowerCase()) || [];
+        list.push(domain.workItem!.id);
+        byOrg.set(domain.org!.toLowerCase(), list);
     }
     const errors: string[] = [];
     await Promise.all(

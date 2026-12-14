@@ -17,6 +17,7 @@
 
 import { sessionModelState, type ModelState } from "./session-model.mjs";
 import { CHAT_REPLY_RULE, completedSummary, isChatAnswer } from "./chat-output.mjs";
+import { outsideEnv } from "./outside-env.mjs";
 import {
     CopilotClient,
     RuntimeConnection,
@@ -197,10 +198,11 @@ export function getCopilotClient(): Promise<CopilotClient> {
     if (!clientPromise) {
         clientPromise = (async () => {
             const runtime = await resolveCopilotRuntime();
-            // `env` replaces the inherited environment, so it carries all of it plus the additions.
-            const env = runtime.env ? { ...inheritedEnv(), ...runtime.env } : undefined;
+            // `env` replaces the inherited environment, so it carries all of it, less the app's own
+            // settings (a worker's shell must not run harnesses on the app's data), plus the additions.
+            const env = { ...outsideEnv(), ...runtime.env };
             const client = new CopilotClient({
-                connection: RuntimeConnection.forStdio({ path: runtime.command, args: runtime.args, ...(env ? { env } : {}) }),
+                connection: RuntimeConnection.forStdio({ path: runtime.command, args: runtime.args, env }),
                 // Agency gives the runtime access to the folder it starts in: start it in the empty one.
                 workingDirectory: sessionWorkingDirectory(),
             });
@@ -229,13 +231,6 @@ export function getCopilotClient(): Promise<CopilotClient> {
         });
     }
     return clientPromise;
-}
-
-/** This process's environment, without unset entries (the SDK takes strings only). */
-function inheritedEnv(): Record<string, string> {
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") env[key] = value;
-    return env;
 }
 
 /**

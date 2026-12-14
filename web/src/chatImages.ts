@@ -1,4 +1,4 @@
-// Images in the chats (the Lead and a task's workers): the ones a message carries,
+// Images in the chats (the Lead and a domain's workers): the ones a message carries,
 // the tray of images waiting to go with the next message, pasting, dropping or picking
 // them, and a viewer for one at full size. The builders are pure strings, so harnesses can
 // import the compiled module; ImageDraft and the wiring touch the DOM and the network.

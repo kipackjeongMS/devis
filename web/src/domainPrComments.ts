@@ -1,9 +1,9 @@
-// The task sheet's Pull requests tab: a head row (what needs the user, fold all, check Azure
-// DevOps, Link PR), then every PR linked to the task, each with its state in Azure DevOps and
-// what it needs, then its failed blocking builds (taskPrBuilds.ts) and its review comments, the
+// The domain sheet's Pull requests tab: a head row (what needs the user, fold all, check Azure
+// DevOps, Link PR), then every PR linked to the domain, each with its state in Azure DevOps and
+// what it needs, then its failed blocking builds (domainPrBuilds.ts) and its review comments, the
 // worker's plan for each one, and the user's call on it. Nothing is posted, rerun or changed until
 // the user accepts; replies and reruns go out now, approved changes go to the worker. Reading
-// Azure DevOps, the Link PR form and unlinking are jarvisTask.ts's.
+// Azure DevOps, the Link PR form and unlinking are jarvisDomain.ts's.
 
 import { getJSON, postJSON } from "./api.js";
 import { esc } from "./util.js";
@@ -13,10 +13,11 @@ import { patchHtml } from "./patch.js";
 import { toast } from "./toast.js";
 import { openActionDialog } from "./prActions.js";
 import { openContextMenu, type ContextMenuEntry } from "./contextMenu.js";
-import { confidenceHtml, createBuildsPart, NOTE_BUTTON, optionsHtml, whyHtml, type OpenKind } from "./taskPrBuilds.js";
+import { storedItem } from "./renamedStorage.js";
+import { confidenceHtml, createBuildsPart, NOTE_BUTTON, optionsHtml, whyHtml, type OpenKind } from "./domainPrBuilds.js";
 import {
   agoPhrase,
-  groupTaskPrs,
+  groupDomainPrs,
   prBuildsChip,
   prCommentsChip,
   prNeedsAttention,
@@ -34,15 +35,15 @@ import {
   type PrReviewState,
   type PrSignal,
   type PrThreadStatus,
-  type TaskPr,
-  type TodayTask,
+  type DomainPr,
+  type TodayDomain,
 } from "./jarvisModel.js";
 
-/** The task's PRs as Azure DevOps last showed them; null while they're first read. */
+/** The domain's PRs as Azure DevOps last showed them; null while they're first read. */
 export interface LinkedPrs {
-  prs: TaskPr[] | null;
+  prs: DomainPr[] | null;
   showFinished: boolean;
-  /** The task has a work item, so its PRs in Azure DevOps show here too. */
+  /** The domain has a work item, so its PRs in Azure DevOps show here too. */
   workItem: boolean;
   /** Azure DevOps is being read now; when it was last read, and what went wrong. */
   syncing: boolean;
@@ -53,7 +54,7 @@ export interface LinkedPrs {
 }
 
 export interface PrCommentsHost {
-  taskId: string;
+  domainId: string;
   panel: HTMLElement;
   /** The tab's badge. */
   badge: HTMLElement;
@@ -61,14 +62,14 @@ export interface PrCommentsHost {
   refresh(): Promise<void>;
   visible(): boolean;
   linked(): LinkedPrs;
-  /** Unlink a PR from the task; `button` is busy meanwhile. */
+  /** Unlink a PR from the domain; `button` is busy meanwhile. */
   unlink(org: string, prId: number, button: HTMLElement): void;
 }
 
 export interface PrCommentsPanel {
-  sync(task: TodayTask): void;
+  sync(domain: TodayDomain): void;
   /** The tab was just selected. */
-  shown(task: TodayTask): void;
+  shown(domain: TodayDomain): void;
   /** The linked PRs changed: draw them again. */
   repaint(): void;
   /** Escape inside the panel: true when it closed something of its own. */
@@ -79,7 +80,7 @@ type Feedback = { c?: PrCommentsPr; b?: PrBuildsPr };
 
 /** A PR card to draw: the PR as linked, what the worker tracks on it, and whether it sits under "N finished". */
 interface Entry {
-  p?: TaskPr;
+  p?: DomainPr;
   f?: Feedback;
   fin?: boolean;
 }
@@ -88,15 +89,15 @@ const svg = (name: IconName): string => icon(name);
 
 // ---- folds ----------------------------------------------------------------------------
 
-// Which PR cards the user opened or closed, by task and PR. Cards without a choice open when
+// Which PR cards the user opened or closed, by domain and PR. Cards without a choice open when
 // the PR needs the user. The oldest choices go once there are too many.
-const FOLDS_KEY = "adoPrOps.taskPrFolds";
+const FOLDS_KEY = "adoPrOps.domainPrFolds";
 const FOLDS_MAX = 300;
 const folds: Record<string, boolean> = readFolds();
 
 function readFolds(): Record<string, boolean> {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(FOLDS_KEY) || "{}");
+    const saved: unknown = JSON.parse(storedItem(FOLDS_KEY) || "{}");
     return saved && typeof saved === "object" && !Array.isArray(saved) ? (saved as Record<string, boolean>) : {};
   } catch {
     return {};
@@ -184,10 +185,10 @@ interface Decided {
   note: string;
 }
 
-/** Decisions in progress, by task, PR, proposal and thread; they outlive closing the task sheet. */
+/** Decisions in progress, by domain, PR, proposal and thread; they outlive closing the domain sheet. */
 const drafts = new Map<string, Draft>();
 
-/** Plan items whose reasoning ("why") or worker note box ("note") the user opened, by task, PR and item. */
+/** Plan items whose reasoning ("why") or worker note box ("note") the user opened, by domain, PR and item. */
 const opened = new Set<string>();
 
 const prKey = (pr: { org: string; prId: number }): string => `${pr.org.toLowerCase()}|${pr.prId}`;
@@ -255,11 +256,11 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
   host.panel.addEventListener("change", onChange);
   host.panel.addEventListener("input", onInput);
 
-  const uiKey = (kind: OpenKind, pr: { org: string; prId: number }, item: string): string => `${kind}|${host.taskId}|${prKey(pr)}|${item}`;
+  const uiKey = (kind: OpenKind, pr: { org: string; prId: number }, item: string): string => `${kind}|${host.domainId}|${prKey(pr)}|${item}`;
   const isOpen = (kind: OpenKind, pr: { org: string; prId: number }, item: string): boolean => opened.has(uiKey(kind, pr, item));
 
   const builds = createBuildsPart({
-    taskId: host.taskId,
+    domainId: host.domainId,
     open: () => open,
     workers: () => workers,
     auto: () => !!(view?.auto ?? bview?.auto),
@@ -274,12 +275,12 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
   });
 
   const draftKey = (pr: { org: string; prId: number }, proposalId: string, threadId: number): string =>
-    `${host.taskId}|${prKey(pr)}|${proposalId}|${threadId}`;
+    `${host.domainId}|${prKey(pr)}|${proposalId}|${threadId}`;
 
   async function load(): Promise<void> {
     const mine = ++token;
     loadedAt = Date.now();
-    const id = encodeURIComponent(host.taskId);
+    const id = encodeURIComponent(host.domainId);
     const [c, b] = await Promise.allSettled([
       getJSON(`/api/jarvis/pr-comments?id=${id}`) as Promise<PrCommentsView>,
       getJSON(`/api/jarvis/pr-builds?id=${id}`) as Promise<PrBuildsView>,
@@ -300,23 +301,23 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
 
   /** Drafts for proposals that are gone (accepted elsewhere, replaced, dismissed) go too. */
   function pruneDrafts(v: PrCommentsView): void {
-    const live = new Set(v.prs.filter((p) => p.proposal).map((p) => `${host.taskId}|${prKey(p)}|${p.proposal!.id}|`));
+    const live = new Set(v.prs.filter((p) => p.proposal).map((p) => `${host.domainId}|${prKey(p)}|${p.proposal!.id}|`));
     for (const k of [...drafts.keys()]) {
-      if (!k.startsWith(`${host.taskId}|`)) continue;
+      if (!k.startsWith(`${host.domainId}|`)) continue;
       if (![...live].some((prefix) => k.startsWith(prefix))) drafts.delete(k);
     }
   }
 
   function clearDrafts(pr: { org: string; prId: number }, proposalId: string | undefined): void {
     if (!proposalId) return;
-    const prefix = `${host.taskId}|${prKey(pr)}|${proposalId}|`;
+    const prefix = `${host.domainId}|${prKey(pr)}|${proposalId}|`;
     for (const k of [...drafts.keys()]) if (k.startsWith(prefix)) drafts.delete(k);
   }
 
-  function sync(task: TodayTask): void {
-    workers = task.workers.length;
-    open = task.status === "open";
-    const chips = [prBuildsChip(task.prBuilds), prCommentsChip(task.prComments)].filter((c): c is NonNullable<typeof c> => !!c);
+  function sync(domain: TodayDomain): void {
+    workers = domain.workers.length;
+    open = domain.status === "open";
+    const chips = [prBuildsChip(domain.prBuilds), prCommentsChip(domain.prComments)].filter((c): c is NonNullable<typeof c> => !!c);
     const rank = (tone: string): number => ["warn", "run", "idle", "ok", "off"].indexOf(tone);
     const chip = chips.slice().sort((a, b) => rank(a.tone) - rank(b.tone))[0];
     host.badge.className = `tm-ltab-dot tm-prc-dot${chip ? ` tone-${chip.tone}` : ""}`;
@@ -325,9 +326,9 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     // Hidden, it still draws the PRs it has, so the tab opens on them; feedback loads when shown.
     if (!host.visible()) return paint();
     const sig = JSON.stringify([
-      (task.prComments || []).map((s) => [s.org, s.prId, s.state, s.at, s.attention, s.note]),
-      (task.prBuilds || []).map((s) => [s.org, s.prId, s.state, s.at, s.attention, s.note, s.failed]),
-      task.status,
+      (domain.prComments || []).map((s) => [s.org, s.prId, s.state, s.at, s.attention, s.note]),
+      (domain.prBuilds || []).map((s) => [s.org, s.prId, s.state, s.at, s.attention, s.note, s.failed]),
+      domain.status,
       workers,
     ]);
     const age = Date.now() - loadedAt;
@@ -338,9 +339,9 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     } else paint();
   }
 
-  function shown(task: TodayTask): void {
+  function shown(domain: TodayDomain): void {
     loadedAt = 0;
-    sync(task);
+    sync(domain);
   }
 
   function escape(): boolean {
@@ -362,7 +363,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
   }
 
   const idOf = (e: Entry): { org: string; prId: number } => e.p ?? (e.f!.c || e.f!.b)!;
-  const foldKey = (e: Entry): string => `${host.taskId}|${prKey(idOf(e))}`;
+  const foldKey = (e: Entry): string => `${host.domainId}|${prKey(idOf(e))}`;
 
   /** The PR needs the user: rejected, waiting on them, failing, in conflict, or a plan or failure to look at. */
   function needsYou(e: Entry): boolean {
@@ -375,7 +376,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
 
   function paint(): void {
     const minute = Math.floor(Date.now() / 60_000);
-    const mine = [...drafts].filter(([k]) => k.startsWith(`${host.taskId}|`));
+    const mine = [...drafts].filter(([k]) => k.startsWith(`${host.domainId}|`));
     const linked = host.linked();
     const sig = JSON.stringify([view, bview, error, berror, workers, open, mine, builds.drafts(), linked, minute]);
     if (sig === paintedSig) return;
@@ -386,10 +387,10 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     const byKey = new Map(feedback.map((f) => [prKey((f.c || f.b)!), f]));
     // Open PRs first (needing attention on top), then finished ones still carrying feedback,
     // then any PR only the feedback knows; the rest of the finished ones fold away.
-    const { open: openPrs, finished } = groupTaskPrs(linked.prs || []);
+    const { open: openPrs, finished } = groupDomainPrs(linked.prs || []);
     const seen = new Set<string>();
     const entries: Entry[] = [];
-    const folded: TaskPr[] = [];
+    const folded: DomainPr[] = [];
     for (const p of openPrs) {
       seen.add(prKey(p));
       entries.push({ p, f: byKey.get(prKey(p)) });
@@ -423,7 +424,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     if (berror) parts.push(`<p class="tm-muted err" data-key="berr">Couldn't read the builds: ${esc(berror)}</p>`);
     if (!open && any)
       parts.push(
-        `<p class="tv-note" data-key="done" title="Comments and builds on this task's PRs aren't reviewed while it's done. Reopen it to start again.">${svg("warning")}<span>Reviews are off while the task is done.</span></p>`
+        `<p class="tv-note" data-key="done" title="Comments and builds on this domain's PRs aren't reviewed while it's done. Reopen it to start again.">${svg("warning")}<span>Reviews are off while the domain is done.</span></p>`
       );
     else if (open && !workers && feedback.length)
       parts.push(
@@ -449,7 +450,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     if (loaded) {
       const auto = !!(view?.auto ?? bview?.auto);
       const about =
-        "For every task: the worker reviews new comments once reviewers have been quiet for 10 minutes, and failed blocking builds once they all finish, then proposes what to do. Nothing is posted, rerun or changed until you accept.";
+        "For every domain: the worker reviews new comments once reviewers have been quiet for 10 minutes, and failed blocking builds once they all finish, then proposes what to do. Nothing is posted, rerun or changed until you accept.";
       parts.push(
         `<div class="tpc-auto" data-key="auto"><label class="tv-opt" title="${esc(about)}"><input type="checkbox" data-copt="auto"${auto ? " checked" : ""}><span>Auto-review new comments and failed builds</span></label><span class="tpc-info" aria-hidden="true" title="${esc(about)}">${svg("info")}</span></div>`
       );
@@ -477,24 +478,24 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
 
   function emptyHtml(workItem: boolean): string {
     const about = `${
-      workItem ? "PRs linked to the work item in Azure DevOps show here, and so do the ones this task's workers open." : "PRs this task's workers open show here."
+      workItem ? "PRs linked to the work item in Azure DevOps show here, and so do the ones this domain's workers open." : "PRs this domain's workers open show here."
     } You can also link one yourself. When reviewers comment or a blocking build fails, the worker proposes what to do, and nothing is posted, rerun or changed until you accept.`;
     return `
       <p class="tpc-empty" data-key="empty"><span>No pull requests yet.</span><span class="tpc-info" title="${esc(about)}">${svg("info")}<span class="visually-hidden">${esc(about)}</span></span></p>`;
   }
 
   function auditButton(label: string, primary = false): string {
-    const off = !open ? "The task is done" : !workers ? "Start a worker first" : "";
+    const off = !open ? "The domain is done" : !workers ? "Start a worker first" : "";
     return `<button type="button" class="btn sm${primary ? " accent" : " ghost"}" data-cact="audit"${off ? ` disabled title="${off}"` : ""}>${svg("sparkle")}<span>${label}</span></button>`;
   }
 
   /**
    * One PR: a head that always shows (its state in Azure DevOps, title, where it stands and what
    * it needs), then a body that folds: its failed builds, its review comments and where it came
-   * from. `p` is the PR as linked to the task; `f` is what the worker tracks on it. Either can be
+   * from. `p` is the PR as linked to the domain; `f` is what the worker tracks on it. Either can be
    * missing: a PR nobody's watching, or one the worker watches that isn't linked yet.
    */
-  function cardHtml(p: TaskPr | undefined, f: Feedback | undefined, now: number, expanded: boolean): string {
+  function cardHtml(p: DomainPr | undefined, f: Feedback | undefined, now: number, expanded: boolean): string {
     const c = f?.c;
     const b = f?.b;
     const fb = c || b;
@@ -553,7 +554,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     let body = "";
     if (b && builds.shows(b)) body += part("builds", "pipeline", "Builds", b.proposal?.items.length || b.failures.length, builds.state(b), builds.html(b), planTip(b.proposal));
     if (c && c.state !== "watching") body += part("comments", "chat", "Comments", c.proposal?.items.length || 0, STATE[c.state], bodyHtml(c), planTip(c.proposal));
-    const bodyId = `tpc-b-${`${host.taskId}-${org}-${prId}`.replace(/[^\w-]/g, "_")}`;
+    const bodyId = `tpc-b-${`${host.domainId}-${org}-${prId}`.replace(/[^\w-]/g, "_")}`;
     const key = esc(JSON.stringify([org, prId]));
     return `
       <section class="tpc-pr${expanded ? " is-open" : ""}" data-key="pr:${esc(prKey({ org, prId }))}" data-pr-key="${key}" data-org="${esc(org)}" data-pr="${prId}" aria-label="PR ${prId}">
@@ -798,13 +799,13 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
   function toggleFold(btn: HTMLElement): void {
     const sec = btn.closest<HTMLElement>("section[data-pr]");
     if (!sec) return;
-    setFold(`${host.taskId}|${prKey({ org: sec.dataset.org || "", prId: Number(sec.dataset.pr) })}`, btn.getAttribute("aria-expanded") !== "true");
+    setFold(`${host.domainId}|${prKey({ org: sec.dataset.org || "", prId: Number(sec.dataset.pr) })}`, btn.getAttribute("aria-expanded") !== "true");
     repaintFolds();
   }
 
   function foldAll(openAll: boolean): void {
     for (const sec of host.panel.querySelectorAll<HTMLElement>("section[data-pr]")) {
-      if (sec.querySelector("[data-fold]")) setFold(`${host.taskId}|${prKey({ org: sec.dataset.org || "", prId: Number(sec.dataset.pr) })}`, openAll);
+      if (sec.querySelector("[data-fold]")) setFold(`${host.domainId}|${prKey({ org: sec.dataset.org || "", prId: Number(sec.dataset.pr) })}`, openAll);
     }
     repaintFolds();
   }
@@ -830,11 +831,11 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
       { label: p ? prSourceText(p.source) : "Watched by a worker", hint: worker ? `Worker: ${worker}` : undefined, icon: "pullRequest", disabled: true, run: () => {} },
     ];
     if (c?.state === "watching") {
-      const off = !open ? "The task is done" : !workers ? "Start a worker first" : "";
+      const off = !open ? "The domain is done" : !workers ? "Start a worker first" : "";
       entries.push({ label: "Review comments now", icon: "sparkle", sepBefore: true, disabled: !!off, hint: off || undefined, run: () => audit(c, btn) });
     }
     if (p && p.source !== "workitem") {
-      entries.push({ label: "Unlink from the task", icon: "dismiss", danger: true, sepBefore: true, run: () => host.unlink(org, prId, btn) });
+      entries.push({ label: "Unlink from the domain", icon: "dismiss", danger: true, sepBefore: true, run: () => host.unlink(org, prId, btn) });
     }
     const r = btn.getBoundingClientRect();
     btn.setAttribute("aria-expanded", "true");
@@ -999,7 +1000,7 @@ export function createPrCommentsPanel(host: PrCommentsHost): PrCommentsPanel {
     }
   }
 
-  const post = (action: string, body: Record<string, unknown> = {}) => postJSON(`/api/jarvis/pr-comments/${action}`, { id: host.taskId, ...body });
+  const post = (action: string, body: Record<string, unknown> = {}) => postJSON(`/api/jarvis/pr-comments/${action}`, { id: host.domainId, ...body });
 
   async function after(message?: string): Promise<void> {
     if (message) toast(message, "ok");

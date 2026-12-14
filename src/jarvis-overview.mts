@@ -1,12 +1,12 @@
 // Today's overview narrative: two to four short bullets above the facts list.
 // The facts list never waits on this; the narrative is a layer on top.
 //
-// A ticker watches what the narrative is about (task sections, latest statuses,
+// A ticker watches what the narrative is about (domain sections, latest statuses,
 // open questions and approvals, the PR review count). When that changes, it
 // waits for a quiet period so a burst becomes one write-up, then asks a
 // throwaway Copilot session with no built-in tools (only the user's MCP servers,
 // which every session has) and a small model. The reply must
-// pass a check (only known tasks, at most four points, no links or markup)
+// pass a check (only known domains, at most four points, no links or markup)
 // before it is shown. Every attempt is saved, valid or not, so the Lead can
 // recap and the page can say honestly how fresh the overview is.
 
@@ -24,7 +24,7 @@ import {
     type Writeup,
 } from "./jarvis-store.mjs";
 import { stripEmphasis } from "./jarvis-status.mjs";
-import { reviewQueue, reviewQueueAge, startOfToday, todaySnapshot, type TodayTask, type TodayWorker } from "./jarvis-today.mjs";
+import { reviewQueue, reviewQueueAge, startOfToday, todaySnapshot, type TodayDomain, type TodayWorker } from "./jarvis-today.mjs";
 
 // ---- timing and limits --------------------------------------------------------------
 
@@ -45,7 +45,7 @@ export const OVERVIEW_LIMITS = {
     hardDailyCap: 200,
     generateTimeoutMs: 90_000,
     tickMs: 10_000,
-    maxTasks: 20,
+    maxDomains: 20,
     /** The write-up is a short list: this many points at most... */
     maxBullets: 4,
     /** ...each this long at most, and all of them together this long. */
@@ -66,13 +66,13 @@ function liveState(w: Pick<TodayWorker, "state" | "busy" | "requests">): string 
     return w.state === "needsInput" ? "working" : w.state;
 }
 
-/** Where a task sits on Today. Mirrors taskSection in web/src/jarvisModel.ts. */
-export function sectionOf(task: Pick<TodayTask, "status" | "doneAt" | "workers">, dayStartMs: number): OverviewSection | null {
-    const states = task.workers.map(liveState);
+/** Where a domain sits on Today. Mirrors domainSection in web/src/jarvisModel.ts. */
+export function sectionOf(domain: Pick<TodayDomain, "status" | "doneAt" | "workers">, dayStartMs: number): OverviewSection | null {
+    const states = domain.workers.map(liveState);
     if (states.includes("needsInput")) return "needs";
-    if (task.status === "done") {
+    if (domain.status === "done") {
         if (states.includes("working")) return "running";
-        return Date.parse(task.doneAt || "") >= dayStartMs ? "done" : null;
+        return Date.parse(domain.doneAt || "") >= dayStartMs ? "done" : null;
     }
     if (states.includes("error")) return "needs";
     if (states.includes("working")) return "running";
@@ -87,7 +87,7 @@ const SECTION_LABEL: Record<OverviewSection, string> = {
     done: "done today",
 };
 
-export interface OverviewTaskInput {
+export interface OverviewDomainInput {
     title: string;
     workItemId: number | null;
     workItem: string | null;
@@ -103,7 +103,7 @@ export interface OverviewTaskInput {
 
 export interface OverviewInputs {
     date: string;
-    tasks: OverviewTaskInput[];
+    domains: OverviewDomainInput[];
     reviews: { waiting: number | null; approvedToday: number };
 }
 
@@ -111,22 +111,22 @@ export async function collectInputs(nowMs: number): Promise<OverviewInputs> {
     const dayStart = startOfToday(new Date(nowMs));
     const snapshot = await todaySnapshot(dayStart);
     const dayStartMs = Date.parse(dayStart);
-    const tasks = snapshot.tasks
-        .map((task) => ({ task, section: sectionOf(task, dayStartMs) }))
-        .filter((x): x is { task: TodayTask; section: OverviewSection } => !!x.section)
+    const domains = snapshot.domains
+        .map((domain) => ({ domain, section: sectionOf(domain, dayStartMs) }))
+        .filter((x): x is { domain: TodayDomain; section: OverviewSection } => !!x.section)
         .sort(
             (a, b) =>
                 SECTION_RANK[a.section] - SECTION_RANK[b.section] ||
-                Date.parse(b.task.updates.latest?.at || b.task.updatedAt) - Date.parse(a.task.updates.latest?.at || a.task.updatedAt),
+                Date.parse(b.domain.updates.latest?.at || b.domain.updatedAt) - Date.parse(a.domain.updates.latest?.at || a.domain.updatedAt),
         )
-        .slice(0, OVERVIEW_LIMITS.maxTasks)
-        .map(({ task, section }) => {
-            const requests = task.workers.flatMap((w) => w.requests);
-            const latest = task.updates.latest;
+        .slice(0, OVERVIEW_LIMITS.maxDomains)
+        .map(({ domain, section }) => {
+            const requests = domain.workers.flatMap((w) => w.requests);
+            const latest = domain.updates.latest;
             return {
-                title: task.title,
-                workItemId: task.workItem?.id ?? null,
-                workItem: task.workItem ? `${task.workItem.type} #${task.workItem.id}` : null,
+                title: domain.title,
+                workItemId: domain.workItem?.id ?? null,
+                workItem: domain.workItem ? `${domain.workItem.type} #${domain.workItem.id}` : null,
                 section,
                 statusId: latest?.id ?? null,
                 status: latest?.text ?? null,
@@ -134,12 +134,12 @@ export async function collectInputs(nowMs: number): Promise<OverviewInputs> {
                 statusAt: latest?.at ?? null,
                 requestIds: requests.map((r) => r.id).sort(),
                 waitingOnUser: requests.map((r) => clip(`${r.kind === "question" ? "Question" : "Approval"}: ${r.title}`, 160)),
-                workers: task.workers.map((w) => `${w.label}: ${liveState(w)}`).sort(),
+                workers: domain.workers.map((w) => `${w.label}: ${liveState(w)}`).sort(),
             };
         });
     return {
         date: new Date(nowMs).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }),
-        tasks,
+        domains,
         reviews: { waiting: reviewQueueAge() === null ? null : reviewQueue().length, approvedToday: snapshot.reviewed.length },
     };
 }
@@ -148,7 +148,7 @@ export async function collectInputs(nowMs: number): Promise<OverviewInputs> {
 export function hashInputs(inputs: OverviewInputs): string {
     const stable = {
         date: inputs.date,
-        tasks: inputs.tasks.map((t) => [t.title, t.section, t.statusId, t.requestIds, t.workers]),
+        domains: inputs.domains.map((t) => [t.title, t.section, t.statusId, t.requestIds, t.workers]),
         reviews: inputs.reviews,
     };
     return createHash("sha256").update(JSON.stringify(stable)).digest("hex").slice(0, 32);
@@ -165,7 +165,7 @@ export function buildPrompt(inputs: OverviewInputs, nowMs: number): string {
     const minutes = (iso: string | null) => (iso ? Math.max(0, Math.round((nowMs - Date.parse(iso)) / 60_000)) : null);
     const data = {
         date: inputs.date,
-        tasks: inputs.tasks.map((t, i) => ({
+        domains: inputs.domains.map((t, i) => ({
             ref: `T${i + 1}`,
             title: t.title,
             workItem: t.workItem || undefined,
@@ -183,9 +183,9 @@ export function buildPrompt(inputs: OverviewInputs, nowMs: number): string {
         `Write today's overview for ${inputs.date}.`,
         "Rules:",
         "- Two to four bullet points, one per line, each line starting with \"- \".",
-        "- One point per bullet: a task, or the pull request queue. Keep each under 120 characters; a short fragment is fine.",
+        "- One point per bullet: a domain, or the pull request queue. Keep each under 120 characters; a short fragment is fine.",
         "- Lead with what needs the user, then what is moving, then what is done.",
-        "- To name a task, write its ref in double square brackets, like [[T1]]; the dashboard shows the task's title there, so don't repeat the title. Name only tasks in the data.",
+        "- To name a domain, write its ref in double square brackets, like [[T1]]; the dashboard shows the domain's title there, so don't repeat the title. Name only domains in the data.",
         "- No other Markdown: no bold, links, headings, quotes or nested lists. No intro or closing line.",
         "- Don't invent progress, names or numbers that aren't in the data.",
         "",
@@ -203,7 +203,7 @@ function escapeRe(s: string): string {
 }
 
 /**
- * Task mentions in the model's text. Group 1 is a ref ([[T2]]), group 2 a
+ * Domain mentions in the model's text. Group 1 is a ref ([[T2]]), group 2 a
  * known title written out, group 3 any other bracket-free name. Refs keep
  * titles with their own brackets ("[AppConfig] Fix export") out of the
  * model's hands; known titles are matched whole, longest first.
@@ -215,9 +215,9 @@ export function mentionPattern(titles: string[]): RegExp {
 }
 
 /** Every #number the data mentions: work items, and ids quoted in statuses and requests. */
-function knownIds(tasks: Partial<OverviewTaskInput>[]): Set<string> {
+function knownIds(domains: Partial<OverviewDomainInput>[]): Set<string> {
     const ids = new Set<string>();
-    for (const t of tasks) {
+    for (const t of domains) {
         if (t.workItemId) ids.add(String(t.workItemId));
         for (const s of [t.title, t.workItem, t.status, ...(t.waitingOnUser ?? []), ...(t.workers ?? [])]) {
             for (const m of String(s ?? "").matchAll(/#(\d{2,})/g)) ids.add(m[1]);
@@ -231,12 +231,12 @@ const BULLET = /^(?:[-*+•]|\d{1,2}[.)])\s+/;
 const PLACEHOLDER = /\u0000(\d+)\u0000/g;
 
 /**
- * Only a short, plain list about known tasks gets shown. The text that passes
+ * Only a short, plain list about known domains gets shown. The text that passes
  * is one "- point" per line, with every mention spelled as [[Exact title]],
  * which is what the page and the Lead read. A reply written as prose is taken
  * a sentence per point, and a lead-in line like "Today:" is dropped.
  */
-export function checkNarrative(raw: string, inputs: { tasks: Partial<OverviewTaskInput>[] }): NarrativeCheck {
+export function checkNarrative(raw: string, inputs: { domains: Partial<OverviewDomainInput>[] }): NarrativeCheck {
     const no = (reason: string): NarrativeCheck => ({ ok: false, reason });
     let source = String(raw ?? "")
         .replace(/\r\n?/g, "\n")
@@ -251,7 +251,7 @@ export function checkNarrative(raw: string, inputs: { tasks: Partial<OverviewTas
         .map((line) => line.replace(/\s+/g, " ").trim())
         .filter(Boolean);
     let items: string[];
-    const titles = inputs.tasks.map((t) => String(t.title ?? "").trim());
+    const titles = inputs.domains.map((t) => String(t.title ?? "").trim());
     if (lines.some((line) => BULLET.test(line))) {
         const body = !BULLET.test(lines[0]) && lines.length > 1 && /:$/.test(lines[0]) ? lines.slice(1) : lines;
         if (body.some((line) => !BULLET.test(line))) return no("text outside the list");
@@ -268,7 +268,7 @@ export function checkNarrative(raw: string, inputs: { tasks: Partial<OverviewTas
     if (!items.length) return no("empty");
     if (items.length > OVERVIEW_LIMITS.maxBullets) return no(`more than ${OVERVIEW_LIMITS.maxBullets} points`);
     if (items.join("").length > OVERVIEW_LIMITS.maxChars) return no("too long");
-    const ids = knownIds(inputs.tasks);
+    const ids = knownIds(inputs.domains);
     const points: string[] = [];
     for (const item of items) {
         if (item.length > OVERVIEW_LIMITS.maxBulletChars) return no("a point is too long");
@@ -283,16 +283,16 @@ export function checkNarrative(raw: string, inputs: { tasks: Partial<OverviewTas
             } else if (title !== undefined) {
                 out = `[[${titles.find((t) => t.toLowerCase() === title.toLowerCase()) ?? title}]]`;
             } else {
-                bad ??= `names a task that isn't on Today: ${String(other).trim()}`;
+                bad ??= `names a domain that isn't on Today: ${String(other).trim()}`;
             }
             return `\u0000${spelled.push(out) - 1}\u0000`;
         });
         if (bad) return no(bad);
-        // Bold around a task name or a phrase is dropped rather than failing the write-up.
+        // Bold around a domain name or a phrase is dropped rather than failing the write-up.
         const plain = stripEmphasis(masked).trim();
         const rest = plain.replace(PLACEHOLDER, "T");
         if (/https?:\/\/|www\.|<\/?[a-z!]|\]\(|(^|\s)#{1,6}\s|^[>*+•-]\s|^\d{1,2}[.)]\s/i.test(rest)) return no("links or formatting");
-        if (/\[\[|\]\]/.test(rest)) return no("unbalanced task brackets");
+        if (/\[\[|\]\]/.test(rest)) return no("unbalanced domain brackets");
         for (const m of rest.matchAll(/#(\d{2,})/g)) {
             if (!ids.has(m[1])) return no(`mentions #${m[1]}, which isn't on Today`);
         }
@@ -479,7 +479,7 @@ async function tickOnce(): Promise<void> {
         st.seenHash = hash;
         st.seenAt = now;
     }
-    if (!inputs.tasks.length) {
+    if (!inputs.domains.length) {
         st.pendingSince = null;
         st.forced = false;
         return;
@@ -611,7 +611,7 @@ export async function overviewState(): Promise<OverviewState> {
     const now = runtime.now();
     const inputs = await collectInputs(now);
     const none: OverviewState = { phase: "none", text: null, at: null, stale: false, error: null, model: null };
-    if (!inputs.tasks.length) return none;
+    if (!inputs.domains.length) return none;
     const hash = hashInputs(inputs);
     const dayStartMs = Date.parse(startOfToday(new Date(now)));
     const last = await latestWriteup();

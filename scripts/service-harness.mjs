@@ -11,6 +11,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Run from a Devis worker's shell, this process has the running app's data paths
+// (ADO_PR_OPS_DB_PATH and the rest): the services started here would open the real
+// data. They must use their temporary folder, as the ship checks' harnesses do.
+for (const key of Object.keys(process.env)) if (/^(ADO_PR_OPS_|DEVIS_|ELECTRON_)/i.test(key)) delete process.env[key];
 const svc = await import("../service-files.mjs");
 const { ServiceLifecycle } = await import("../service-lifecycle.mjs");
 

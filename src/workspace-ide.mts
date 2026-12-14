@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { JarvisError } from "./jarvis-store.mjs";
+import { outsideEnv } from "./outside-env.mjs";
 
 const IDES = {
     vscode: { label: "VSCode", folder: "Microsoft VS Code", exe: "Code.exe" },
@@ -48,10 +49,9 @@ export async function openWorkspaceIde(cwd: string, ideValue: unknown): Promise<
     }
     const command = executable(ideValue);
     const { label } = IDES[ideValue];
-    // The service is Electron in Node mode; the editor must start as a desktop app.
-    const env = Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => !["ELECTRON_RUN_AS_NODE", "VSCODE_IPC_HOOK_CLI"].includes(key.toUpperCase())),
-    );
+    // The service is Electron in Node mode; the editor must start as a desktop app, and its
+    // terminals must not see the app's data paths.
+    const env = Object.fromEntries(Object.entries(outsideEnv()).filter(([key]) => key.toUpperCase() !== "VSCODE_IPC_HOOK_CLI"));
     await new Promise<void>((resolve, reject) => {
         const child = spawn(command, ["--new-window", cwd], { cwd, detached: true, stdio: "ignore", env });
         child.once("error", (error) => reject(new JarvisError(`Could not open ${label}: ${error.message}`, 500)));

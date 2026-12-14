@@ -27,7 +27,7 @@ export function idePickerHtml({ id, action, workspace, opening }: IdePickerOptio
   </div>`;
 }
 
-/** Let Escape dismiss the picker before its containing task or code view handles it. */
+/** Let Escape dismiss the picker before its containing domain or code view handles it. */
 export function closeIdePicker(root: ParentNode, restoreFocus = false): boolean {
   const panel = root.querySelector<HTMLElement>(".ide-panel:popover-open");
   if (!panel) return false;

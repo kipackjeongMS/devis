@@ -1,4 +1,4 @@
-// The New task dialog's work item picker: the service's search text and WIQL, how each org's
+// The New domain dialog's work item picker: the service's search text and WIQL, how each org's
 // list is merged, what one org failing does, the web side's pure rules, and the wiring that
 // keeps Escape and the dialog's close in step with the list.
 import assert from "node:assert/strict";
@@ -189,9 +189,9 @@ try {
     assert.match(actions, /opts\.onClose\?\.\(\);/, "the dialog says when it closes");
 
     const jarvis = await readFile(new URL("../web/src/jarvis.ts", import.meta.url), "utf8");
-    assert.match(jarvis, /attachWorkItemPicker\(\{ input: refField/, "the New task dialog's Work item field gets the picker");
+    assert.match(jarvis, /attachWorkItemPicker\(\{ input: refField/, "the New domain dialog's Work item field gets the picker");
     assert.match(jarvis, /onClose: \(\) => picker\?\.destroy\(\)/, "closing the dialog lets go of the picker");
-    assert.match(jarvis, /if \(classifyQuery\(ref\) !== "ref"\) throw new Error/, "words alone don't create a task");
+    assert.match(jarvis, /if \(classifyQuery\(ref\) !== "ref"\) throw new Error/, "words alone don't create a domain");
 
     const api = await readFile(new URL("../src/jarvis-api.mts", import.meta.url), "utf8");
     assert.match(api, /p === "\/api\/jarvis\/workitems" && get[\s\S]{0,120}suggestWorkItems\(q\.get\("q"\) \|\| "", await readConfig\(\)\)/);

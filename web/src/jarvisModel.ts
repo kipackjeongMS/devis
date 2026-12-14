@@ -1,4 +1,4 @@
-// Pure rules for Jarvis' Today dashboard: which section a task belongs in, the
+// Pure rules for Jarvis' Today dashboard: which section a domain belongs in, the
 // PR review queue, the service filter, and the wording of worker states. No
 // DOM, so harnesses can import the compiled module directly.
 import { feedLane, type ReviewPhase } from "./queueModel.js";
@@ -17,7 +17,7 @@ export interface WorkerRequest {
   side?: boolean;
   /**
    * repos: the worker proposes repositories and the user confirms which it gets worktrees of.
-   * ship: a worker on a Devis task asks to ship its change to Devis itself.
+   * ship: a worker on a Devis domain asks to ship its change to Devis itself.
    */
   kind: "question" | "permission" | "repos" | "ship" | "draft";
   title: string;
@@ -41,7 +41,7 @@ export interface ShipFile {
   sensitive: boolean;
 }
 
-/** What a worker on a Devis task asks the user to ship (devis-self.mts). */
+/** What a worker on a Devis domain asks the user to ship (devis-self.mts). */
 export interface ShipRequest {
   branch: string;
   files: ShipFile[];
@@ -56,7 +56,7 @@ export type ShipState = "deploying" | "live" | "rolled-back" | "failed";
 /** One change shipped to Devis itself, in Settings' history. */
 export interface DevisShip {
   n: number;
-  taskId: string;
+  domainId: string;
   sessionId: string;
   worker: string;
   title: string;
@@ -78,7 +78,7 @@ export interface DevisShip {
   shippedAt: string;
   settledAt: string | null;
   revertedBy: number | null;
-  undoTaskId: string | null;
+  undoDomainId: string | null;
   dismissed: boolean;
 }
 
@@ -185,7 +185,7 @@ export interface WorkerWorktree {
 
 export interface TodayWorker {
   sessionId: string;
-  taskId: string;
+  domainId: string;
   label: string;
   cwd: string;
   model: string | null;
@@ -218,7 +218,7 @@ export interface TodayWorker {
   /** The mode its approvals run it in, and the mode the attached session is in, when known. */
   mode?: RunMode;
   currentMode?: RunMode | null;
-  /** Its repositories, on a task with a folder. */
+  /** Its repositories, on a domain with a folder. */
   worktrees?: WorkerWorktree[];
 }
 
@@ -265,7 +265,7 @@ export function withLive(w: TodayWorker, live: LiveRead | null, todayAt: number,
   return next as unknown as TodayWorker;
 }
 
-export interface TaskWorkItem {
+export interface DomainWorkItem {
   id: number;
   type: string;
   state: string;
@@ -275,7 +275,7 @@ export interface TaskWorkItem {
 
 export interface StatusUpdate {
   id: number;
-  taskId: string;
+  domainId: string;
   at: string;
   /** A worker's label, "you", or the lead (Devis). */
   author: string;
@@ -283,7 +283,7 @@ export interface StatusUpdate {
   text: string;
 }
 
-export interface TaskUpdates {
+export interface DomainUpdates {
   latest: StatusUpdate | null;
   /** Today's updates, newest first. */
   today: StatusUpdate[];
@@ -343,9 +343,9 @@ export interface PrChecksSummary {
   failing: string[];
 }
 
-/** A pull request linked to a task, as last read from Azure DevOps. */
-export interface TaskPr {
-  taskId: string;
+/** A pull request linked to a domain, as last read from Azure DevOps. */
+export interface DomainPr {
+  domainId: string;
   org: string;
   prId: number;
   source: PrSource;
@@ -358,37 +358,37 @@ export interface TaskPr {
   error: string | null;
 }
 
-export interface TodayTask {
+export interface TodayDomain {
   id: string;
   title: string;
-  /** What the task is for. */
+  /** What the domain is for. */
   description?: string;
-  /** The task's own folder, where each worker gets a folder with its worktrees. Null for older tasks. */
+  /** The domain's own folder, where each worker gets a folder with its worktrees. Null for older domains. */
   folder?: string | null;
   /** "devis": a change to Devis itself, shipped through the self-change pipeline. */
   kind?: "devis";
   org: string | null;
   project: string | null;
-  workItem: TaskWorkItem | null;
+  workItem: DomainWorkItem | null;
   status: "open" | "done";
   createdAt: string;
   updatedAt: string;
   doneAt: string | null;
   workers: TodayWorker[];
-  updates: TaskUpdates;
+  updates: DomainUpdates;
   /** A recap on its way, or why the last one failed. */
   recap?: RecapState | null;
-  /** Pull requests linked to the task. */
-  prs?: TaskPr[];
-  /** The task's validation chains, their runs and any proposals. */
+  /** Pull requests linked to the domain. */
+  prs?: DomainPr[];
+  /** The domain's validation chains, their runs and any proposals. */
   validation?: ValidationSummary | null;
-  /** Review comments on the task's PRs: being reviewed, or waiting on the user. */
+  /** Review comments on the domain's PRs: being reviewed, or waiting on the user. */
   prComments?: PrCommentSummary[];
-  /** Failed blocking builds on the task's PRs: being reviewed, fixed, or waiting on the user. */
+  /** Failed blocking builds on the domain's PRs: being reviewed, fixed, or waiting on the user. */
   prBuilds?: PrBuildSummary[];
 }
 
-// ---- a task's validation chains (jarvis-validation.mts) --------------------------------------
+// ---- a domain's validation chains (jarvis-validation.mts) --------------------------------------
 
 export interface ValidationRunSummary {
   runId: string;
@@ -579,15 +579,15 @@ export interface TargetChoice {
 }
 
 export interface ValidationView {
-  taskId: string;
-  taskStatus: "open" | "done";
+  domainId: string;
+  domainStatus: "open" | "done";
   chains: ValidationChainView[];
   proposals: ValidationProposal[];
   autoPropose: boolean;
   prs: Array<{ org: string; prId: number; title: string; sourceRef: string; status: string }>;
   templates: Array<{ id: string; name: string; nodeCount: number }>;
   targets: TargetChoice[];
-  limits: { perChain: number; perTask: number; queue: number; chains: number };
+  limits: { perChain: number; perDomain: number; queue: number; chains: number };
   running: number;
   summary: ValidationSummary | null;
 }
@@ -641,7 +641,7 @@ export function validationChip(v: ValidationSummary | null | undefined): { text:
   return { text: `Validation · ${passed} of ${chains.length} passed`, tone: "idle" };
 }
 
-/** One thing a task's validation needs from the user: a proposal to review, or a failed run nobody has looked at. */
+/** One thing a domain's validation needs from the user: a proposal to review, or a failed run nobody has looked at. */
 export interface ValidationNeed {
   what: "proposal" | "failed";
   /** The Needs you key (jarvis-needs.mts gives the same). */
@@ -656,14 +656,14 @@ export interface ValidationNeed {
   at: string;
 }
 
-export function validationNeeds(task: Pick<TodayTask, "id" | "status" | "validation">): ValidationNeed[] {
-  const v = task.validation;
-  if (!v || task.status !== "open") return [];
+export function validationNeeds(domain: Pick<TodayDomain, "id" | "status" | "validation">): ValidationNeed[] {
+  const v = domain.validation;
+  if (!v || domain.status !== "open") return [];
   const out: ValidationNeed[] = [];
   for (const p of v.proposals) {
     out.push({
       what: "proposal",
-      source: `need:val:${task.id}:proposal:${p.id}`,
+      source: `need:val:${domain.id}:proposal:${p.id}`,
       chainId: p.chainId,
       name: p.name,
       proposalId: p.id,
@@ -675,7 +675,7 @@ export function validationNeeds(task: Pick<TodayTask, "id" | "status" | "validat
   for (const r of v.failures) {
     out.push({
       what: "failed",
-      source: `need:val:${task.id}:failed:${r.runId}`,
+      source: `need:val:${domain.id}:failed:${r.runId}`,
       chainId: r.chainId,
       name: r.chain,
       runId: r.runId,
@@ -687,9 +687,9 @@ export function validationNeeds(task: Pick<TodayTask, "id" | "status" | "validat
   return out;
 }
 
-/** Why the task's validation needs the user, in a line; null when it doesn't. */
-export function validationNeed(task: Pick<TodayTask, "id" | "status" | "validation">): string | null {
-  const needs = validationNeeds(task);
+/** Why the domain's validation needs the user, in a line; null when it doesn't. */
+export function validationNeed(domain: Pick<TodayDomain, "id" | "status" | "validation">): string | null {
+  const needs = validationNeeds(domain);
   if (!needs.length) return null;
   return needs.length === 1 ? needs[0].text : `${needs[0].text} (+${needs.length - 1} more)`;
 }
@@ -714,7 +714,7 @@ export function validationChipTitle(v: ValidationSummary | null | undefined): st
   return lines.length ? lines.join("\n") : "Validation";
 }
 
-// ---- review comments on the task's PRs (jarvis-pr-comments.mts) -------------------------
+// ---- review comments on the domain's PRs (jarvis-pr-comments.mts) -------------------------
 
 export type PrReviewState = "watching" | "collecting" | "auditing" | "awaiting" | "applying" | "error";
 export type PrCommentVerdict = "ready" | "choice" | "unclear" | "nochange";
@@ -761,7 +761,7 @@ export interface PrApplyState {
   posted: Record<string, number>;
 }
 
-/** One PR's comment review, as Today, Needs you and the task card show it. */
+/** One PR's comment review, as Today, Needs you and the domain card show it. */
 export interface PrCommentSummary {
   org: string;
   prId: number;
@@ -792,7 +792,7 @@ export interface PrCommentsPr {
   apply: PrApplyState | null;
 }
 
-/** The comment side of the task's Pull requests tab. */
+/** The comment side of the domain's Pull requests tab. */
 export interface PrCommentsView {
   auto: boolean;
   prs: PrCommentsPr[];
@@ -808,13 +808,13 @@ export interface PrDecision {
 }
 
 /** The Needs you key the server gives a PR's review (jarvis-needs prNeedKey): a new proposal is a new ask. */
-export function prNeedKey(taskId: string, s: Pick<PrCommentSummary, "org" | "prId" | "at">): string {
-  return `need:pr:${taskId}:${s.org.toLowerCase()}:${s.prId}:${s.at}`;
+export function prNeedKey(domainId: string, s: Pick<PrCommentSummary, "org" | "prId" | "at">): string {
+  return `need:pr:${domainId}:${s.org.toLowerCase()}:${s.prId}:${s.at}`;
 }
 
-/** The task's PR reviews waiting on the user: a plan to look at, or one that went wrong. */
-export function prCommentsNeeds(task: Pick<TodayTask, "status" | "prComments">): PrCommentSummary[] {
-  return task.status === "open" ? (task.prComments || []).filter((s) => s.attention) : [];
+/** The domain's PR reviews waiting on the user: a plan to look at, or one that went wrong. */
+export function prCommentsNeeds(domain: Pick<TodayDomain, "status" | "prComments">): PrCommentSummary[] {
+  return domain.status === "open" ? (domain.prComments || []).filter((s) => s.attention) : [];
 }
 
 const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
@@ -848,7 +848,7 @@ export function prCommentsChip(list: PrCommentSummary[] | null | undefined): { t
   return null;
 }
 
-// ---- failed builds on the task's PRs (jarvis-pr-builds.mts) ------------------------------
+// ---- failed builds on the domain's PRs (jarvis-pr-builds.mts) ------------------------------
 
 export type BuildVerdict = "fix" | "rerun" | "unclear";
 /** failed: every blocking build finished and one failed, and no review is under way. */
@@ -902,7 +902,7 @@ export interface BuildApplyState {
   requeued: string[];
 }
 
-/** One PR's failed-build review, as Today, Needs you and the task card show it. */
+/** One PR's failed-build review, as Today, Needs you and the domain card show it. */
 export interface PrBuildSummary {
   org: string;
   prId: number;
@@ -940,7 +940,7 @@ export interface PrBuildsPr {
   apply: BuildApplyState | null;
 }
 
-/** The build side of the task's Pull requests tab. */
+/** The build side of the domain's Pull requests tab. */
 export interface PrBuildsView {
   auto: boolean;
   prs: PrBuildsPr[];
@@ -955,13 +955,13 @@ export interface BuildDecision {
 }
 
 /** The Needs you key the server gives a PR's build review (jarvis-needs prBuildNeedKey). */
-export function prBuildNeedKey(taskId: string, s: Pick<PrBuildSummary, "org" | "prId" | "at">): string {
-  return `need:ci:${taskId}:${s.org.toLowerCase()}:${s.prId}:${s.at}`;
+export function prBuildNeedKey(domainId: string, s: Pick<PrBuildSummary, "org" | "prId" | "at">): string {
+  return `need:ci:${domainId}:${s.org.toLowerCase()}:${s.prId}:${s.at}`;
 }
 
-/** The task's build reviews waiting on the user: a plan to look at, or one that went wrong. */
-export function prBuildsNeeds(task: Pick<TodayTask, "status" | "prBuilds">): PrBuildSummary[] {
-  return task.status === "open" ? (task.prBuilds || []).filter((s) => s.attention) : [];
+/** The domain's build reviews waiting on the user: a plan to look at, or one that went wrong. */
+export function prBuildsNeeds(domain: Pick<TodayDomain, "status" | "prBuilds">): PrBuildSummary[] {
+  return domain.status === "open" ? (domain.prBuilds || []).filter((s) => s.attention) : [];
 }
 
 /** "PR 1234: 2 blocking builds failed. Worker 2 has a plan: 1 fix ready, 1 to rerun." */
@@ -999,13 +999,13 @@ export interface JarvisEvent {
   id: number;
   at: string;
   kind: string;
-  taskId: string | null;
+  domainId: string | null;
   sessionId: string | null;
   ref: Record<string, unknown> | null;
   text: string;
 }
 
-/** One of the user's own to-dos: not tied to a day or a task. */
+/** One of the user's own to-dos: not tied to a day or a domain. */
 export interface Todo {
   id: number;
   text: string;
@@ -1025,8 +1025,8 @@ export interface Todo {
   due: string | null;
   /** 3 high, 2 medium, 1 low, 0 none. Only top-level to-dos carry one. */
   priority: number;
-  /** The task started from it, if one was. */
-  taskId: string | null;
+  /** The domain started from it, if one was. */
+  domainId: string | null;
 }
 
 /**
@@ -1036,10 +1036,10 @@ export interface Todo {
  */
 export interface TodoSource {
   key: string;
-  /** The task it's about; empty for a Teams ask, a chat, an email, an S360 item or a PR. */
-  taskId: string;
-  /** The task's title, or the PR's for a Teams ask or a PR (the chat's, the email's, the S360 item's). */
-  taskTitle: string;
+  /** The domain it's about; empty for a Teams ask, a chat, an email, an S360 item or a PR. */
+  domainId: string;
+  /** The domain's title, or the PR's for a Teams ask or a PR (the chat's, the email's, the S360 item's). */
+  domainTitle: string;
   who: string;
   /** Where it is: the message in Teams, the email in Outlook, the item in S360, the PR in Azure DevOps. */
   link?: string;
@@ -1067,7 +1067,7 @@ export interface QuickNote {
 }
 
 export interface TodayData {
-  tasks: TodayTask[];
+  domains: TodayDomain[];
   reviewed: JarvisEvent[];
   folders: string[];
   organizations: string[];
@@ -1246,11 +1246,11 @@ export function reconcileNote(baseText: string, draft: string, saved: string, ow
 
 export type SectionId = "needs" | "running" | "idle" | "done";
 
-// Needs you leads. Pull requests have their own Workspace panel, so Tasks holds only tasks.
+// Needs you leads. Pull requests have their own Workspace panel, so Domains holds only domains.
 export const SECTIONS: ReadonlyArray<{ id: SectionId; title: string; tone: string; empty: string }> = [
   { id: "needs", title: "Needs you", tone: "warn", empty: "Nothing is waiting on you." },
   { id: "running", title: "Running", tone: "run", empty: "No workers are running." },
-  { id: "idle", title: "Open tasks", tone: "idle", empty: "" },
+  { id: "idle", title: "Open domains", tone: "idle", empty: "" },
   { id: "done", title: "Done today", tone: "ok", empty: "" },
 ];
 
@@ -1285,94 +1285,94 @@ export const WORKER_TONE: Record<WorkerState, string> = {
 };
 
 /**
- * What a task is on Today: needs the user, running, open or done today (null once it was
- * finished before `dayStart`). The overview reads tasks this way, and the server's write-up
+ * What a domain is on Today: needs the user, running, open or done today (null once it was
+ * finished before `dayStart`). The overview reads domains this way, and the server's write-up
  * agrees with it (jarvis-overview sectionOf). Where its card sits is cardSection.
  */
-export function taskSection(task: TodayTask, dayStart: number): SectionId | null {
-  const states = task.workers.map(workerState);
-  // A worker still waiting on the user, or still running, outranks the task's status:
-  // marking a task done must never hide an open approval.
+export function domainSection(domain: TodayDomain, dayStart: number): SectionId | null {
+  const states = domain.workers.map(workerState);
+  // A worker still waiting on the user, or still running, outranks the domain's status:
+  // marking a domain done must never hide an open approval.
   if (states.includes("needsInput")) return "needs";
-  if (task.status === "done") return states.includes("working") ? "running" : time(task.doneAt) >= dayStart ? "done" : null;
+  if (domain.status === "done") return states.includes("working") ? "running" : time(domain.doneAt) >= dayStart ? "done" : null;
   if (states.includes("error")) return "needs";
-  if (validationNeed(task) || prCommentsNeeds(task).length || prBuildsNeeds(task).length) return "needs";
+  if (validationNeed(domain) || prCommentsNeeds(domain).length || prBuildsNeeds(domain).length) return "needs";
   if (states.includes("working")) return "running";
   return "idle";
 }
 
-const oldestRequest = (task: TodayTask): number =>
-  Math.min(...task.workers.flatMap((w) => w.requests.map((r) => time(r.at))), Number.MAX_SAFE_INTEGER);
-const lastActivity = (task: TodayTask): number =>
-  Math.max(time(task.updatedAt), ...task.workers.map((w) => time(w.updatedAt)));
+const oldestRequest = (domain: TodayDomain): number =>
+  Math.min(...domain.workers.flatMap((w) => w.requests.map((r) => time(r.at))), Number.MAX_SAFE_INTEGER);
+const lastActivity = (domain: TodayDomain): number =>
+  Math.max(time(domain.updatedAt), ...domain.workers.map((w) => time(w.updatedAt)));
 
 export type BoardSection = Exclude<SectionId, "needs">;
 
 /**
- * Where a task's card sits on the board, or null once it was finished before `dayStart`.
+ * Where a domain's card sits on the board, or null once it was finished before `dayStart`.
  * Needing the user never moves a card: the ask is listed under Needs you (or shows in Devis's chat), and the card stays
- * put with a warning (needsYou). A worker waiting on the user is mid-turn, so its task stays
- * under Running, even a task marked done.
+ * put with a warning (needsYou). A worker waiting on the user is mid-turn, so its domain stays
+ * under Running, even a domain marked done.
  */
-export function cardSection(task: TodayTask, dayStart: number): BoardSection | null {
-  const states = task.workers.map(workerState);
+export function cardSection(domain: TodayDomain, dayStart: number): BoardSection | null {
+  const states = domain.workers.map(workerState);
   const moving = states.includes("working") || states.includes("needsInput");
-  if (task.status === "done") return moving ? "running" : time(task.doneAt) >= dayStart ? "done" : null;
+  if (domain.status === "done") return moving ? "running" : time(domain.doneAt) >= dayStart ? "done" : null;
   return moving ? "running" : "idle";
 }
 
-/** The task has something waiting on the user: a question or approval, a failed worker, or its validation. */
-export function needsYou(task: TodayTask, dayStart: number): boolean {
-  return taskSection(task, dayStart) === "needs";
+/** The domain has something waiting on the user: a question or approval, a failed worker, or its validation. */
+export function needsYou(domain: TodayDomain, dayStart: number): boolean {
+  return domainSection(domain, dayStart) === "needs";
 }
 
 /**
- * Tasks per board section, each in its own order, and `needs`: the tasks waiting on the user
- * (the longest wait first). A task in `needs` is also on the board.
+ * Domains per board section, each in its own order, and `needs`: the domains waiting on the user
+ * (the longest wait first). A domain in `needs` is also on the board.
  */
-export function groupTasks(tasks: TodayTask[], dayStart: number): Record<SectionId, TodayTask[]> {
-  const out: Record<SectionId, TodayTask[]> = { needs: [], running: [], idle: [], done: [] };
-  for (const task of tasks) {
-    if (needsYou(task, dayStart)) out.needs.push(task);
-    const section = cardSection(task, dayStart);
-    if (section) out[section].push(task);
+export function groupDomains(domains: TodayDomain[], dayStart: number): Record<SectionId, TodayDomain[]> {
+  const out: Record<SectionId, TodayDomain[]> = { needs: [], running: [], idle: [], done: [] };
+  for (const domain of domains) {
+    if (needsYou(domain, dayStart)) out.needs.push(domain);
+    const section = cardSection(domain, dayStart);
+    if (section) out[section].push(domain);
   }
   out.needs.sort((a, b) => oldestRequest(a) - oldestRequest(b) || lastActivity(b) - lastActivity(a));
   out.running.sort((a, b) => lastActivity(b) - lastActivity(a));
-  // Idle: tasks whose workers have something to show first, then untouched tasks, newest first.
-  const shown = (t: TodayTask): number => (t.workers.length ? 0 : 1);
+  // Idle: domains whose workers have something to show first, then untouched domains, newest first.
+  const shown = (t: TodayDomain): number => (t.workers.length ? 0 : 1);
   out.idle.sort((a, b) => shown(a) - shown(b) || lastActivity(b) - lastActivity(a));
   out.done.sort((a, b) => time(b.doneAt) - time(a.doneAt));
   return out;
 }
 
 /**
- * One thing waiting on the user, as Needs you lists it: the task, who asks, and the ask itself.
+ * One thing waiting on the user, as Needs you lists it: the domain, who asks, and the ask itself.
  * `source` names this exact ask (a worker's next question is a new one); a to-do made from the item
  * carries it, and the server ticks that to-do once the ask is gone (jarvis-needs.mts gives the same keys).
  */
 export type NeedItem =
   /** A worker's questions or approvals (repositories to confirm, too). */
-  | { kind: "request"; key: string; source: string; task: TodayTask; worker: TodayWorker; at: number }
+  | { kind: "request"; key: string; source: string; domain: TodayDomain; worker: TodayWorker; at: number }
   /** A worker whose turn failed: a message to it tries again. */
-  | { kind: "failed"; key: string; source: string; task: TodayTask; worker: TodayWorker; at: number }
-  /** The task's validation: one chain proposed for review, or one failed run nobody has looked at. */
-  | { kind: "validation"; key: string; source: string; task: TodayTask; need: ValidationNeed; who: string; text: string; at: number }
-  /** Review comments on one of the task's PRs: the worker's plan to look at, or a review that went wrong. */
-  | { kind: "prComments"; key: string; source: string; task: TodayTask; pr: PrCommentSummary; who: string; text: string; at: number }
-  /** Failed builds on one of the task's PRs: the worker's fix or rerun to look at, or a review that went wrong. */
-  | { kind: "prBuilds"; key: string; source: string; task: TodayTask; pr: PrBuildSummary; who: string; text: string; at: number }
-  /** A PR someone asked the user to review in Teams. No task: the PR is what it's about. */
+  | { kind: "failed"; key: string; source: string; domain: TodayDomain; worker: TodayWorker; at: number }
+  /** The domain's validation: one chain proposed for review, or one failed run nobody has looked at. */
+  | { kind: "validation"; key: string; source: string; domain: TodayDomain; need: ValidationNeed; who: string; text: string; at: number }
+  /** Review comments on one of the domain's PRs: the worker's plan to look at, or a review that went wrong. */
+  | { kind: "prComments"; key: string; source: string; domain: TodayDomain; pr: PrCommentSummary; who: string; text: string; at: number }
+  /** Failed builds on one of the domain's PRs: the worker's fix or rerun to look at, or a review that went wrong. */
+  | { kind: "prBuilds"; key: string; source: string; domain: TodayDomain; pr: PrBuildSummary; who: string; text: string; at: number }
+  /** A PR someone asked the user to review in Teams. No domain: the PR is what it's about. */
   | { kind: "teams"; key: string; source: string; ask: CommsAsk; at: number }
-  /** A chat or email thread someone waits on the user in. No task either. */
+  /** A chat or email thread someone waits on the user in. No domain either. */
   | { kind: "comms"; key: string; source: string; need: CommsNeed; at: number }
-  /** An S360 action item that's new, or approaching or past its SLA. No task either. */
+  /** An S360 action item that's new, or approaching or past its SLA. No domain either. */
   | { kind: "s360"; key: string; source: string; need: S360Need; at: number };
 
-/** Needs you items that belong to a task. */
-export type TaskNeedItem = Exclude<NeedItem, { kind: "teams" | "comms" | "s360" }>;
+/** Needs you items that belong to a domain. */
+export type DomainNeedItem = Exclude<NeedItem, { kind: "teams" | "comms" | "s360" }>;
 
-/** One ask in a line, for the warning on its task's card. */
+/** One ask in a line, for the warning on its domain's card. */
 export function needLine(n: NeedItem): string {
   if (n.kind === "teams") return `${askersLine(n.ask.askers)} asked you to review PR ${n.ask.prId}`;
   if (n.kind === "comms") return `${commsNeedWho(n.need)}: ${n.need.needsYou}`;
@@ -1386,42 +1386,42 @@ export function needLine(n: NeedItem): string {
 }
 
 /**
- * Everything waiting on the user, the longest wait first. Exactly the asks that make a task
+ * Everything waiting on the user, the longest wait first. Exactly the asks that make a domain
  * needsYou, the Teams PR asks, the chats and email threads someone waits on the user in, and the
  * S360 items that need them.
  */
-export function needsItems(tasks: TodayTask[], asks: CommsAsk[] = [], needs: CommsNeed[] = [], s360: S360Need[] = []): NeedItem[] {
-  const items: NeedItem[] = taskNeeds(tasks);
+export function needsItems(domains: TodayDomain[], asks: CommsAsk[] = [], needs: CommsNeed[] = [], s360: S360Need[] = []): NeedItem[] {
+  const items: NeedItem[] = domainNeeds(domains);
   for (const ask of asks) items.push({ kind: "teams", key: `teams:${ask.id}`, source: `need:teams:${ask.id}`, ask, at: time(ask.openedAt) });
   for (const need of needs) items.push({ kind: "comms", key: `comms:${need.key}`, source: need.key, need, at: time(need.lastAt) });
   for (const need of s360) items.push({ kind: "s360", key: `s360:${need.key}`, source: need.key, need, at: time(need.at) });
   return items.sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
 }
 
-/** The asks of these tasks, the longest wait first. */
-export function taskNeeds(tasks: TodayTask[]): TaskNeedItem[] {
-  const items: TaskNeedItem[] = [];
-  for (const task of tasks) {
-    for (const worker of task.workers) {
+/** The asks of these domains, the longest wait first. */
+export function domainNeeds(domains: TodayDomain[]): DomainNeedItem[] {
+  const items: DomainNeedItem[] = [];
+  for (const domain of domains) {
+    for (const worker of domain.workers) {
       if (worker.requests.length) {
         const oldest = firstRequest(worker.requests);
-        items.push({ kind: "request", key: `req:${worker.sessionId}`, source: `need:req:${worker.sessionId}:${oldest.id}`, task, worker, at: time(oldest.at) });
-      } else if (task.status === "open" && workerState(worker) === "error") {
+        items.push({ kind: "request", key: `req:${worker.sessionId}`, source: `need:req:${worker.sessionId}:${oldest.id}`, domain, worker, at: time(oldest.at) });
+      } else if (domain.status === "open" && workerState(worker) === "error") {
         const source = `need:fail:${worker.sessionId}:${worker.stateAt || worker.updatedAt}`;
-        items.push({ kind: "failed", key: `fail:${worker.sessionId}`, source, task, worker, at: time(worker.updatedAt) });
+        items.push({ kind: "failed", key: `fail:${worker.sessionId}`, source, domain, worker, at: time(worker.updatedAt) });
       }
     }
-    for (const need of validationNeeds(task)) {
-      const key = `val:${task.id}:${need.proposalId ? `p:${need.proposalId}` : `r:${need.runId}`}`;
-      items.push({ kind: "validation", key, source: need.source, task, need, who: need.who, text: need.text, at: time(need.at) || time(task.updatedAt) });
+    for (const need of validationNeeds(domain)) {
+      const key = `val:${domain.id}:${need.proposalId ? `p:${need.proposalId}` : `r:${need.runId}`}`;
+      items.push({ kind: "validation", key, source: need.source, domain, need, who: need.who, text: need.text, at: time(need.at) || time(domain.updatedAt) });
     }
-    for (const pr of prCommentsNeeds(task)) {
-      const key = `pr:${task.id}:${pr.org.toLowerCase()}:${pr.prId}`;
-      items.push({ kind: "prComments", key, source: prNeedKey(task.id, pr), task, pr, who: pr.worker || "The worker", text: prCommentsNeedText(pr), at: time(pr.at) });
+    for (const pr of prCommentsNeeds(domain)) {
+      const key = `pr:${domain.id}:${pr.org.toLowerCase()}:${pr.prId}`;
+      items.push({ kind: "prComments", key, source: prNeedKey(domain.id, pr), domain, pr, who: pr.worker || "The worker", text: prCommentsNeedText(pr), at: time(pr.at) });
     }
-    for (const pr of prBuildsNeeds(task)) {
-      const key = `ci:${task.id}:${pr.org.toLowerCase()}:${pr.prId}`;
-      items.push({ kind: "prBuilds", key, source: prBuildNeedKey(task.id, pr), task, pr, who: pr.worker || "The worker", text: prBuildsNeedText(pr), at: time(pr.at) });
+    for (const pr of prBuildsNeeds(domain)) {
+      const key = `ci:${domain.id}:${pr.org.toLowerCase()}:${pr.prId}`;
+      items.push({ kind: "prBuilds", key, source: prBuildNeedKey(domain.id, pr), domain, pr, who: pr.worker || "The worker", text: prBuildsNeedText(pr), at: time(pr.at) });
     }
   }
   return items.sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
@@ -1459,7 +1459,7 @@ export function s360Todo(item: S360Item): { text: string; source: TodoSource } {
   const tail = [state, due ? `due ${due}` : ""].filter(Boolean).join(", ");
   return {
     text: `Resolve the S360 item: ${oneLine(item.title, 200)}${tail ? ` (${tail})` : ""}`,
-    source: { key: s360TodoKey(item), taskId: "", taskTitle: oneLine(item.title, 140), who: "S360", ...(item.link ? { link: item.link } : {}) },
+    source: { key: s360TodoKey(item), domainId: "", domainTitle: oneLine(item.title, 140), who: "S360", ...(item.link ? { link: item.link } : {}) },
   };
 }
 
@@ -1474,8 +1474,8 @@ export function prTodo(pr: PR): { text: string; source: TodoSource } {
     text: `${pr.authoredByMe ? "Follow up on" : "Review"} ${named}`,
     source: {
       key: prTodoKey(pr),
-      taskId: "",
-      taskTitle: oneLine(named, 140),
+      domainId: "",
+      domainTitle: oneLine(named, 140),
       who: pr.authoredByMe ? "Your PR" : oneLine(`${pr.author || "Someone"}'s PR`, 80),
       ...(pr.url ? { link: pr.url } : {}),
       pr: { org: pr.org, project: pr.project, repoId: pr.repoId, id: pr.id },
@@ -1511,7 +1511,7 @@ export function needTodo(n: NeedItem): { text: string; source: TodoSource } {
     const via = c.source === "mail" ? "by email" : "in Teams";
     return {
       text: `${ask.charAt(0).toUpperCase()}${ask.slice(1)} (${who} ${via})`,
-      source: { key: n.source, taskId: "", taskTitle: oneLine(commsNeedTitle(c), 140), who: `${who} ${via}`, ...(c.link ? { link: c.link } : {}) },
+      source: { key: n.source, domainId: "", domainTitle: oneLine(commsNeedTitle(c), 140), who: `${who} ${via}`, ...(c.link ? { link: c.link } : {}) },
     };
   }
   if (n.kind === "teams") {
@@ -1521,11 +1521,11 @@ export function needTodo(n: NeedItem): { text: string; source: TodoSource } {
     const who = `${askersLine(a.askers)} in Teams`;
     return {
       text: `Review ${pr} (${askersLine(a.askers)} asked)`,
-      source: { key: n.source, taskId: "", taskTitle: pr, who, ...(asker?.link ? { link: asker.link } : {}) },
+      source: { key: n.source, domainId: "", domainTitle: pr, who, ...(asker?.link ? { link: asker.link } : {}) },
     };
   }
   const who = n.kind === "validation" || n.kind === "prComments" || n.kind === "prBuilds" ? n.who : n.worker.label;
-  const source: TodoSource = { key: n.source, taskId: n.task.id, taskTitle: n.task.title, who };
+  const source: TodoSource = { key: n.source, domainId: n.domain.id, domainTitle: n.domain.title, who };
   if (n.kind === "prBuilds") {
     const text = n.pr.attention === "proposal" ? `Review ${who}'s plan for the failed builds on PR ${n.pr.prId}` : `See what went wrong with the builds on PR ${n.pr.prId}`;
     return { text, source };
@@ -1603,9 +1603,9 @@ export function serviceKey(org: string | null | undefined, project: string | nul
 }
 
 /** "org/project" choices present on Today, sorted. */
-export function serviceOptions(tasks: TodayTask[], prs: PR[]): string[] {
+export function serviceOptions(domains: TodayDomain[], prs: PR[]): string[] {
   const keys = new Set<string>();
-  for (const t of tasks) if (serviceKey(t.org, t.project)) keys.add(serviceKey(t.org, t.project));
+  for (const t of domains) if (serviceKey(t.org, t.project)) keys.add(serviceKey(t.org, t.project));
   for (const p of prs) if (serviceKey(p.org, p.project)) keys.add(serviceKey(p.org, p.project));
   return [...keys].sort((a, b) => a.localeCompare(b));
 }
@@ -1614,15 +1614,15 @@ export function inService(item: { org: string | null; project: string | null | u
   return service === ALL_SERVICES || serviceKey(item.org, item.project ?? null) === service;
 }
 
-// ---- task folders -------------------------------------------------------------------
+// ---- domain folders -------------------------------------------------------------------
 
 const RESERVED_FOLDER = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i;
 
 /**
- * The task folder's name, as the server makes it (taskSlug in jarvis-store.mts): the
+ * The domain folder's name, as the server makes it (domainSlug in jarvis-store.mts): the
  * title in lowercase with spaces as dashes, minus what a folder or git branch can't hold.
  */
-export function taskSlug(title: string): string {
+export function domainSlug(title: string): string {
   let slug = title
     .normalize("NFKC")
     .toLowerCase()
@@ -1635,17 +1635,17 @@ export function taskSlug(title: string): string {
     .slice(0, 60)
     .replace(/[-.]+$/g, "")
     .replace(/\.lock$/, "-lock");
-  if (!slug) slug = "task";
-  if (RESERVED_FOLDER.test(slug)) slug += "-task";
+  if (!slug) slug = "domain";
+  if (RESERVED_FOLDER.test(slug)) slug += "-domain";
   return slug;
 }
 
-/** Where a new task's folder goes: the root, then the title's folder name. Empty without a root. */
-export function taskFolderPreview(root: string, title: string): string {
+/** Where a new domain's folder goes: the root, then the title's folder name. Empty without a root. */
+export function domainFolderPreview(root: string, title: string): string {
   const base = root.trim().replace(/^"(.*)"$/, "$1").replace(/[\\/]+$/, "");
   if (!base) return "";
   const sep = base.includes("/") && !base.includes("\\") ? "/" : "\\";
-  return `${base}${sep}${taskSlug(title)}`;
+  return `${base}${sep}${domainSlug(title)}`;
 }
 
 // ---- wording ----------------------------------------------------------------------
@@ -1667,22 +1667,22 @@ export function agoPhrase(iso: string | null | undefined, now: number): string {
   return a === "now" ? "just now" : a ? `${a} ago` : "";
 }
 
-/** The line under a task's title: service, work item and its parent. */
-export function taskMeta(task: TodayTask): string {
+/** The line under a domain's title: service, work item and its parent. */
+export function domainMeta(domain: TodayDomain): string {
   const parts: string[] = [];
-  if (task.project) parts.push(task.project);
-  if (task.workItem) {
-    parts.push(`#${task.workItem.id} · ${task.workItem.type}${task.workItem.state ? ` · ${task.workItem.state}` : ""}`);
-    if (task.workItem.parent) {
-      parts.push(`under ${task.workItem.parent.type} #${task.workItem.parent.id} ${task.workItem.parent.title}`);
+  if (domain.project) parts.push(domain.project);
+  if (domain.workItem) {
+    parts.push(`#${domain.workItem.id} · ${domain.workItem.type}${domain.workItem.state ? ` · ${domain.workItem.state}` : ""}`);
+    if (domain.workItem.parent) {
+      parts.push(`under ${domain.workItem.parent.type} #${domain.workItem.parent.id} ${domain.workItem.parent.title}`);
     }
   } else {
-    parts.push("custom task");
+    parts.push("custom domain");
   }
   return parts.join(" · ");
 }
 
-/** Section counts and a one-line summary for the Tasks status bar. */
+/** Section counts and a one-line summary for the Domains status bar. */
 export function todaySummary(counts: Partial<Record<SectionId, number>>): string {
   const phrase: Record<SectionId, (n: number) => string> = {
     needs: (n) => `${n} need${n === 1 ? "s" : ""} you`,
@@ -1691,7 +1691,7 @@ export function todaySummary(counts: Partial<Record<SectionId, number>>): string
     done: (n) => `${n} done today`,
   };
   const parts = SECTIONS.filter(({ id }) => (counts[id] || 0) > 0).map(({ id }) => phrase[id](counts[id]!));
-  return parts.length ? parts.join(" · ") : "Nothing in Tasks yet";
+  return parts.length ? parts.join(" · ") : "Nothing in Domains yet";
 }
 
 /** Local midnight for `now`, in ms. */
@@ -1706,7 +1706,7 @@ export function todayFingerprint(data: TodayData | null, extra: string): string 
   if (!data) return "none|" + extra;
   const o = data.overview;
   return JSON.stringify([
-    data.tasks.map((t) => [
+    data.domains.map((t) => [
       t.id,
       t.title,
       t.status,
@@ -1736,16 +1736,16 @@ export function todayFingerprint(data: TodayData | null, extra: string): string 
 
 // ---- the overview ------------------------------------------------------------------
 
-/** Whether Today has anything to write about: a task it shows. */
-export function todayHasTasks(tasks: TodayTask[], dayStartMs: number): boolean {
-  return tasks.some((task) => taskSection(task, dayStartMs) !== null);
+/** Whether Today has anything to write about: a domain it shows. */
+export function todayHasDomains(domains: TodayDomain[], dayStartMs: number): boolean {
+  return domains.some((domain) => domainSection(domain, dayStartMs) !== null);
 }
 
-/** The collapsed overview's one line: "1 needs you · 2 moving · 1 done". A task waiting on you counts there only. */
-export function overviewSummary(tasks: TodayTask[], dayStartMs: number): string {
-  const groups = groupTasks(tasks, dayStartMs);
+/** The collapsed overview's one line: "1 needs you · 2 moving · 1 done". A domain waiting on you counts there only. */
+export function overviewSummary(domains: TodayDomain[], dayStartMs: number): string {
+  const groups = groupDomains(domains, dayStartMs);
   const needs = new Set(groups.needs);
-  const others = (list: TodayTask[]): number => list.filter((t) => !needs.has(t)).length;
+  const others = (list: TodayDomain[]): number => list.filter((t) => !needs.has(t)).length;
   const parts: string[] = [];
   if (groups.needs.length) parts.push(`${groups.needs.length} need${groups.needs.length === 1 ? "s" : ""} you`);
   if (others(groups.running)) parts.push(`${others(groups.running)} moving`);
@@ -1758,18 +1758,18 @@ export interface NarrativePart {
   text: string;
   /** This part was a [[Title]] mention. */
   mention?: boolean;
-  /** The task it names, when that task is on Today. */
-  taskId?: string;
+  /** The domain it names, when that domain is on Today. */
+  domainId?: string;
 }
 
 /**
- * Split a narrative into text and task mentions. The server spells every
+ * Split a narrative into text and domain mentions. The server spells every
  * mention as [[Exact title]]; known titles are matched whole, so
  * "[[[AppConfig] Fix export]]" works, and any other [[…]] still reads as a name.
  */
-export function narrativeParts(text: string, tasks: Pick<TodayTask, "id" | "title">[]): NarrativePart[] {
-  const byTitle = new Map(tasks.map((t) => [t.title.trim().toLowerCase(), t.id]));
-  const known = [...new Set(tasks.map((t) => t.title.trim()).filter(Boolean))]
+export function narrativeParts(text: string, domains: Pick<TodayDomain, "id" | "title">[]): NarrativePart[] {
+  const byTitle = new Map(domains.map((t) => [t.title.trim().toLowerCase(), t.id]));
+  const known = [...new Set(domains.map((t) => t.title.trim()).filter(Boolean))]
     .sort((a, b) => b.length - a.length)
     .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const pattern = new RegExp(`\\[\\[\\s*(?:${known.length ? `(${known.join("|")})` : "(?!)()"}|(.{1,200}?))\\s*\\]\\](?!\\])`, "gi");
@@ -1778,7 +1778,7 @@ export function narrativeParts(text: string, tasks: Pick<TodayTask, "id" | "titl
   for (const m of text.matchAll(pattern)) {
     if (m.index! > last) parts.push({ text: text.slice(last, m.index) });
     const title = (m[1] ?? m[2]).trim();
-    parts.push({ text: title, mention: true, taskId: byTitle.get(title.toLowerCase()) });
+    parts.push({ text: title, mention: true, domainId: byTitle.get(title.toLowerCase()) });
     last = m.index! + m[0].length;
   }
   if (last < text.length) parts.push({ text: text.slice(last) });
@@ -1790,17 +1790,17 @@ export function narrativeParts(text: string, tasks: Pick<TodayTask, "id" | "titl
  * "- point" per line; an older write-up in prose is shown a sentence per
  * point. Mentions are never split, so "v1.2" in a title stays whole.
  */
-export function narrativeLines(text: string, tasks: Pick<TodayTask, "id" | "title">[]): NarrativePart[][] {
+export function narrativeLines(text: string, domains: Pick<TodayDomain, "id" | "title">[]): NarrativePart[][] {
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   if (lines.some((l) => l.startsWith("- "))) {
-    return lines.map((l) => tidyLine(narrativeParts(l.replace(/^-\s+/, ""), tasks))).filter((l) => l.length);
+    return lines.map((l) => tidyLine(narrativeParts(l.replace(/^-\s+/, ""), domains))).filter((l) => l.length);
   }
   const out: NarrativePart[][] = [];
   let line: NarrativePart[] = [];
-  for (const part of narrativeParts(lines.join(" "), tasks)) {
+  for (const part of narrativeParts(lines.join(" "), domains)) {
     if (part.mention) {
       line.push(part);
       continue;
@@ -1835,7 +1835,7 @@ export function overviewFreshness(o: OverviewState | undefined, now: number): st
   return phrase ? `Updated ${phrase}` : "Updated";
 }
 
-// ---- a task's status timeline -------------------------------------------------------
+// ---- a domain's status timeline -------------------------------------------------------
 
 export interface StatusDay {
   key: string;
@@ -1848,7 +1848,7 @@ function localDayKey(d: Date): string {
 }
 
 /**
- * A task's updates over its life, newest first, grouped by local day:
+ * A domain's updates over its life, newest first, grouped by local day:
  * "Today", "Yesterday", then "Mon, Oct 13" (with the year when it isn't this year).
  */
 export function statusDays(items: StatusUpdate[], now: number): StatusDay[] {
@@ -1893,12 +1893,12 @@ export function activityLine(activity: string): string {
   return /\s/.test(activity.trim()) ? `${activity.trim()}…` : `Using ${activity}…`;
 }
 
-// ---- a task's pull requests ---------------------------------------------------------
+// ---- a domain's pull requests ---------------------------------------------------------
 
 export type Tone = "run" | "ok" | "warn" | "idle" | "off";
 
 /** Draft, Active, Completed or Abandoned, with its tone. */
-export function prState(p: Pick<TaskPr, "snapshot">): { label: string; tone: Tone } {
+export function prState(p: Pick<DomainPr, "snapshot">): { label: string; tone: Tone } {
   const s = p.snapshot;
   if (!s) return { label: "Unknown", tone: "off" };
   if (s.status === "completed") return { label: "Completed", tone: "ok" };
@@ -1926,14 +1926,14 @@ export function prVotes(reviewers: PrReviewer[]): { approved: number; required: 
 export interface PrSignal {
   text: string;
   tone: Tone;
-  /** What it's about, so the task sheet's PR cards can draw an icon where `text` would go (on hover there). */
+  /** What it's about, so the domain sheet's PR cards can draw an icon where `text` would go (on hover there). */
   kind: "rejected" | "waiting" | "checks" | "conflicts" | "approvals" | "comments";
   /** Beside the icon, the number that says the rest: "1/2" approvals, "3" comments, "2" failed checks. */
   count?: string;
 }
 
 /** What an open PR needs, most pressing first: rejections, failing checks, conflicts, votes, comments. */
-export function prSignals(p: Pick<TaskPr, "snapshot" | "checks" | "unresolved">): PrSignal[] {
+export function prSignals(p: Pick<DomainPr, "snapshot" | "checks" | "unresolved">): PrSignal[] {
   const s = p.snapshot;
   if (!s || s.status !== "active") return [];
   const out: PrSignal[] = [];
@@ -1963,12 +1963,12 @@ export function prSignals(p: Pick<TaskPr, "snapshot" | "checks" | "unresolved">)
 }
 
 /** An open PR that needs someone to act: rejected, waiting, failing or in conflict. */
-export function prNeedsAttention(p: Pick<TaskPr, "snapshot" | "checks" | "unresolved">): boolean {
+export function prNeedsAttention(p: Pick<DomainPr, "snapshot" | "checks" | "unresolved">): boolean {
   return prSignals(p).some((sig) => sig.tone === "warn");
 }
 
 /** Open PRs (needing attention first, then newest) and finished ones (latest closed first). */
-export function groupTaskPrs(prs: TaskPr[]): { open: TaskPr[]; finished: TaskPr[] } {
+export function groupDomainPrs(prs: DomainPr[]): { open: DomainPr[]; finished: DomainPr[] } {
   const finished = prs.filter((p) => p.snapshot && p.snapshot.status !== "active");
   const open = prs.filter((p) => !finished.includes(p));
   open.sort((a, b) => Number(prNeedsAttention(b)) - Number(prNeedsAttention(a)) || b.prId - a.prId);
@@ -1989,15 +1989,15 @@ export function prSourceText(source: PrSource): string {
 }
 
 /** The card's PR chips: open PRs first, at most two, then "+N". */
-export function cardPrs(prs: TaskPr[] | undefined): { shown: TaskPr[]; more: number } {
-  const { open, finished } = groupTaskPrs(prs || []);
+export function cardPrs(prs: DomainPr[] | undefined): { shown: DomainPr[]; more: number } {
+  const { open, finished } = groupDomainPrs(prs || []);
   const ordered = [...open, ...finished];
   const shown = ordered.slice(0, 2);
   return { shown, more: ordered.length - shown.length };
 }
 
 /** "PR 123 · Active · 1 of 2 required approvals", short enough for a chip. */
-export function prChipText(p: TaskPr): { text: string; tone: Tone } {
+export function prChipText(p: DomainPr): { text: string; tone: Tone } {
   const state = prState(p);
   const signals = prSignals(p);
   const warn = signals.find((sig) => sig.tone === "warn");
@@ -2007,7 +2007,7 @@ export function prChipText(p: TaskPr): { text: string; tone: Tone } {
   return { text: parts.join(" · "), tone: warn ? "warn" : state.tone };
 }
 
-// ---- a task's artifacts -------------------------------------------------------------
+// ---- a domain's artifacts -------------------------------------------------------------
 
 export interface ArtifactInfo {
   name: string;
@@ -2081,14 +2081,14 @@ export interface RecapLine {
 }
 
 /** The recap's state above the Artifacts list, or null when there is nothing to say. */
-export function recapLine(task: Pick<TodayTask, "status" | "workers" | "recap">, hasRecap: boolean): RecapLine | null {
-  const r = task.recap;
+export function recapLine(domain: Pick<TodayDomain, "status" | "workers" | "recap">, hasRecap: boolean): RecapLine | null {
+  const r = domain.recap;
   if (r?.state === "waiting") return { text: "The recap waits for a worker to finish its turn.", tone: "run", busy: true, action: null };
   if (r?.state === "writing") return { text: `${r.by || "A worker"} is writing the recap…`, tone: "run", busy: true, action: null };
   if (r?.state === "failed") {
-    return { text: `Recap not written: ${r.error || "something went wrong."}`, tone: "warn", busy: false, action: task.workers.length ? "Try again" : null };
+    return { text: `Recap not written: ${r.error || "something went wrong."}`, tone: "warn", busy: false, action: domain.workers.length ? "Try again" : null };
   }
-  if (task.status === "done" && !hasRecap && task.workers.length) {
+  if (domain.status === "done" && !hasRecap && domain.workers.length) {
     return { text: "No recap yet.", tone: "idle", busy: false, action: "Write recap" };
   }
   return null;

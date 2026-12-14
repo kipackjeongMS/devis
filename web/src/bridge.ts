@@ -1,5 +1,5 @@
 // Durable PR-review queue. Both the detail-page button and list-page Review All
-// prepare the same self-contained tasks, then enqueue them for the app's
+// prepare the same self-contained domains, then enqueue them for the app's
 // bounded background reviewer sessions.
 import { postJSON } from "./api.js";
 import { toast } from "./toast.js";

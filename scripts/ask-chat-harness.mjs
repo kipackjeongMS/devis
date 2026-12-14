@@ -340,7 +340,7 @@ async function inPage() {
     pick(model(side), "fast-model");
     check("incompatible effort disappears only in the side chat", !effort(side) && !!effort(main));
     section.remove();
-    const { requestCardHtml } = await import("/jarvisTask.js");
+    const { requestCardHtml } = await import("/jarvisDomain.js");
     const card = document.createElement("section");
     const long = "Read the full configuration instead of overlaying only statistics. ".repeat(3);
     card.innerHTML = requestCardHtml("River", { kind: "question", id: "fixture", title: "Which scope?", choices: ["Yes", "No", long, "A".repeat(140)], allowFreeform: true }, "");

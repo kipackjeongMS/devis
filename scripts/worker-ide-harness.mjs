@@ -12,12 +12,12 @@ const root = mkdtempSync(join(tmpdir(), "worker-ide-"));
 process.env.ADO_PR_OPS_DB_PATH = join(root, "data", "reviews.db");
 process.env.ADO_PR_OPS_JARVIS_DIR = join(root, "jarvis");
 const store = await import("../jarvis-store.mjs");
-const { openWorkerIde } = await import("../jarvis-workers.mjs");
+const { openWorkerIde, spawnResumeTerminal } = await import("../jarvis-workers.mjs");
 const { openWorkspaceIde } = await import("../workspace-ide.mjs");
 const { handleJarvisApi } = await import("../jarvis-api.mjs");
 const { closeDb } = await import("../store.mjs");
 const originalSpawn = childProcess.spawn;
-const envKeys = ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "PATH", "ELECTRON_RUN_AS_NODE", "VSCODE_IPC_HOOK_CLI"];
+const envKeys = ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "PATH", "ELECTRON_RUN_AS_NODE", "VSCODE_IPC_HOOK_CLI", "ADO_PR_OPS_AGENCY_PATH"];
 const oldEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
 const calls = [];
 let spawnError = null;
@@ -45,13 +45,13 @@ try {
     };
     syncBuiltinESMExports();
 
-    const { task } = await store.createTask({ title: "IDE actions" });
+    const { domain } = await store.createDomain({ title: "IDE actions" });
     const worker = async (label, cwd, state = "turnDone") => {
         mkdirSync(cwd, { recursive: true });
-        return store.insertWorker({ sessionId: randomUUID(), taskId: task.id, label, cwd, model: null, state, summary: "Keep this state" });
+        return store.insertWorker({ sessionId: randomUUID(), domainId: domain.id, label, cwd, model: null, state, summary: "Keep this state" });
     };
-    const atlas = await worker("atlas", join(root, "Task with spaces & %", "atlas"), "working");
-    const birch = await worker("birch", join(root, "Task with spaces & %", "birch"));
+    const atlas = await worker("atlas", join(root, "Domain with spaces & %", "atlas"), "working");
+    const birch = await worker("birch", join(root, "Domain with spaces & %", "birch"));
     const legacy = await worker("legacy", join(root, "existing checkout"));
 
     await assert.rejects(openWorkerIde("not-an-id", "vscode"), (e) => e.status === 404);
@@ -82,9 +82,25 @@ try {
         assert.ok(!options.shell, "paths and metacharacters never pass through a shell");
         assert.equal(options.env.ELECTRON_RUN_AS_NODE, undefined);
         assert.equal(options.env.VSCODE_IPC_HOOK_CLI, undefined);
+        assert.equal(options.env.ADO_PR_OPS_DB_PATH, undefined, "the editor's terminals don't see the app's data");
+        assert.equal(options.env.LOCALAPPDATA, process.env.LOCALAPPDATA, "the rest of the environment carries over");
     }
     assert.deepEqual(await store.getWorker(atlas.sessionId), atlas, "opening a working worker's IDE changes no session state");
     assert.equal(process.env.ELECTRON_RUN_AS_NODE, "1", "the service's environment stays untouched");
+
+    // Open in terminal: the console and the Copilot in it don't see the app's data either.
+    const agency = join(root, "agency", "agency.exe");
+    install(agency);
+    process.env.ADO_PR_OPS_AGENCY_PATH = agency;
+    await spawnResumeTerminal(atlas.sessionId, atlas.cwd, "atlas");
+    const terminal = calls.at(-1);
+    assert.ok(terminal.args.includes(`"${agency}"`) && terminal.args.includes(atlas.sessionId), "it resumes the session through Agency");
+    assert.equal(terminal.options.cwd, atlas.cwd);
+    assert.equal(terminal.options.env.ADO_PR_OPS_DB_PATH, undefined, "a terminal's harness runs don't open the app's data");
+    assert.equal(terminal.options.env.ADO_PR_OPS_JARVIS_DIR, undefined);
+    assert.equal(terminal.options.env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(terminal.options.env.LOCALAPPDATA, process.env.LOCALAPPDATA);
+    assert.ok(process.env.ADO_PR_OPS_DB_PATH, "the service keeps its own data paths");
 
     // Custom/portable installs on PATH, including the standard bin entry.
     rmSync(stable);
