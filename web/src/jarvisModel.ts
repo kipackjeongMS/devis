@@ -1442,9 +1442,20 @@ export function firstRequest(requests: WorkerRequest[]): WorkerRequest {
   return requests.reduce((a, b) => (time(b.at) < time(a.at) ? b : a));
 }
 
-/** Needs you, less what the user moved to their to-dos: an open to-do made from an ask hides it. */
+/**
+ * The Needs you keys an open to-do stands for: its own, and a Teams ask's when the to-do is about
+ * the same PR, however it was made (the To-do button, the scan, the PR list).
+ */
+export function takenNeedKeys(items: NeedItem[], todos: Todo[] | undefined): Set<string> {
+  const open = openTodoKeys(todos);
+  const taken = new Set(open);
+  for (const n of items) if (n.kind === "teams" && open.has(prTodoKey({ org: n.ask.org, id: n.ask.prId }))) taken.add(n.source);
+  return taken;
+}
+
+/** Needs you, less what the user moved to their to-dos: an open to-do made from an ask, or about its PR, hides it. */
 export function visibleNeeds<T extends NeedItem>(items: T[], todos: Todo[] | undefined): T[] {
-  const taken = new Set((todos || []).filter((t) => !t.done && t.source).map((t) => t.source!.key));
+  const taken = takenNeedKeys(items, todos);
   return taken.size ? items.filter((n) => !taken.has(n.source)) : items;
 }
 
@@ -1453,9 +1464,18 @@ export const oneLine = (text: string, max = 200): string => {
   return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
 };
 
-/** The keys of the open to-dos made from something: what Needs you, S360 and the PR list hide or mark. */
+/**
+ * The keys of the open to-dos made from something: what Needs you, S360 and the PR list hide or mark.
+ * A to-do about a PR also gives the PR's key, so a Teams ask's to-do counts as the PR's one to-do.
+ */
 export function openTodoKeys(todos: Todo[] | undefined): Set<string> {
-  return new Set((todos || []).filter((t) => !t.done && t.source?.key).map((t) => t.source!.key));
+  const keys = new Set<string>();
+  for (const t of todos || []) {
+    if (t.done || !t.source?.key) continue;
+    keys.add(t.source.key);
+    if (t.source.pr?.org && t.source.pr.id) keys.add(prTodoKey(t.source.pr));
+  }
+  return keys;
 }
 
 /**
@@ -1529,9 +1549,11 @@ export function needTodo(n: NeedItem): { text: string; source: TodoSource } {
     const asker = a.askers[0];
     const pr = `PR ${a.prId}${a.title ? `: ${oneLine(a.title, 140)}` : ""}`;
     const who = `${askersLine(a.askers)} in Teams`;
+    // The PR rides along (comms.mts askTodo), so the chip opens it and it's the PR's one to-do.
+    const of = a.repoId && a.project ? { pr: { org: a.org, project: a.project, repoId: a.repoId, id: a.prId } } : {};
     return {
       text: `Review ${pr} (${askersLine(a.askers)} asked)`,
-      source: { key: n.source, domainId: "", domainTitle: pr, who, ...(asker?.link ? { link: asker.link } : {}) },
+      source: { key: n.source, domainId: "", domainTitle: pr, who, ...(asker?.link ? { link: asker.link } : {}), ...of },
     };
   }
   const who = n.kind === "validation" || n.kind === "prComments" || n.kind === "prBuilds" ? n.who : n.worker.label;

@@ -201,8 +201,10 @@ assert.deepEqual(groups.done.map((t) => t.id), ["done-today"]);
     const teamsItem = withTeams.find((n) => n.source === "need:teams:7");
     assert.deepEqual(m.needTodo(teamsItem), {
         text: "Review PR 70: Fix 70 (Dana asked)",
-        source: { key: "need:teams:7", domainId: "", domainTitle: "PR 70: Fix 70", who: "Dana in Teams", link: asks[0].askers[0].link },
+        source: { key: "need:teams:7", domainId: "", domainTitle: "PR 70: Fix 70", who: "Dana in Teams", link: asks[0].askers[0].link, pr: { org: "msazure", project: "Azure AppConfig", repoId: "r", id: 70 } },
     });
+    const unfilled = m.needsItems([], [ask(9, 90, [teamsAsker("x")], { repoId: "" })])[0];
+    assert.equal(m.needTodo(unfilled).source.pr, undefined, "no PR until ADO filled the ask in");
     assert.equal(m.needLine(withTeams.find((n) => n.source === "need:teams:8")), "Lee and Sam asked you to review PR 80");
     assert.equal(m.askersLine([teamsAsker("Dana")]), "Dana");
     assert.equal(m.askersLine([teamsAsker("Dana"), teamsAsker("Lee"), teamsAsker("Dana")]), "Dana and Lee", "each name once");
@@ -227,6 +229,13 @@ assert.deepEqual(groups.done.map((t) => t.id), ["done-today"]);
     assert.equal(built.title, "Fix 70");
     assert.equal(m.askPr(ask(9, 90, [teamsAsker("x")], { repoId: "" }), []), null, "not enough to open it here until ADO filled it in");
     assert.equal(m.visibleNeeds(withTeams, [todo("need:teams:7")]).filter((n) => n.kind === "teams").length, 1, "a to-do takes a Teams ask out too");
+    const prOnly = (key, pr, done = false) => ({ ...todo(key, done), source: { key, domainId: "", domainTitle: "", who: "", pr } });
+    const shown = (todos) => m.visibleNeeds(withTeams, todos).filter((n) => n.kind === "teams").map((n) => n.source);
+    assert.deepEqual(shown([prOnly("pr:msazure:80", { org: "MSAzure", project: "P", repoId: "r", id: 80 })]), ["need:teams:7"], "the PR's to-do from the PR list takes its ask out");
+    assert.deepEqual(shown([prOnly("need:teams:99", { org: "msazure", project: "P", repoId: "r", id: 70 })]), ["need:teams:8"], "so does an earlier ask's to-do about the same PR");
+    assert.deepEqual(shown([prOnly("pr:contoso:80", { org: "contoso", project: "P", repoId: "r", id: 80 })]), ["need:teams:8", "need:teams:7"], "another org's PR 80 isn't this one");
+    assert.deepEqual(shown([prOnly("pr:msazure:80", { org: "msazure", project: "P", repoId: "r", id: 80 }, true)]), ["need:teams:8", "need:teams:7"], "a done one doesn't");
+    assert.ok(m.takenNeedKeys(withTeams, [prOnly("pr:msazure:70", { org: "msazure", project: "P", repoId: "r", id: 70 })]).has("need:teams:7"), "the notices count it taken too");
 
     // ---- chats and email threads waiting on the user ----
     const need = (key, over = {}) => ({
@@ -718,6 +727,8 @@ assert.notEqual(
     const td = (key, done = false) => ({ id: Math.random(), text: "t", done, source: key ? { key, domainId: "", domainTitle: "", who: "" } : null });
     assert.deepEqual([...m.openTodoKeys([td("pr:msazure:1"), td("pr:msazure:2", true), td(null), td("need:s360:0123456789abcdef")])], ["pr:msazure:1", "need:s360:0123456789abcdef"], "open ones with a source");
     assert.equal(m.openTodoKeys(undefined).size, 0);
+    const fromAsk = { ...td("need:teams:7"), source: { key: "need:teams:7", domainId: "", domainTitle: "", who: "", pr: { org: "MSAzure", project: "One", repoId: "r", id: 2 } } };
+    assert.deepEqual([...m.openTodoKeys([fromAsk])], ["need:teams:7", "pr:msazure:2"], "a Teams ask's to-do is its PR's one to-do too");
 
     // An S360 item from the list is the same to-do as from Needs you.
     const item = {
@@ -761,6 +772,7 @@ assert.notEqual(
     assert.deepEqual(m.prTodoTargets(b, [a, b, c], true, [td("pr:msazure:3"), td("pr:msazure:1", true)]), { picked: [a, b], already: 1, total: 3 }, "open to-dos are left out; done ones aren't");
     assert.deepEqual(m.prTodoTargets(a, [a, p(1)], true, []), { picked: [a], already: 0, total: 1 }, "one to-do a PR");
     assert.deepEqual(m.prTodoTargets(a, [a], true, [td("pr:msazure:1")]), { picked: [], already: 1, total: 1 });
+    assert.deepEqual(m.prTodoTargets(b, [a, b], true, [fromAsk]), { picked: [a], already: 1, total: 2 }, "a PR with a Teams ask's to-do has its one");
 }
 
 console.log("jarvis-model harness: ok");

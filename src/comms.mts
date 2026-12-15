@@ -10,7 +10,8 @@
 // with no tools (comms-chats.mts) for the Communication tab.
 //
 // With Copilot reviews of asked PRs on, the scan also starts a Copilot review of each PR
-// asked of the user, once per push (reviewAsks).
+// asked of the user, once per push (reviewAsks). With to-dos for asked PRs on, each ask
+// becomes a to-do, one a PR (todoAsks); checking it off answers the ask.
 //
 // An ask closes by itself when the user voted or commented on the PR, the PR closed,
 // the user answered in that 1:1 chat, or a week went by; or when the user dismisses it.
@@ -23,7 +24,7 @@ import { getMe, getPrThreads, getPullRequestById, type Pr } from "./ado.mjs";
 import { readConfig } from "./config.mjs";
 import { jarvisDb, JarvisError } from "./jarvis-store.mjs";
 import { snapshotOf } from "./jarvis-prs.mjs";
-import { addTodo, type Todo } from "./jarvis-notes.mjs";
+import { addTodo, openTodoForPr, whenCheckedOff, type Todo } from "./jarvis-notes.mjs";
 import { McpError, openMcp, type McpClient } from "./mcp-stdio.mjs";
 import { agencyExePath } from "./copilot-runtime.mjs";
 import { meFrom, scanTeams, TEAMS_LIMITS, type AskAudience, type ChatKind, type ChatLine, type SeenAsk, type TeamsMe, type TeamsScan } from "./comms-teams.mjs";
@@ -136,6 +137,15 @@ export interface ReviewsInfo {
     error: string | null;
 }
 
+/** What the last pass of to-dos for asked PRs did: the asks it made a to-do of. */
+export interface AskTodosInfo {
+    at: string;
+    added: number;
+    /** The PRs it added a to-do for. */
+    prs: number[];
+    error: string | null;
+}
+
 export interface CommsScanInfo {
     at: string;
     ok: boolean;
@@ -161,6 +171,7 @@ export interface CommsStatus {
     chats: { enabled: boolean; last: ChatsInfo | null };
     mail: { enabled: boolean; last: MailScanInfo | null; summaries: ChatsInfo | null };
     reviews: { enabled: boolean; last: ReviewsInfo | null };
+    todos: { enabled: boolean; last: AskTodosInfo | null };
 }
 
 /** What the last read of the inbox did. */
@@ -381,7 +392,8 @@ async function db() {
                 review_at    TEXT,
                 review_run   TEXT,
                 review_tries INTEGER NOT NULL DEFAULT 0,
-                review_error TEXT
+                review_error TEXT,
+                todo_at      TEXT
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_comms_asks_open ON comms_asks(org, pr_id) WHERE state = 'open';
             CREATE TABLE IF NOT EXISTS comms_cursors (key TEXT PRIMARY KEY, at TEXT NOT NULL);
@@ -480,7 +492,7 @@ async function db() {
         `);
         const lineCols = d.prepare("PRAGMA table_info(comms_chat_lines)").all() as Array<{ name: string }>;
         if (!lineCols.some((c) => c.name === "tries")) d.exec("ALTER TABLE comms_chat_lines ADD COLUMN tries INTEGER NOT NULL DEFAULT 0");
-        // The PR's head commit, and the Copilot review started for the ask (reviewAsks).
+        // The PR's head commit, the Copilot review started for the ask (reviewAsks), and when it became a to-do (todoAsks).
         const askCols = new Set((d.prepare("PRAGMA table_info(comms_asks)").all() as Array<{ name: string }>).map((c) => c.name));
         const added: Array<[string, string]> = [
             ["head", "TEXT NOT NULL DEFAULT ''"],
@@ -489,6 +501,7 @@ async function db() {
             ["review_run", "TEXT"],
             ["review_tries", "INTEGER NOT NULL DEFAULT 0"],
             ["review_error", "TEXT"],
+            ["todo_at", "TEXT"],
         ];
         for (const [name, type] of added) if (!askCols.has(name)) d.exec(`ALTER TABLE comms_asks ADD COLUMN ${name} ${type}`);
     });
@@ -846,6 +859,108 @@ async function reviewAsks(): Promise<void> {
     await writeState("reviews.last", info);
     if (info.started) console.log(`[comms] reviews: started ${info.started} (PR ${info.prs.join(", ")})`);
 }
+
+// ---- to-dos for asked PRs -------------------------------------------------------------
+//
+// With the setting on, each PR asked of the user becomes a to-do, the one Needs you's To-do makes
+// of the ask, signed Devis, once ADO has filled the ask in (so the user's own, closed and approved
+// PRs have closed first). One a PR: a PR already in the to-dos, made from the PR list, from the ask,
+// or typed with the PR in its words, gets none. Once an ask: a to-do checked off or deleted comes
+// back only when someone asks again. Checking the to-do off answers the ask, so it doesn't come back
+// under Needs you; deleting it puts the ask back there (To-do's Undo does that).
+
+const askersLine = (askers: ReadonlyArray<CommsAsker>): string => {
+    const names = [...new Set(askers.map((a) => a.name))];
+    if (names.length <= 1) return names[0] || "Someone";
+    if (names.length === 2) return `${names[0]} and ${names[1]}`;
+    return `${names[0]} and ${names.length - 1} others`;
+};
+
+const clip = (text: string, max: number): string => {
+    const t = text.replace(/\s+/g, " ").trim();
+    return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+};
+
+/** The to-do an ask becomes, worded as Needs you's To-do words it (needTodo in jarvisModel.ts), with its PR. */
+function askTodo(ask: CommsAsk, org: string): { text: string; source: Record<string, unknown> } {
+    const pr = `PR ${ask.prId}${ask.title ? `: ${clip(ask.title, 140)}` : ""}`;
+    const who = askersLine(ask.askers);
+    const link = ask.askers[0]?.link;
+    return {
+        text: `Review ${pr} (${who} asked)`,
+        source: {
+            key: `need:teams:${ask.id}`,
+            domainTitle: pr,
+            who: `${who} in Teams`,
+            ...(link ? { link } : {}),
+            pr: { org, project: ask.project, repoId: ask.repoId, id: ask.prId },
+        },
+    };
+}
+
+async function todoAsks(): Promise<void> {
+    if (!(await commsEnabled("teams")) || !(await commsEnabled("todos"))) return;
+    const d = await db();
+    // The PR's to-do keeps the org as configured; asks keep it in lower case.
+    const spelling = new Map((await runtime.orgs().catch(() => [] as string[])).map((o) => [o.toLowerCase(), o]));
+    const info: AskTodosInfo = { at: iso(), added: 0, prs: [], error: null };
+    const made = d.prepare("UPDATE comms_asks SET todo_at = ? WHERE id = ?");
+    for (const ask of await openAsks()) {
+        const row = d.prepare("SELECT head, todo_at FROM comms_asks WHERE id = ?").get(ask.id) as { head: string; todo_at: string | null } | undefined;
+        // Not filled in from ADO yet, or made a to-do since the newest ask.
+        if (!row?.head || !ask.repoId || !ask.project || time(row.todo_at) >= lastAsked(ask)) continue;
+        const org = spelling.get(ask.org) || ask.org;
+        if (await openTodoForPr({ org, id: ask.prId }, true)) {
+            made.run(iso(), ask.id);
+            continue;
+        }
+        const { text, source } = askTodo(ask, org);
+        try {
+            await addTodo(text, "Devis", source);
+        } catch (error) {
+            // The to-dos are full, or the ask won't make one: the rest wait for the next scan.
+            info.error = ((error as Error).message || String(error)).slice(0, 300);
+            break;
+        }
+        made.run(iso(), ask.id);
+        info.added++;
+        info.prs.push(ask.prId);
+    }
+    if (!info.added && !info.error) return;
+    await writeState("todos.last", info);
+    if (info.added) console.log(`[comms] to-dos: added ${info.added} (PR ${info.prs.join(", ")})`);
+    if (info.error) console.warn(`[comms] to-dos: ${info.error}`);
+}
+
+/** The user made a to-do of a Teams ask (Needs you's To-do): the pass doesn't make another of it, even once it's undone. */
+export async function askTodoMade(sourceKey: string): Promise<void> {
+    const m = /^need:teams:(\d+)$/.exec(sourceKey);
+    if (m) (await db()).prepare("UPDATE comms_asks SET todo_at = ? WHERE id = ?").run(iso(), Number(m[1]));
+}
+
+/**
+ * A to-do was checked off by hand: when it stood for a Teams ask, or for a PR with an open ask, the
+ * ask is answered, so it doesn't come back under Needs you. Returns how many asks closed.
+ */
+export async function closeAsksForTodo(todo: Pick<Todo, "source">): Promise<number> {
+    const source = todo.source;
+    if (!source) return 0;
+    const note = "you checked off its to-do";
+    let closed = 0;
+    const m = /^need:teams:(\d+)$/.exec(source.key);
+    if (m) {
+        const id = Number(m[1]);
+        const row = (await db()).prepare("SELECT state FROM comms_asks WHERE id = ?").get(id) as { state: string } | undefined;
+        if (row?.state === "open") {
+            await closeAsk(id, "done", note);
+            closed++;
+        }
+    }
+    if (source.pr) closed += await answerAsks([{ org: source.pr.org, prId: source.pr.id }], note);
+    return closed;
+}
+
+whenCheckedOff((todo) => closeAsksForTodo(todo));
 
 /** Closed asks past keeping, cursors of chats not read in as long, and meetings older than two weeks. */
 export async function pruneComms(now = runtime.now()): Promise<number> {
@@ -1537,7 +1652,7 @@ export async function commsEnabled(source: CommsSource = "teams"): Promise<boole
     return true;
 }
 
-export type CommsSource = "teams" | "meetings" | "chats" | "mail" | "reviews";
+export type CommsSource = "teams" | "meetings" | "chats" | "mail" | "reviews" | "todos";
 
 async function whoAmI(): Promise<TeamsMe> {
     const cached = await readState<{ me: TeamsMe; at: number } | null>("teams.me", null);
@@ -1850,6 +1965,7 @@ export function scanComms(which: "all" | "due" = "all"): Promise<CommsScanInfo |
         }
         await settleAsks().catch((error: Error) => console.warn(`[comms] closing asks: ${error.message}`));
         await reviewAsks().catch((error: Error) => console.warn(`[comms] reviews: ${error.message}`));
+        await todoAsks().catch((error: Error) => console.warn(`[comms] to-dos: ${error.message}`));
         runner.due.settle = (await openAsks()).length ? runtime.now() + COMMS_LIMITS.everyMs : null;
         scheduleNext();
         return info;
@@ -1874,21 +1990,27 @@ export async function commsStatus(): Promise<CommsStatus> {
             summaries: await readState<ChatsInfo | null>("mail.summaries", null),
         },
         reviews: { enabled: await commsEnabled("reviews"), last: await readState<ReviewsInfo | null>("reviews.last", null) },
+        todos: { enabled: await commsEnabled("todos"), last: await readState<AskTodosInfo | null>("todos.last", null) },
     };
 }
 
 /**
- * Turn PR asks from Teams chats, meeting recaps, chat summaries, email, or Copilot reviews of asked
- * PRs on or off. On scans at once (reviews: only the asks from then on are reviewed, so no scan);
+ * Turn PR asks from Teams chats, meeting recaps, chat summaries, email, Copilot reviews of asked
+ * PRs, or to-dos for them, on or off. On scans at once (reviews: only the asks from then on are
+ * reviewed, so no scan; to-dos: the open asks become to-dos at once, which needs no scan);
  * off keeps what was found (asks close as before; meetings and summaries stay their two weeks),
  * but with summaries off, the text of messages still waiting for one goes at once.
  */
 export async function setCommsEnabled(on: unknown, source: unknown = "teams"): Promise<CommsStatus> {
     if (typeof on !== "boolean") throw new JarvisError("Say whether to read Teams.");
-    if (source !== "teams" && source !== "meetings" && source !== "chats" && source !== "mail" && source !== "reviews") throw new JarvisError("Unknown source.");
+    if (source !== "teams" && source !== "meetings" && source !== "chats" && source !== "mail" && source !== "reviews" && source !== "todos") throw new JarvisError("Unknown source.");
     await writeState(`${source}.enabled`, on);
     if (source === "reviews") {
         if (on) await writeState("reviews.since", iso());
+        return commsStatus();
+    }
+    if (source === "todos") {
+        if (on) await todoAsks().catch((error: Error) => console.warn(`[comms] to-dos: ${error.message}`));
         return commsStatus();
     }
     if (!(await commsEnabled("chats"))) await dropWaiting(CHATS);

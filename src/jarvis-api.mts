@@ -76,6 +76,7 @@ import { needKeys } from "./jarvis-needs.mjs";
 import { openFolder, revealFile } from "./open-folder.mjs";
 import {
     addMeetingTodo,
+    askTodoMade,
     chatsDigest,
     commsNeeds,
     commsStatus,
@@ -298,6 +299,9 @@ export async function handleJarvisApi(req: IncomingMessage, res: ServerResponse,
         if (p === "/api/jarvis/todos" && post) {
             const b = await readBody(req);
             const todo = await addTodo(b?.text, "you", b?.source, { parentId: b?.parentId, due: b?.due });
+            // A Teams ask made a to-do by hand isn't made one again by the scan, even once it's undone.
+            const key = typeof b?.source?.key === "string" ? b.source.key : "";
+            if (key.startsWith("need:teams:")) await askTodoMade(key).catch((error: Error) => console.warn(`[comms] to-do of ${key}: ${error.message}`));
             return sendJson(res, 200, { todo, todos: await listTodos() });
         }
         if (p === "/api/jarvis/todos/update" && post) {

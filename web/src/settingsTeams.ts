@@ -36,6 +36,15 @@ interface CommsStatus {
   chats?: { enabled: boolean; last: ChatsInfo | null };
   mail?: { enabled: boolean; last: MailScanInfo | null; summaries: ChatsInfo | null };
   reviews?: { enabled: boolean; last: ReviewsInfo | null };
+  todos?: { enabled: boolean; last: AskTodosInfo | null };
+}
+
+/** What the last pass of to-dos for asked PRs did (comms.mts). */
+interface AskTodosInfo {
+  at: string;
+  added: number;
+  prs: number[];
+  error: string | null;
 }
 
 /** What the last pass of Copilot reviews of asked PRs did (comms.mts). */
@@ -142,11 +151,24 @@ export function reviewsLine(s: CommsStatus | null): string {
   return `Last ${clock(last.at)}: ${started}${failed}.`;
 }
 
+/** What the to-dos for asked PRs did last, in a line. */
+export function todosLine(s: CommsStatus | null): string {
+  const t = s?.todos;
+  if (!s || !t) return "Couldn't read what the last scan found.";
+  if (!t.enabled) return "Off. Turn it on and each PR people ask you to review in Teams becomes a to-do.";
+  if (!s.enabled) return "Waiting on PR review asks from chats, which are off.";
+  const last = t.last;
+  if (!last) return "Each PR asked of you becomes a to-do, one a PR. None added yet.";
+  const prs = last.prs.length ? ` (PR ${last.prs.join(", ")})` : "";
+  const added = last.added ? `added ${last.added} to-do${last.added === 1 ? "" : "s"}${prs}` : "added none";
+  return `Last ${clock(last.at)}: ${added}.${last.error ? ` ${last.error}` : ""}`;
+}
+
 export function teamsCard(card: CardFactory): HTMLElement {
   const node = card(
     "chat",
     "Teams and email",
-    `Finds pull requests people ask you to review in your Teams chats (1:1s, and group chats that ask the room) and shows them ${asksWhere()}; with Copilot reviews on, it starts a Copilot review of each, once per push. Sums up each Teams chat that moved, and each email thread people sent you (from Focused; not notifications or newsletters), in the Communication tab: a small model with no tools writes the line. Shows your Teams meetings in the Meetings tab, each with the recap Teams' Copilot wrote. Reads only what's new, every 30 minutes while the app runs. It never sends anything or marks anything read.`,
+    `Finds pull requests people ask you to review in your Teams chats (1:1s, and group chats that ask the room) and shows them ${asksWhere()}; with Copilot reviews on, it starts a Copilot review of each, once per push, and with to-dos on, each becomes a to-do, one a PR, that answers the ask once you check it off. Sums up each Teams chat that moved, and each email thread people sent you (from Focused; not notifications or newsletters), in the Communication tab: a small model with no tools writes the line. Shows your Teams meetings in the Meetings tab, each with the recap Teams' Copilot wrote. Reads only what's new, every 30 minutes while the app runs. It never sends anything or marks anything read.`,
     "settingsTeams",
     true
   );
@@ -160,6 +182,10 @@ export function teamsCard(card: CardFactory): HTMLElement {
     <div class="teams-row">
       <label class="teams-switch"><input type="checkbox" role="switch" class="param-switch" data-source="reviews" disabled><span>Copilot reviews of asked PRs</span></label>
       <p class="teams-line" data-line="reviews" role="status">Checking…</p>
+    </div>
+    <div class="teams-row">
+      <label class="teams-switch"><input type="checkbox" role="switch" class="param-switch" data-source="todos" disabled><span>To-dos for asked PRs</span></label>
+      <p class="teams-line" data-line="todos" role="status">Checking…</p>
     </div>
     <div class="teams-row">
       <label class="teams-switch"><input type="checkbox" role="switch" class="param-switch" data-source="chats" disabled><span>Chat summaries</span></label>
@@ -179,6 +205,7 @@ export function teamsCard(card: CardFactory): HTMLElement {
   const lines = {
     teams: control.querySelector<HTMLElement>("[data-line='teams']")!,
     reviews: control.querySelector<HTMLElement>("[data-line='reviews']")!,
+    todos: control.querySelector<HTMLElement>("[data-line='todos']")!,
     meetings: control.querySelector<HTMLElement>("[data-line='meetings']")!,
     chats: control.querySelector<HTMLElement>("[data-line='chats']")!,
     mail: control.querySelector<HTMLElement>("[data-line='mail']")!,
@@ -194,12 +221,14 @@ export function teamsCard(card: CardFactory): HTMLElement {
         : src === "chats" ? !!s?.chats?.enabled
         : src === "mail" ? !!s?.mail?.enabled
         : src === "reviews" ? !!s?.reviews?.enabled
+        : src === "todos" ? !!s?.todos?.enabled
         : !!s?.enabled;
     }
     scan.disabled = !s || (!s.enabled && !s.meetings?.enabled && !s.chats?.enabled && !s.mail?.enabled) || s.scanning;
     scan.setAttribute("aria-busy", String(!!s?.scanning));
     lines.teams.textContent = scanLine(s, open);
     lines.reviews.textContent = reviewsLine(s);
+    lines.todos.textContent = todosLine(s);
     lines.meetings.textContent = meetingsLine(s);
     lines.chats.textContent = chatsLine(s);
     lines.mail.textContent = mailLine(s);

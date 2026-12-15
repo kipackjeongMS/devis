@@ -1,8 +1,8 @@
 // The comms bridge: Teams rules (who asks the user to review a PR, and how directly), the
 // collector over a fake Teams MCP server (cursors, budget, paging, throttling), the asks it
 // keeps and how they close (vote, PR closed, a reply in the 1:1, a week, dismissed), the Copilot
-// reviews it starts of asked PRs, the schedule, the stdio MCP client against a real child process,
-// and Needs you's keys.
+// reviews it starts of asked PRs, the to-dos it makes of them, the schedule, the stdio MCP client
+// against a real child process, and Needs you's keys.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -245,6 +245,8 @@ comms.setCommsRuntime(runtime);
 await comms.setCommsEnabled(false, "meetings");
 await comms.setCommsEnabled(false, "chats");
 await comms.setCommsEnabled(false, "mail");
+// Nor do they make to-dos of the asks; the to-dos test turns that on.
+await comms.setCommsEnabled(false, "todos");
 
 const seen = (prId, over = {}) => ({
     ref: { org: "msazure", project: "Azure AppConfig", repo: "AppConfig-Service", prId },
@@ -605,6 +607,122 @@ await test("Copilot reviews each PR asked of the user since the setting went on,
         delete runtime.lastReview;
         rmSync(join(root, "config.json"), { force: true });
     }
+});
+
+await test("each PR asked of the user becomes one to-do, once ADO filled the ask in; checking it off answers the ask, deleting it doesn't", async () => {
+    const repository = { id: "r-1", name: "AppConfig-Service", project: { name: "Azure AppConfig", id: "p" } };
+    const pull = (id) => ({ pullRequestId: id, title: `PR ${id} title`, status: "active", createdBy: { id: "x" }, reviewers: [], repository, lastMergeSourceCommit: { commitId: `c-${id}` } });
+    const at = () => new Date(clock).toISOString();
+    teamsServer = () => fakeTeams({ chats: [], messages: {} }).client;
+    const scan = async () => {
+        clock += comms.COMMS_LIMITS.checkPrMs;
+        await comms.scanComms();
+    };
+    const ask = async (prId) => (await comms.openAsks()).find((a) => a.prId === prId);
+    const asked = (prId, n, over = {}) => comms.recordAsks([seen(prId, { at: at(), messageId: `m-${prId}-t${n}`, ...over })], ["msazure"]);
+    const filled = (prId) => prs.set(`msazure|${prId}`, pull(prId));
+    const about = async (prId) => (await notes.listTodos()).filter((t) => !t.done && (t.source?.pr?.id === prId || new RegExp(`PR #?${prId}\\b`).test(t.text)));
+    const had = new Set((await notes.listTodos()).map((t) => t.id));
+    const prSource = (prId) => ({ key: `pr:msazure:${prId}`, domainTitle: `PR ${prId}`, who: "Dana's PR", pr: { org: "MSAzure", project: "Azure AppConfig", repoId: "r-1", id: prId } });
+    try {
+        const on = await comms.setCommsEnabled(true, "todos");
+        assert.deepEqual([on.todos.enabled, on.todos.last], [true, null]);
+
+        clock += 60_000;
+        await asked(900, 1);
+        await scan();
+        assert.deepEqual(await about(900), [], "not filled in from ADO yet");
+        filled(900);
+        await scan();
+        const [made] = await about(900);
+        const a900 = await ask(900);
+        assert.equal(made.text, "Review PR 900: PR 900 title (Dana Lee asked)", "worded as Needs you's To-do words it");
+        assert.equal(made.author, "Devis");
+        assert.equal(made.source.key, `need:teams:${a900.id}`, "the ask's own Needs you key, so Needs you hides it");
+        assert.deepEqual(made.source.pr, { org: "MSAzure", project: "Azure AppConfig", repoId: "r-1", id: 900 }, "the org as configured: its chip opens the PR");
+        assert.equal(made.source.link, a900.askers[0].link, "and it links to the message that asked");
+        assert.equal(made.source.who, "Dana Lee in Teams");
+        const { todos: status } = await comms.commsStatus();
+        assert.deepEqual([status.last.added, status.last.prs, status.last.error], [1, [900], null]);
+        await scan();
+        assert.equal((await about(900)).length, 1, "scanned again: not added twice");
+        const viaList = await notes.addTodo("Review PR 900: PR 900 title", "you", prSource(900));
+        assert.equal(viaList.id, made.id, "the PR list's Add to to-dos gives back the ask's to-do: one a PR");
+
+        // One a PR, however the PR's to-do was made.
+        const listed = await notes.addTodo("Review PR 901: PR 901 title", "you", prSource(901));
+        clock += 60_000;
+        await asked(901, 1);
+        filled(901);
+        await notes.addTodo("Look at PR #902 before standup", "you");
+        await asked(902, 1);
+        filled(902);
+        await scan();
+        assert.deepEqual((await about(901)).map((t) => t.id), [listed.id], "made from the PR list");
+        assert.equal((await about(902)).length, 1, "typed with the PR in its words");
+        assert.ok(await ask(901) && (await ask(902)), "the asks stay open");
+        const a901 = await ask(901);
+        const viaButton = await notes.addTodo("Review PR 901 (Dana Lee asked)", "you", { key: `need:teams:${a901.id}`, domainTitle: "PR 901", who: "Dana Lee in Teams", pr: { org: "msazure", project: "Azure AppConfig", repoId: "r-1", id: 901 } });
+        assert.equal(viaButton.id, listed.id, "Needs you's To-do gives back the PR's to-do too");
+
+        // Needs you's To-do, before the scan: the scan makes none, then or after an Undo.
+        clock += 60_000;
+        await asked(903, 1);
+        const a903 = await ask(903);
+        const byHand = await notes.addTodo("Review PR 903 (Dana Lee asked)", "you", { key: `need:teams:${a903.id}`, domainTitle: "PR 903", who: "Dana Lee in Teams" });
+        await comms.askTodoMade(`need:teams:${a903.id}`);
+        filled(903);
+        await scan();
+        assert.deepEqual((await about(903)).map((t) => t.id), [byHand.id]);
+        await notes.deleteTodo(byHand.id);
+        await scan();
+        assert.deepEqual(await about(903), [], "undone: it's back under Needs you, not made again");
+        assert.ok(await ask(903), "deleting the to-do doesn't answer the ask");
+
+        // Deleted, an ask's to-do comes back only when someone asks again.
+        await notes.deleteTodo(made.id);
+        await scan();
+        assert.deepEqual(await about(900), []);
+        assert.ok(await ask(900));
+        clock += 60_000;
+        await asked(900, 2, { fromId: "lee", fromName: "Lee" });
+        await scan();
+        const [again] = await about(900);
+        assert.ok(again && again.id !== made.id, "asked again: a new to-do");
+        assert.equal(again.text, "Review PR 900: PR 900 title (Lee and Dana Lee asked)");
+
+        // Checked off by hand, by the ask's key or the PR's, the to-do answers the ask.
+        await notes.updateTodo(again.id, { done: true });
+        assert.equal(await ask(900), undefined, "its ask is answered");
+        await notes.updateTodo(listed.id, { done: true });
+        assert.equal(await ask(901), undefined, "the PR list's to-do answers the ask about its PR");
+        await scan();
+        assert.deepEqual([await about(900), await about(901)], [[], []], "and neither comes back");
+
+        // Off, or with PR asks off, none are made; turned on, the open asks become to-dos at once.
+        await comms.setCommsEnabled(false, "todos");
+        clock += 60_000;
+        await asked(904, 1);
+        filled(904);
+        await scan();
+        assert.deepEqual(await about(904), [], "off");
+        await comms.setCommsEnabled(true, "todos");
+        assert.equal((await about(904)).length, 1, "on: at once, without a scan");
+        await comms.setCommsEnabled(false);
+        clock += 60_000;
+        await asked(905, 1);
+        filled(905);
+        await scan();
+        assert.deepEqual(await about(905), [], "PR review asks off");
+        await comms.setCommsEnabled(true);
+        await scan();
+        assert.equal((await about(905)).length, 1, "back on");
+    } finally {
+        await comms.setCommsEnabled(false, "todos");
+        for (const a of await comms.openAsks()) await comms.dismissAsk(a.id);
+        for (const t of await notes.listTodos()) if (!had.has(t.id) && t.parentId == null) await notes.deleteTodo(t.id);
+    }
+    assert.deepEqual(await openIds(), []);
 });
 
 await test("closed asks and old cursors are pruned after two weeks", async () => {

@@ -127,17 +127,21 @@ function adoPrLink(link: unknown, pr: TodoPr): string {
     return "";
 }
 
-/** A PR to-do's PR, if it's whole and is the one its key names; otherwise null. */
-function cleanPr(value: unknown, key: string): TodoPr | null {
+/** A to-do's PR, if it's whole and, for a PR's own to-do (`key`), the one its key names; otherwise null. */
+function cleanPr(value: unknown, key?: string): TodoPr | null {
     if (!value || typeof value !== "object") return null;
     const v = value as Partial<Record<keyof TodoPr, unknown>>;
     const org = typeof v.org === "string" ? v.org.trim() : "";
     const id = Number(v.id);
     const project = clipField(v.project);
     const repoId = typeof v.repoId === "string" && /^[\w.-]{1,100}$/.test(v.repoId) ? v.repoId : "";
-    if (!org || !project || !repoId || !Number.isInteger(id) || id <= 0 || prTodoKey(org, id) !== key) return null;
+    if (!org || !/^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(org) || !project || !repoId || !Number.isInteger(id) || id <= 0) return null;
+    if (key !== undefined && prTodoKey(org, id) !== key) return null;
     return { org, project, repoId, id };
 }
+
+/** A Teams ask (need:teams:…) is about a PR, and its to-do can carry it, to open the PR and keep one to-do a PR. */
+const ASK_KEY = /^need:teams:/;
 
 function parseSource(r: Row): TodoSource | null {
     if (typeof r.source_key !== "string" || !r.source_key) return null;
@@ -151,7 +155,8 @@ function parseSource(r: Row): TodoSource | null {
             return { ...base, ...(link ? { link } : {}), ...(pr ? { pr } : {}) };
         }
         const link = askLink(s.link);
-        return { ...base, ...(link ? { link } : {}) };
+        const pr = ASK_KEY.test(key) ? cleanPr(s.pr) : null;
+        return { ...base, ...(link ? { link } : {}), ...(pr ? { pr } : {}) };
     } catch {
         return { key, domainId: "", domainTitle: "", who: "" };
     }
@@ -177,7 +182,7 @@ const clipField = (value: unknown, max = 200): string => (typeof value === "stri
 
 /**
  * A Needs you item, as a request names it: its key must be one Needs you gives, and its domain a real
- * id. A Teams ask has no domain; it can name the message in Teams instead. A chat or email thread
+ * id. A Teams ask has no domain; it can name the message in Teams instead, and the PR it's about. A chat or email thread
  * waiting on the user names the chat in Teams or the email in Outlook; a meeting's action item
  * (meet:…) the meeting's chat; an S360 item the item in the S360 portal. A PR (pr:…) isn't a Needs you
  * item: it names the PR, which must be the one its key names, and its page in Azure DevOps.
@@ -195,7 +200,8 @@ function cleanSource(value: unknown): TodoSource | null {
     if (!NEED_KEY.test(key) && !MEET_KEY.test(key)) throw new JarvisError("That isn't a Needs you item.");
     if (key.startsWith("need:teams:") || key.startsWith("need:chat:") || key.startsWith("meet:")) {
         const link = typeof s.link === "string" && TEAMS_LINK.test(s.link) ? s.link : "";
-        return { key, domainId: "", domainTitle: clipField(s.domainTitle), who: clipField(s.who, 80), ...(link ? { link } : {}) };
+        const pr = ASK_KEY.test(key) ? cleanPr(s.pr) : null;
+        return { key, domainId: "", domainTitle: clipField(s.domainTitle), who: clipField(s.who, 80), ...(link ? { link } : {}), ...(pr ? { pr } : {}) };
     }
     if (key.startsWith("need:mail:")) {
         const link = openableOutlookLink(s.link);
@@ -373,7 +379,9 @@ async function getTodo(id: number): Promise<Todo> {
 
 /**
  * Add a to-do at the end of the open list, or a subtask at the end of `parentId`'s. One made from a
- * Needs you item or a PR (`source`) is added once: while it's open, adding the same item again gives it back.
+ * Needs you item or a PR (`source`) is added once: while it's open, adding the same item again gives
+ * it back. One a PR: a to-do about a PR (from the PR list, or a Teams ask about it) gives back the
+ * open to-do about that PR, however it was made.
  */
 export async function addTodo(
     text: unknown,
@@ -393,6 +401,8 @@ export async function addTodo(
     if (source) {
         const open = db.prepare("SELECT id FROM jarvis_todos WHERE source_key = ? AND done = 0 ORDER BY id LIMIT 1").get(source.key) as { id: number } | undefined;
         if (open) return getTodo(Number(open.id));
+        const same = source.pr ? prTodoIn(db, source.pr, false) : null;
+        if (same) return same;
     }
     const { open } = db.prepare("SELECT count(*) AS open FROM jarvis_todos WHERE done = 0").get() as { open: number };
     if (open >= NOTES_LIMITS.openTodos) throw new JarvisError(`That's ${NOTES_LIMITS.openTodos} open to-dos. Check some off first.`);
@@ -421,6 +431,36 @@ export async function addTodo(
             due,
         );
     return getTodo(Number(info.lastInsertRowid));
+}
+
+/**
+ * The open to-do about a PR: one that remembers it (made from the PR list, or from a Teams ask about
+ * it), or, with `byWords`, one whose words name it ("Review PR 123", "PR #123", a link to it), as
+ * the Lead or the user might have typed it. Subtasks count.
+ */
+export async function openTodoForPr(pr: { org: string; id: number }, byWords = false): Promise<Todo | null> {
+    return prTodoIn(await jarvisDb(), pr, byWords);
+}
+
+function prTodoIn(db: Db, pr: { org: string; id: number }, byWords: boolean): Todo | null {
+    const org = pr.org.toLowerCase();
+    const key = prTodoKey(org, pr.id);
+    const named = new RegExp(String.raw`\bPR\s*#?${pr.id}\b|pullrequest\/${pr.id}\b`, "i");
+    let worded: Row | null = null;
+    for (const r of db.prepare("SELECT * FROM jarvis_todos WHERE done = 0 ORDER BY id").all() as Row[]) {
+        const source = parseSource(r);
+        if (source?.key === key || (source?.pr && source.pr.org.toLowerCase() === org && source.pr.id === pr.id)) return toTodo(r);
+        // One about another PR isn't about this one, whatever its words say.
+        if (source?.pr || (source && PR_KEY.test(source.key))) continue;
+        if (byWords && !worded && named.test(String(r.text))) worded = r;
+    }
+    return worded ? toTodo(worded) : null;
+}
+
+/** Told of each to-do checked off by hand, by the user or the Lead (comms.mts closes the Teams ask it stood for). */
+let checkedOff: ((todo: Todo) => Promise<unknown> | unknown) | null = null;
+export function whenCheckedOff(fn: ((todo: Todo) => Promise<unknown> | unknown) | null): void {
+    checkedOff = fn;
 }
 
 /**
@@ -506,6 +546,7 @@ export async function updateTodo(
     const isRoot = parentOf(db, row) == null;
     if (priority !== undefined && priority !== 0 && !isRoot) throw new JarvisError("Only top-level to-dos have a priority.");
     const at = now();
+    const wasDone = Number(row.done) === 1;
     inTransaction(db, () => {
         if (text !== undefined) db.prepare("UPDATE jarvis_todos SET text = ?, updated_at = ? WHERE id = ?").run(text, at, id);
         if (due !== undefined) db.prepare("UPDATE jarvis_todos SET due = ?, updated_at = ? WHERE id = ?").run(due, at, id);
@@ -513,7 +554,6 @@ export async function updateTodo(
             // A new priority puts it at the end of that priority's to-dos.
             db.prepare("UPDATE jarvis_todos SET priority = ?, position = ?, updated_at = ? WHERE id = ?").run(priority, nextPosition(db), at, id);
         }
-        const wasDone = Number(row.done) === 1;
         if (typeof change.done !== "boolean" || change.done === wasDone) return;
         // Checked off or reopened by hand, a to-do from Needs you is the user's to keep: it never ticks itself after.
         if (row.source_key) db.prepare("UPDATE jarvis_todos SET source_settled = 1 WHERE id = ?").run(id);
@@ -538,7 +578,14 @@ export async function updateTodo(
             if (upRow.source_key) db.prepare("UPDATE jarvis_todos SET source_settled = 1 WHERE id = ?").run(up);
         });
     });
-    return getTodo(id);
+    const todo = await getTodo(id);
+    if (change.done === true && !wasDone && todo.source && checkedOff) {
+        // What's told of it can fail on its own; the to-do is checked off either way.
+        await Promise.resolve()
+            .then(() => checkedOff?.(todo))
+            .catch((error: Error) => console.warn(`[notes] after checking off to-do ${id}: ${error?.message || error}`));
+    }
+    return todo;
 }
 
 /** Delete a to-do and everything under it. */

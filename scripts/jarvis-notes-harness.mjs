@@ -221,6 +221,49 @@ try {
         for (const t of await notes.listTodos()) if (t.source?.key.startsWith("pr:") && t.parentId == null) await notes.deleteTodo(t.id);
     }
 
+    // ---- one to-do a PR, from a Teams ask or the PR list; told of a check-off ----
+    {
+        const pr = { org: "MSAzure", project: "One", repoId: "r-1", id: 4242 };
+        const link = "https://teams.microsoft.com/l/message/19%3Aaaa%40unq.gbl.spaces/1700000000000?context=%7B%7D";
+        const ask = (over = {}) => ({ key: "need:teams:7", domainTitle: "PR 4242", who: "Dana in Teams", link, pr, ...over });
+        const fromAsk = await notes.addTodo("Review PR 4242 (Dana asked)", "Devis", ask());
+        assert.deepEqual(fromAsk.source.pr, pr, "a Teams ask's to-do keeps its PR");
+        assert.equal(fromAsk.source.link, link, "and the message's link");
+        assert.equal((await notes.addTodo("x", "you", ask({ pr: { ...pr, repoId: "../x" } }))).id, fromAsk.id, "the same ask: the same to-do");
+        const listed = await notes.addTodo("Review PR 4242", "you", { key: "pr:msazure:4242", domainTitle: "PR 4242", who: "Dana's PR", pr: { ...pr, org: "msazure" } });
+        assert.equal(listed.id, fromAsk.id, "the PR list gives back the ask's to-do: one a PR, whatever the org's case");
+        assert.equal((await notes.addTodo("x", "you", ask({ key: "need:teams:8" }))).id, fromAsk.id, "another ask about the PR too");
+        const badPr = await notes.addTodo("Review PR 4243", "you", ask({ key: "need:teams:9", pr: { ...pr, id: 4243, org: "../x" } }));
+        assert.equal(badPr.source.pr, undefined, "a PR that isn't whole is dropped");
+        assert.equal((await notes.openTodoForPr({ org: "msazure", id: 4242 })).id, fromAsk.id);
+        assert.equal(await notes.openTodoForPr({ org: "contoso", id: 4242 }), null, "another org's PR 4242 isn't this one");
+        assert.equal(await notes.openTodoForPr({ org: "msazure", id: 4243 }), null, "without its words, a to-do that names it isn't found");
+        assert.equal((await notes.openTodoForPr({ org: "msazure", id: 4243 }, true)).id, badPr.id, "with them, it is");
+        const typed = await notes.addTodo("Look at pullrequest/4244 and PR #4245");
+        assert.equal((await notes.openTodoForPr({ org: "msazure", id: 4245 }, true)).id, typed.id);
+        assert.equal((await notes.openTodoForPr({ org: "msazure", id: 4244 }, true)).id, typed.id, "a link to it counts");
+        assert.equal(await notes.openTodoForPr({ org: "msazure", id: 424 }, true), null, "PR 424 isn't PR 4245");
+        assert.equal(await notes.openTodoForPr({ org: "msazure", id: 4242 }, true).then((t) => t.id), fromAsk.id, "one that remembers the PR comes first");
+        await notes.addTodo("Review PR 4246 later", "you", { key: "pr:msazure:4247", domainTitle: "PR 4247", who: "x", pr: { ...pr, id: 4247 } });
+        assert.equal(await notes.openTodoForPr({ org: "msazure", id: 4246 }, true), null, "another PR's to-do isn't about this one, whatever its words");
+
+        const told = [];
+        notes.whenCheckedOff((t) => told.push(t.id));
+        await notes.updateTodo(typed.id, { done: true });
+        await notes.updateTodo(fromAsk.id, { text: "Review PR 4242 today" });
+        await notes.updateTodo(fromAsk.id, { done: true });
+        await notes.updateTodo(fromAsk.id, { done: true });
+        assert.deepEqual(told, [fromAsk.id], "told once, of a to-do made from something, when it's checked off");
+        notes.whenCheckedOff(() => {
+            throw new Error("boom");
+        });
+        await notes.updateTodo(badPr.id, { done: true });
+        assert.equal((await notes.listTodos()).find((t) => t.id === badPr.id).done, true, "what's told can fail; the to-do is checked off either way");
+        notes.whenCheckedOff(null);
+        assert.notEqual((await notes.addTodo("Review PR 4242 again", "you", ask())).id, fromAsk.id, "done: the PR can have a to-do again");
+        for (const t of await notes.listTodos()) if (t.parentId == null) await notes.deleteTodo(t.id);
+    }
+
     // ---- subtasks, due dates and priorities ----
     {
         for (const t of await notes.listTodos()) if (t.parentId == null) await notes.deleteTodo(t.id);

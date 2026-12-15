@@ -748,7 +748,9 @@ export function createTodoList(body: HTMLElement, host: TodoListHost): TodoList 
     if (src.pr) {
       const pr = src.pr;
       out.push({ label: "Open the PR", hint: `PR ${pr.id}`, icon: "pullRequest", run: () => openPrWindow(pr) });
-      if (link) out.push({ label: "Open in Azure DevOps", icon: "azureDevOps", run: () => void window.open(link, "_blank", "noopener") });
+      // A Teams ask's to-do links to the message that asked, not to the PR.
+      const teams = src.key.startsWith("need:teams:");
+      if (link) out.push({ label: teams ? "Open the message in Teams" : "Open in Azure DevOps", icon: teams ? "chat" : "azureDevOps", run: () => void window.open(link, "_blank", "noopener") });
     } else if (s360) {
       if (host.openS360) out.push({ label: "Show the S360 item", icon: "shield", run: () => host.openS360!(s360) });
       if (link) out.push({ label: "Open in S360", icon: "external", run: () => void window.open(link, "_blank", "noopener") });

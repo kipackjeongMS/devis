@@ -116,7 +116,9 @@ import {
   needTodo,
   oneLine,
   openTodoKeys,
+  takenNeedKeys,
   prTodo,
+  prTodoKey,
   prTodoTargets,
   s360Todo,
   commsNeedTitle,
@@ -1490,7 +1492,7 @@ function receiptHtml(r: { source: string; goneAt: number; outcome?: string; drop
 function trackThread(now: number): void {
   if (!data || loadError) return;
   const open = openNotices().map((n) => ({ source: n.source, at: n.at, label: noticeLabel(n) }));
-  const taken = new Set((data.todos || []).filter((t) => !t.done && t.source).map((t) => t.source!.key));
+  const taken = takenNeedKeys(needsItems(data.domains, teamsAsks(), commsNeedsNow(), s360NeedsNow()), data.todos);
   const comms = data.comms;
   const s360 = data.s360;
   const unsure = (source: string): boolean =>
@@ -2475,17 +2477,24 @@ async function needToTodo(button: HTMLElement): Promise<void> {
     domainId: null,
   };
   data.todos = [...(data.todos || []), placeholder];
+  const had = new Set((data.todos || []).map((t) => t.id));
   renderToday(true);
   const ok = await todoList.act("/api/jarvis/todos", { text, source: from }, () => {
     if (data?.todos) data.todos = data.todos.filter((t) => t !== placeholder);
   });
   renderDomains(true);
   if (!ok) return;
-  const added = data.todos?.find((t) => !t.done && t.source?.key === from.key);
+  const added = data.todos?.find((t) => !t.done && t.id > 0 && !had.has(t.id) && t.source?.key === from.key);
+  // The service hands back the PR's open to-do rather than a second one; that one isn't undone.
+  const kept = added
+    ? undefined
+    : from.pr
+      ? data.todos?.find((t) => !t.done && t.id > 0 && openTodoKeys([t]).has(prTodoKey(from.pr!)))
+      : data.todos?.find((t) => !t.done && t.id > 0 && t.source?.key === from.key);
   if (next) root!.querySelector<HTMLElement>(`:is(.nt, .need)[data-source="${CSS.escape(next)}"] [data-act='need-todo']`)?.focus({ preventScroll: true });
-  else if (added) todoList.focusTodo(added.id);
+  else if (added || kept) todoList.focusTodo((added || kept)!.id);
   toast(
-    "Moved to your to-dos",
+    added || !kept ? "Moved to your to-dos" : "It's already in your to-dos",
     "ok",
     added ? { label: "Undo", run: () => void todoList.act("/api/jarvis/todos/delete", { id: added.id }).then(() => renderDomains(true)) } : undefined
   );
