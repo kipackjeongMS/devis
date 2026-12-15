@@ -220,6 +220,8 @@ export function noticeContext(n: NeedItem): string {
     const a = n.ask;
     lines.push(`PR ${a.prId} "${oneLine(a.title, 160)}" in ${a.org}/${a.project}/${a.repo}, by ${a.author}. ${a.url}`.trim());
     for (const x of a.askers.slice(0, 3)) lines.push(`${x.name} asked ${askerWhere(x)} at ${x.at}${x.snippet ? `: "${oneLine(x.snippet, 300)}"` : ""}`);
+    if (a.review?.error) lines.push(`Copilot couldn't start a review of it by itself: ${oneLine(a.review.error, 300)}`);
+    else if (a.review?.runId) lines.push(`Copilot started a review of it by itself at ${a.review.at} (run ${a.review.runId}); the review shows on the PR.`);
     return lines.join("\n");
   }
   if (n.kind === "comms") {

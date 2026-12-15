@@ -9,6 +9,9 @@
 // (Mail MCP, comms-mail.mts), are summarized per conversation and day by a small model
 // with no tools (comms-chats.mts) for the Communication tab.
 //
+// With Copilot reviews of asked PRs on, the scan also starts a Copilot review of each PR
+// asked of the user, once per push (reviewAsks).
+//
 // An ask closes by itself when the user voted or commented on the PR, the PR closed,
 // the user answered in that 1:1 chat, or a week went by; or when the user dismisses it.
 // Read-only: the bridge never sends, reacts or marks anything read. It keeps who asked,
@@ -74,6 +77,10 @@ export const COMMS_LIMITS = {
     meMs: 7 * 86_400_000,
     /** A chat or email thread that waits on the user shows under Needs you while its ask is this many days old or newer. */
     needDays: 7,
+    /** Copilot reviews started (or tried) per scan; the rest wait for the next one. */
+    reviewsPerScan: 3,
+    /** A review that can't start is tried this many times for the same push. */
+    reviewTries: 3,
 };
 
 export interface CommsAsker {
@@ -106,6 +113,27 @@ export interface CommsAsk {
     updatedAt: string;
     /** Newest first. */
     askers: CommsAsker[];
+    /** The Copilot review the app started for it by itself; null before one. */
+    review: AskReview | null;
+}
+
+/** A Copilot review the app started for an ask. */
+export interface AskReview {
+    at: string;
+    /** The review's run; null when a review the user started counted instead. */
+    runId: string | null;
+    /** Why it couldn't start, once the tries ran out. */
+    error: string | null;
+}
+
+/** What the last pass of Copilot reviews of asked PRs did. */
+export interface ReviewsInfo {
+    at: string;
+    started: number;
+    failed: number;
+    /** The PRs it started a review of. */
+    prs: number[];
+    error: string | null;
 }
 
 export interface CommsScanInfo {
@@ -132,6 +160,7 @@ export interface CommsStatus {
     meetings: { enabled: boolean; last: MeetingScanInfo | null };
     chats: { enabled: boolean; last: ChatsInfo | null };
     mail: { enabled: boolean; last: MailScanInfo | null; summaries: ChatsInfo | null };
+    reviews: { enabled: boolean; last: ReviewsInfo | null };
 }
 
 /** What the last read of the inbox did. */
@@ -269,6 +298,18 @@ export interface CommsRuntime {
     summarize(prompt: string, brief: string): Promise<string>;
     /** Agency is installed, so its Teams, calendar and Outlook servers can start. Absent means yes. */
     agency?(): boolean;
+    /** Queue a Copilot review of a PR, as Review PR with Copilot does: its run, or why it didn't start. Absent: asked PRs aren't reviewed. */
+    startReview?(target: ReviewRef & { reviewModel: string }): Promise<{ runId: string | null; error: string | null }>;
+    /** The PR's Copilot review, if it has one: its status, its run and when it last changed. */
+    lastReview?(ref: ReviewRef): Promise<{ status: string; runId: string | null; at: string } | null>;
+}
+
+/** A PR as the review queue knows it: the org as configured, the project's name and the repo's id. */
+export interface ReviewRef {
+    org: string;
+    project: string;
+    repoId: string;
+    prId: number;
 }
 
 const sdkRuntime: CommsRuntime = {
@@ -280,6 +321,23 @@ const sdkRuntime: CommsRuntime = {
     orgs: async () => (await readConfig()).organizations || [],
     summarize: summarizeWithCopilot,
     agency: () => !!agencyExePath(),
+    // Loaded when first used: the review queue pulls in the review store and runner.
+    async startReview(t) {
+        const { queueReviewTargets } = await import("./review-task.mjs");
+        const result = await queueReviewTargets({
+            targets: [{ org: t.org, project: t.project, repoId: t.repoId, prId: String(t.prId) }],
+            reviewModel: t.reviewModel,
+        });
+        // Skipped: a review of it was already under way.
+        const job = result.accepted[0] || result.skipped[0];
+        return job ? { runId: job.runId, error: null } : { runId: null, error: result.failed[0]?.error || "The review wasn't queued." };
+    },
+    async lastReview(ref) {
+        const store = await import("./store.mjs");
+        await store.ensureDb();
+        const row = store.getReview({ org: ref.org, project: ref.project, repoId: ref.repoId, prId: String(ref.prId) });
+        return row ? { status: row.status, runId: row.run_id, at: row.updated_at || "" } : null;
+    },
 };
 
 let runtime: CommsRuntime = sdkRuntime;
@@ -317,7 +375,13 @@ async function db() {
                 opened_at   TEXT NOT NULL,
                 updated_at  TEXT NOT NULL,
                 closed_at   TEXT,
-                askers_json TEXT NOT NULL DEFAULT '[]'
+                askers_json TEXT NOT NULL DEFAULT '[]',
+                head         TEXT NOT NULL DEFAULT '',
+                review_head  TEXT,
+                review_at    TEXT,
+                review_run   TEXT,
+                review_tries INTEGER NOT NULL DEFAULT 0,
+                review_error TEXT
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_comms_asks_open ON comms_asks(org, pr_id) WHERE state = 'open';
             CREATE TABLE IF NOT EXISTS comms_cursors (key TEXT PRIMARY KEY, at TEXT NOT NULL);
@@ -416,6 +480,17 @@ async function db() {
         `);
         const lineCols = d.prepare("PRAGMA table_info(comms_chat_lines)").all() as Array<{ name: string }>;
         if (!lineCols.some((c) => c.name === "tries")) d.exec("ALTER TABLE comms_chat_lines ADD COLUMN tries INTEGER NOT NULL DEFAULT 0");
+        // The PR's head commit, and the Copilot review started for the ask (reviewAsks).
+        const askCols = new Set((d.prepare("PRAGMA table_info(comms_asks)").all() as Array<{ name: string }>).map((c) => c.name));
+        const added: Array<[string, string]> = [
+            ["head", "TEXT NOT NULL DEFAULT ''"],
+            ["review_head", "TEXT"],
+            ["review_at", "TEXT"],
+            ["review_run", "TEXT"],
+            ["review_tries", "INTEGER NOT NULL DEFAULT 0"],
+            ["review_error", "TEXT"],
+        ];
+        for (const [name, type] of added) if (!askCols.has(name)) d.exec(`ALTER TABLE comms_asks ADD COLUMN ${name} ${type}`);
     });
     await schemaReady;
     return d;
@@ -469,6 +544,9 @@ const toAsk = (r: Row): CommsAsk => {
         openedAt: String(r.opened_at),
         updatedAt: String(r.updated_at),
         askers,
+        review: r.review_at
+            ? { at: String(r.review_at), runId: r.review_run ? String(r.review_run) : null, error: r.review_error ? String(r.review_error) : null }
+            : null,
     };
 };
 
@@ -646,6 +724,7 @@ async function settleWithAdo(): Promise<void> {
         if (!raw) continue;
         const s = snapshotOf(ask.org, raw);
         await fillPr(ask.id, s);
+        d.prepare("UPDATE comms_asks SET head = ? WHERE id = ?").run(s.sourceCommit || "", ask.id);
         const me = await runtime.adoMe(ask.org).catch(() => null);
         const myVote = me ? Number(((raw.reviewers || []) as any[]).find((r) => r?.id === me.id)?.vote) || 0 : 0;
         const verdict = prVerdict({ status: s.status, authoredByMe: !!me && raw?.createdBy?.id === me.id, myVote });
@@ -695,6 +774,77 @@ function chatIdOf(link: string): string | null {
     } catch {
         return null;
     }
+}
+
+// ---- Copilot reviews of asked PRs -----------------------------------------------------
+//
+// With the setting on, each scan starts a Copilot review (the one Review PR with Copilot starts)
+// of the PRs asked of the user since it was turned on. Only once ADO has filled the ask in, so the
+// user's own, closed and approved PRs have closed first. A PR is reviewed once per head commit: a
+// later ask about the same code starts nothing, an ask after a push starts another. A review
+// already under way, or one the user started after the ask, counts. A review that can't start is
+// tried again on the next scans, a few times.
+
+const ACTIVE_REVIEW = new Set(["queued", "dispatching", "created", "running"]);
+
+/** When asked PRs started being reviewed: asks from before aren't, so turning it on doesn't review a week of them at once. */
+async function reviewsSince(): Promise<number> {
+    const since = await readState<string | null>("reviews.since", null);
+    if (since) return time(since);
+    const at = iso();
+    await writeState("reviews.since", at);
+    return time(at);
+}
+
+async function reviewAsks(): Promise<void> {
+    if (!runtime.startReview || !(await commsEnabled("teams")) || !(await commsEnabled("reviews"))) return;
+    const since = await reviewsSince();
+    const d = await db();
+    // The review queue keys PRs by the org as configured; asks keep it in lower case.
+    const spelling = new Map((await runtime.orgs().catch(() => [] as string[])).map((o) => [o.toLowerCase(), o]));
+    const reviewModel = (await readConfig()).reviewModel || "";
+    const info: ReviewsInfo = { at: iso(), started: 0, failed: 0, prs: [], error: null };
+    const counted = d.prepare("UPDATE comms_asks SET review_head = head, review_at = ?, review_run = ?, review_tries = 0, review_error = NULL WHERE id = ?");
+    for (const ask of await openAsks()) {
+        if (info.started + info.failed >= COMMS_LIMITS.reviewsPerScan) break;
+        const row = d.prepare("SELECT head, review_head, review_at, review_tries FROM comms_asks WHERE id = ?").get(ask.id) as
+            | { head: string; review_head: string | null; review_at: string | null; review_tries: number }
+            | undefined;
+        const asked = lastAsked(ask);
+        // Not filled in from ADO yet, asked before it was on, or nobody asked since the last review.
+        if (!row?.head || !ask.repoId || !ask.project || asked < since || time(row.review_at) >= asked) continue;
+        // This code was reviewed for an earlier ask.
+        if (row.review_head === row.head) continue;
+        const ref: ReviewRef = { org: spelling.get(ask.org) || ask.org, project: ask.project, repoId: ask.repoId, prId: ask.prId };
+        const prior = runtime.lastReview ? await runtime.lastReview(ref).catch(() => null) : null;
+        if (prior && (ACTIVE_REVIEW.has(prior.status) || (prior.status === "done" && time(prior.at) >= asked))) {
+            counted.run(iso(), prior.runId, ask.id);
+            continue;
+        }
+        const result = await runtime
+            .startReview({ ...ref, reviewModel })
+            .catch((error: Error) => ({ runId: null, error: error.message || String(error) }));
+        if (result.runId) {
+            counted.run(iso(), result.runId, ask.id);
+            info.started++;
+            info.prs.push(ask.prId);
+            continue;
+        }
+        const error = (result.error || "The review didn't start.").slice(0, 300);
+        const tries = Number(row.review_tries || 0) + 1;
+        if (tries >= COMMS_LIMITS.reviewTries) {
+            // Given up on this push: the ask says why, and the next push tries afresh.
+            d.prepare("UPDATE comms_asks SET review_head = head, review_at = ?, review_run = NULL, review_tries = 0, review_error = ? WHERE id = ?").run(iso(), error, ask.id);
+        } else {
+            d.prepare("UPDATE comms_asks SET review_tries = ? WHERE id = ?").run(tries, ask.id);
+        }
+        info.failed++;
+        info.error = error;
+        console.warn(`[comms] review of PR ${ask.prId}: ${error}`);
+    }
+    if (!info.started && !info.failed) return;
+    await writeState("reviews.last", info);
+    if (info.started) console.log(`[comms] reviews: started ${info.started} (PR ${info.prs.join(", ")})`);
 }
 
 /** Closed asks past keeping, cursors of chats not read in as long, and meetings older than two weeks. */
@@ -1372,10 +1522,10 @@ async function dropWaiting(stream: Stream): Promise<void> {
 // ---- the scan -----------------------------------------------------------------------
 
 /**
- * Whether the bridge reads Teams chats (PR asks), meeting recaps, summarizes chats, or reads email. Each is on
- * unless the user turned it off; chat summaries, never set, follow PR asks turned off, since they
- * read the same chats (a user who stopped Teams being read isn't read again by an upgrade), and
- * email, never set, follows either turned off.
+ * Whether the bridge reads Teams chats (PR asks), meeting recaps, summarizes chats, reads email, or
+ * starts Copilot reviews of asked PRs. Each is on unless the user turned it off; chat summaries,
+ * never set, follow PR asks turned off, since they read the same chats (a user who stopped Teams
+ * being read isn't read again by an upgrade), and email, never set, follows either turned off.
  */
 export async function commsEnabled(source: CommsSource = "teams"): Promise<boolean> {
     if (process.env.ADO_PR_OPS_COMMS === "off") return false;
@@ -1387,7 +1537,7 @@ export async function commsEnabled(source: CommsSource = "teams"): Promise<boole
     return true;
 }
 
-export type CommsSource = "teams" | "meetings" | "chats" | "mail";
+export type CommsSource = "teams" | "meetings" | "chats" | "mail" | "reviews";
 
 async function whoAmI(): Promise<TeamsMe> {
     const cached = await readState<{ me: TeamsMe; at: number } | null>("teams.me", null);
@@ -1699,6 +1849,7 @@ export function scanComms(which: "all" | "due" = "all"): Promise<CommsScanInfo |
             runner.backoff.meetings = 0;
         }
         await settleAsks().catch((error: Error) => console.warn(`[comms] closing asks: ${error.message}`));
+        await reviewAsks().catch((error: Error) => console.warn(`[comms] reviews: ${error.message}`));
         runner.due.settle = (await openAsks()).length ? runtime.now() + COMMS_LIMITS.everyMs : null;
         scheduleNext();
         return info;
@@ -1722,18 +1873,24 @@ export async function commsStatus(): Promise<CommsStatus> {
             last: await readState<MailScanInfo | null>("mail.last", null),
             summaries: await readState<ChatsInfo | null>("mail.summaries", null),
         },
+        reviews: { enabled: await commsEnabled("reviews"), last: await readState<ReviewsInfo | null>("reviews.last", null) },
     };
 }
 
 /**
- * Turn PR asks from Teams chats, meeting recaps, chat summaries, or email on or off. On scans at once;
+ * Turn PR asks from Teams chats, meeting recaps, chat summaries, email, or Copilot reviews of asked
+ * PRs on or off. On scans at once (reviews: only the asks from then on are reviewed, so no scan);
  * off keeps what was found (asks close as before; meetings and summaries stay their two weeks),
  * but with summaries off, the text of messages still waiting for one goes at once.
  */
 export async function setCommsEnabled(on: unknown, source: unknown = "teams"): Promise<CommsStatus> {
     if (typeof on !== "boolean") throw new JarvisError("Say whether to read Teams.");
-    if (source !== "teams" && source !== "meetings" && source !== "chats" && source !== "mail") throw new JarvisError("Unknown source.");
+    if (source !== "teams" && source !== "meetings" && source !== "chats" && source !== "mail" && source !== "reviews") throw new JarvisError("Unknown source.");
     await writeState(`${source}.enabled`, on);
+    if (source === "reviews") {
+        if (on) await writeState("reviews.since", iso());
+        return commsStatus();
+    }
     if (!(await commsEnabled("chats"))) await dropWaiting(CHATS);
     if (!(await commsEnabled("mail"))) await dropWaiting(MAIL);
     if (on && runner.started) {

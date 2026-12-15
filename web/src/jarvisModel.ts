@@ -1159,6 +1159,16 @@ export interface CommsAsk {
   updatedAt: string;
   /** Newest first. */
   askers: CommsAsker[];
+  /** The Copilot review the app started for it by itself (Settings > Teams and email); null before one. */
+  review?: { at: string; runId: string | null; error: string | null } | null;
+}
+
+/** What Copilot did about an ask by itself, in a line; "" when nothing. */
+export function askReviewLine(a: Pick<CommsAsk, "review">, now: number): string {
+  const r = a.review;
+  if (!r) return "";
+  if (r.error) return `Copilot couldn't start a review: ${r.error}`;
+  return r.runId ? `Copilot started reviewing it ${agoPhrase(r.at, now)}. Open the PR to see the review.` : "";
 }
 
 /** Where an asker asked, in a few words: "in a 1:1 chat", "in Release crew". */
@@ -1727,7 +1737,7 @@ export function todayFingerprint(data: TodayData | null, extra: string): string 
     ]),
     data.reviewed.map((e) => e.id),
     o ? [o.phase, o.text, o.at, o.stale, o.error] : null,
-    data.comms?.asks.map((a) => [a.id, a.updatedAt, a.title, a.repoId]),
+    data.comms?.asks.map((a) => [a.id, a.updatedAt, a.title, a.repoId, a.review?.at, a.review?.error]),
     data.comms?.needs?.map((n) => [n.key, n.day, n.needsYou, n.lastAt]),
     data.s360?.needs.map((n) => [n.key, n.at, n.item.sla, n.item.title, n.item.due, n.item.link]),
     extra,

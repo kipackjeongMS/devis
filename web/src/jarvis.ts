@@ -104,6 +104,7 @@ import {
   activityLine,
   ago,
   agoPhrase,
+  askReviewLine,
   askerWhere,
   askersLine,
   askPr,
@@ -1453,9 +1454,15 @@ function teamsNoticeBody(a: CommsAsk, now: number): string {
   const teams = latest?.link
     ? `<a class="btn sm" href="${esc(latest.link)}" target="_blank" rel="noopener">${svg("chat")}<span>Open in Teams</span></a>`
     : "";
-  return `<div class="ask-card ask-teams">${latest ? quote(latest) : ""}${others}${more}
+  return `<div class="ask-card ask-teams">${latest ? quote(latest) : ""}${others}${more}${askReviewHtml(a, now)}
       <div class="ask-card-actions"><button type="button" class="btn sm accent" data-act="need-pr">${svg("pullRequest")}<span>Review PR</span></button>${teams}</div>
     </div>`;
+}
+
+/** The line saying Copilot started reviewing the asked PR by itself, or why it couldn't. */
+function askReviewHtml(a: CommsAsk, now: number): string {
+  const line = askReviewLine(a, now);
+  return line ? `<p class="ask-teams-line ask-teams-review">${esc(line)}</p>` : "";
 }
 
 /** A chat or email thread someone waits on you in: what they need, the conversation, and where Communication has it. */
@@ -2033,7 +2040,7 @@ function teamsNeedHtml(n: Extract<NeedItem, { kind: "teams" }>, now: number): st
       </div>
       <div class="need-body">
         <div class="ask-card ask-teams">
-          ${latest ? asked(latest) : ""}${others}${more}
+          ${latest ? asked(latest) : ""}${others}${more}${askReviewHtml(a, now)}
           <div class="ask-card-actions">
             <button type="button" class="btn sm accent" data-act="need-pr">${svg("pullRequest")}<span>Review PR</span></button>${teams}
           </div>

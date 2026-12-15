@@ -1,7 +1,8 @@
 // The comms bridge: Teams rules (who asks the user to review a PR, and how directly), the
 // collector over a fake Teams MCP server (cursors, budget, paging, throttling), the asks it
-// keeps and how they close (vote, PR closed, a reply in the 1:1, a week, dismissed), the
-// schedule, the stdio MCP client against a real child process, and Needs you's keys.
+// keeps and how they close (vote, PR closed, a reply in the 1:1, a week, dismissed), the Copilot
+// reviews it starts of asked PRs, the schedule, the stdio MCP client against a real child process,
+// and Needs you's keys.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -472,6 +473,137 @@ await test("turning Teams on during a tick that started while it was off still r
         runtime.pr = realPr;
         await comms.stopCommsRunner();
         comms.resetComms();
+    }
+});
+
+await test("Copilot reviews each PR asked of the user since the setting went on, once ADO filled it in, once per push", async () => {
+    const repository = { id: "r-1", name: "AppConfig-Service", project: { name: "Azure AppConfig", id: "p" } };
+    const pull = (id, head) => ({ pullRequestId: id, title: `PR ${id}`, status: "active", createdBy: { id: "x" }, reviewers: [], repository, lastMergeSourceCommit: { commitId: head } });
+    const at = () => new Date(clock).toISOString();
+    const started = [];
+    const reviews = new Map();
+    let fail = null;
+    runtime.startReview = async (target) => {
+        started.push(target);
+        if (fail) return { runId: null, error: fail };
+        const runId = `run-${started.length}`;
+        reviews.set(target.prId, { status: "queued", runId, at: at() });
+        return { runId, error: null };
+    };
+    runtime.lastReview = async (ref) => reviews.get(ref.prId) ?? null;
+    writeFileSync(join(root, "config.json"), JSON.stringify({ reviewModel: "model-x" }));
+    teamsServer = () => fakeTeams({ chats: [], messages: {} }).client;
+    // Each scan comes once ADO is due to be asked about the PRs again.
+    const scan = async () => {
+        clock += comms.COMMS_LIMITS.checkPrMs;
+        await comms.scanComms();
+    };
+    const ask = async (prId) => (await comms.openAsks()).find((a) => a.prId === prId);
+    const asked = (prId, n, over = {}) => comms.recordAsks([seen(prId, { at: at(), messageId: `m-${prId}-${n}`, ...over })], ["msazure"]);
+    const close = async (...ids) => {
+        for (const id of ids) await comms.dismissAsk((await ask(id)).id);
+    };
+    try {
+        clock += 60_000;
+        await asked(800, 1);
+        prs.set("msazure|800", pull(800, "c-800"));
+        clock += 60_000;
+        assert.equal((await comms.setCommsEnabled(true, "reviews")).reviews.enabled, true);
+        clock += 60_000;
+        await asked(801, 1);
+        await scan();
+        assert.deepEqual(started, [], "800 was asked before it was on; 801 isn't filled in from ADO yet");
+        assert.equal((await ask(800)).review, null);
+
+        prs.set("msazure|801", pull(801, "c-1"));
+        await scan();
+        assert.deepEqual(started, [{ org: "MSAzure", project: "Azure AppConfig", repoId: "r-1", prId: 801, reviewModel: "model-x" }], "the org as configured, the repo's id, the default model");
+        assert.equal((await ask(801)).review.runId, "run-1");
+        assert.equal((await ask(801)).review.error, null);
+        const { reviews: status } = await comms.commsStatus();
+        assert.deepEqual([status.enabled, status.last.started, status.last.failed, status.last.prs], [true, 1, 0, [801]]);
+        await scan();
+        assert.equal(started.length, 1, "scanned again: not reviewed twice");
+        clock += 60_000;
+        await asked(801, 2, { fromId: "lee", fromName: "Lee" });
+        await scan();
+        assert.equal(started.length, 1, "asked again about the same code: the review stands");
+        reviews.set(801, { status: "done", runId: "run-1", at: at() });
+        clock += 60_000;
+        prs.set("msazure|801", pull(801, "c-2"));
+        await asked(801, 3, { fromId: "sam", fromName: "Sam" });
+        await scan();
+        assert.equal(started.length, 2, "asked after a push: the new code is reviewed");
+        assert.equal((await ask(801)).review.runId, "run-2");
+        await close(800, 801);
+
+        reviews.set(802, { status: "running", runId: "mine", at: at() });
+        clock += 60_000;
+        await asked(802, 1);
+        await asked(803, 1);
+        prs.set("msazure|802", pull(802, "c-802"));
+        prs.set("msazure|803", pull(803, "c-803"));
+        clock += 60_000;
+        reviews.set(803, { status: "done", runId: "mine-2", at: at() });
+        await scan();
+        assert.equal(started.length, 2, "a review under way, and one done since the ask, count");
+        assert.equal((await ask(802)).review.runId, "mine");
+        assert.equal((await ask(803)).review.runId, "mine-2");
+        await close(802, 803);
+
+        clock += 60_000;
+        await asked(804, 1);
+        prs.set("msazure|804", pull(804, "c-804"));
+        await comms.setCommsEnabled(false, "reviews");
+        await scan();
+        assert.equal(started.length, 2, "off: nothing is reviewed");
+        await comms.setCommsEnabled(true, "reviews");
+        await scan();
+        assert.equal(started.length, 2, "on again: only what's asked from then on");
+        await close(804);
+        await comms.setCommsEnabled(false);
+        clock += 60_000;
+        await asked(805, 1);
+        prs.set("msazure|805", pull(805, "c-805"));
+        await scan();
+        assert.equal(started.length, 2, "PR review asks off: no reviews either");
+        await comms.setCommsEnabled(true);
+        await scan();
+        assert.equal(started.length, 3, "back on, the PR asked since is reviewed");
+        await close(805);
+
+        fail = "The PR couldn't be read.";
+        clock += 60_000;
+        await asked(806, 1);
+        prs.set("msazure|806", pull(806, "c-806"));
+        await scan();
+        await scan();
+        assert.equal(started.length, 5, "tried again on the next scan");
+        assert.equal((await ask(806)).review, null, "not given up on yet");
+        assert.equal((await comms.commsStatus()).reviews.last.error, fail);
+        await scan();
+        assert.equal(started.length, 6);
+        assert.equal((await ask(806)).review.error, fail, "given up on after three tries: the ask says why");
+        await scan();
+        assert.equal(started.length, 6, "not tried again for this push");
+        fail = null;
+        await close(806);
+
+        clock += 60_000;
+        for (const id of [807, 808, 809, 810]) {
+            await asked(id, 1);
+            prs.set(`msazure|${id}`, pull(id, `c-${id}`));
+        }
+        await scan();
+        assert.equal(started.length, 9, "three a scan");
+        await scan();
+        assert.equal(started.length, 10, "the rest on the next");
+        await close(807, 808, 809, 810);
+        assert.deepEqual(await openIds(), []);
+    } finally {
+        delete runtime.startReview;
+        delete runtime.lastReview;
+        rmSync(join(root, "config.json"), { force: true });
     }
 });
 
