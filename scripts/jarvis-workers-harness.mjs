@@ -445,7 +445,10 @@ try {
 
     // ---- status lines: the worker's own, or one from its summary ----
     assert.match(session.config.systemMessage.content, /post one status line with domain_status/);
-    assert.match(session.config.systemMessage.content, /write the chat answer before calling it/);
+    assert.match(session.config.systemMessage.content, /before your answer, post one status line/);
+    assert.match(session.config.systemMessage.content, /write the answer last, in a message of its own with no tool call/);
+    assert.match(session.config.systemMessage.content, /write the whole answer there/);
+    assert.doesNotMatch(session.config.systemMessage.content, /write the chat answer before calling it/);
     let statuses = await store.listStatuses({ domainId: domain.id });
     assert.deepEqual(
         statuses.map((s) => [s.author, s.text, s.sessionId]),

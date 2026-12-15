@@ -44,6 +44,28 @@ const done = (toolCallId, success = true) => ev("tool.execution_complete", { too
     assert.deepEqual(t.messages(), tx.chatMessagesFromEvents([...onlyTools, complete]), "live and reopened chats agree");
 }
 {
+    // Claude Opus 5.5 returns words written next to a tool call as a thinking block, so the
+    // messages carrying domain_status and task_complete have no content: the summary is the answer.
+    const answer = "## Skills\n\n" + Array.from({ length: 40 }, (_, i) => `- skill-${i}`).join("\n");
+    const carrier = (toolName) => ev("assistant.message", { content: "", messageId: `m${n + 1}`,
+        toolRequests: [{ toolCallId: `${toolName}-${n + 1}`, name: toolName }],
+        reasoningText: "I have 40 skills; happy to walk through any of them." });
+    const events = [user("List all the skills you have"),
+        carrier("domain_status"), start("ds", "domain_status", { text: "Listed skills" }), done("ds"),
+        carrier("task_complete"), start("tc", "task_complete", { summary: answer }), done("tc"),
+        ev("session.task_complete", { summary: answer, success: true })];
+    const live = new tx.ChatTranscript();
+    for (const e of events) live.add(e);
+    const reopened = tx.chatMessagesFromEvents(events);
+    for (const log of [live.messages(), reopened]) {
+        assert.equal(log.at(-1).content, answer, "the whole summary is the visible answer");
+        assert.ok(!log.some(m => m.content.includes("happy to walk through")), "the progress-note summary is not shown");
+    }
+    const last = say("Here they are.");
+    const answered = tx.chatMessagesFromEvents([...events.slice(0, 4), last, ...events.slice(4)]);
+    assert.ok(!answered.some(m => m.content === answer), "an answer on its own still wins over the summary");
+}
+{
     const body = "\nDraft <literal> & **not Markdown**\n" + "full body ".repeat(300);
     const review = { kind: "teams", recipient: "river@example.test", body };
     const began = start("draft", "review_with_user", review);
