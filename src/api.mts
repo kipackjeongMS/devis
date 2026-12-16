@@ -27,7 +27,7 @@ import {
     runInReviewerSession,
     sendReviewerChat,
 } from "./reviewer-session.mjs";
-import { resolveCopilotRuntime, runOneShot } from "./copilot-runtime.mjs";
+import { activeCopilotRuntime, runOneShot } from "./copilot-runtime.mjs";
 import { queueReviewTargets } from "./review-task.mjs";
 import {
     listAssignedPRs,
@@ -232,7 +232,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
         // ---- how Copilot runs: through Agency, or the built-in runtime / plain CLI with a warning ----
         if (p === "/api/copilot/runtime" && req.method === "GET") {
             try {
-                const { via, command, warning } = await resolveCopilotRuntime();
+                const { via, command, warning } = await activeCopilotRuntime();
                 return sendJson(res, 200, { via, command, warning });
             } catch (error) {
                 return sendJson(res, 200, { via: null, command: null, warning: `Copilot isn't available: ${(error as Error).message}` });

@@ -62,6 +62,15 @@ assert.equal(tokenAccount(""), null);
     r = byId(await run({ copilot: async () => { throw new Error("spawn ENOENT\nstack line"); } }));
     assert.equal(r.copilot.status, "missing");
     assert.match(r.copilot.detail, /: spawn ENOENT$/);
+    // Agency refused the user's MCP config, so Copilot runs on the built-in runtime: it works, with what to fix.
+    const agencyError = "Agency won't start: rename MCP server 'a.b' to 'a-b' in C:\\Users\\someone\\.copilot/mcp-config.json, then restart Devis. Agency allows only letters, digits, _ and - in these names. Until then Copilot runs on the runtime built into Devis, without Agency's MCP servers and plugins.";
+    r = byId(await run({ copilot: async () => ({ via: "bundled", builtIn: true, version: "1.0.94", signedIn: true, login: "octo", canSignIn: true, agencyError }) }));
+    assert.equal(r.copilot.status, "warn");
+    assert.equal(r.copilot.detail, `Copilot 1.0.94, built into Devis · octo. ${agencyError}`);
+    // ... and with no runtime to fall back to, the same fix, not a disconnect.
+    r = byId(await run({ copilot: async () => { throw new Error(agencyError.split(" Until")[0]); } }));
+    assert.equal(r.copilot.status, "missing");
+    assert.match(r.copilot.detail, /^Copilot didn't start, so reviews and the Lead wait: Agency won't start: rename MCP server 'a\.b' to 'a-b' in .+, then restart Devis\./);
     const t0 = Date.now();
     r = byId(await run({ copilot: never }, 50));
     assert.equal(r.copilot.status, "warn");
