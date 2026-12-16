@@ -16,7 +16,7 @@ process.env.ADO_PR_OPS_CONFIG_PATH = join(root, "config.json");
 delete process.env.ADO_PR_OPS_S360;
 
 const s360 = await import("../s360.mjs");
-const mcp = await import("../mcp-stdio.mjs");
+const mcp = await import("../core/mcp-stdio.mjs");
 const { needKeys, NEED_KEY } = await import("../jarvis-needs.mjs");
 const notes = await import("../jarvis-notes.mjs");
 const { jarvisDb } = await import("../jarvis-store.mjs");

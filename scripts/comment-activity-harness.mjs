@@ -131,7 +131,7 @@ try {
 
     // ---- wiring: list calls no longer fan out; the UI fills activity in a second phase ----
     const [adoSrc, apiSrc, appSrc] = await Promise.all([
-        readFile(new URL("../src/ado.mts", import.meta.url), "utf8"),
+        readFile(new URL("../src/core/ado.mts", import.meta.url), "utf8"),
         readFile(new URL("../src/api.mts", import.meta.url), "utf8"),
         readFile(new URL("../web/src/app.ts", import.meta.url), "utf8"),
     ]);

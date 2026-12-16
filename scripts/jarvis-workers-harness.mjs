@@ -1153,7 +1153,7 @@ try {
     await workers.removalsIdle();
 
     // ---- a turn whose session.idle never arrives still ends, and Stop always ends one ----
-    const { SETTLE } = await import("../copilot-runtime.mjs");
+    const { SETTLE } = await import("../core/copilot-runtime.mjs");
     const settleDefaults = { ...SETTLE };
     Object.assign(SETTLE, { checkMs: 20, checkTimeoutMs: 40, stopPollMs: 10, stopGraceMs: 300 });
     const { domain: lostDomain } = await store.createDomain({ title: "Lost idle" });

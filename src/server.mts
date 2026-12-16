@@ -1,7 +1,6 @@
-// Loopback HTTP server: the static UI from ./web plus the JSON API (api.mts).
+// The host supplies both the static UI and its API. No application modules are loaded here.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { handleApi } from "./api.mjs";
 import { sendJson, serveStatic } from "./http.mjs";
 
 export interface RunningServer {
@@ -12,6 +11,7 @@ export interface RunningServer {
 }
 
 export interface ServerOptions {
+    api: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
     /** Extra API routes, tried first; return true when the request was handled. */
     routes?: (req: IncomingMessage, res: ServerResponse, url: URL) => boolean | Promise<boolean>;
     /** A port to take if it's free, so the page keeps its origin (and its storage) across restarts. */
@@ -43,7 +43,7 @@ async function listenOn(server: Server, port: number): Promise<void> {
     await attempt(0);
 }
 
-export async function startServer(webDir: string, options: ServerOptions = {}): Promise<RunningServer> {
+export async function startServer(webDir: string, options: ServerOptions): Promise<RunningServer> {
     let origin = "";
     const server = createServer((req, res) => {
         // Only this app's own window may drive the API: reject other hosts (DNS
@@ -59,11 +59,11 @@ export async function startServer(webDir: string, options: ServerOptions = {}): 
             void (async () => {
                 try {
                     if (options.routes && (await options.routes(req, res, url))) return;
+                    await options.api(req, res, url);
                 } catch (error) {
                     if (!res.headersSent) sendJson(res, 500, { error: (error as Error).message || String(error) });
-                    return;
+                    else res.destroy();
                 }
-                await handleApi(req, res, url);
             })();
             return;
         }

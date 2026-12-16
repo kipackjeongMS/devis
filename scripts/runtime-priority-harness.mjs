@@ -8,7 +8,7 @@ import { constants, getPriority, setPriority } from "node:os";
 const BELOW_NORMAL = constants.priority.PRIORITY_BELOW_NORMAL;
 const IDLE = constants.priority.PRIORITY_LOW;
 let fresh = 0;
-const load = () => import(`../runtime-priority.mjs?case=${++fresh}`);
+const load = () => import(`../core/runtime-priority.mjs?case=${++fresh}`);
 
 const started = [];
 const sleeper = (code = "setInterval(() => {}, 1 << 30)") => {

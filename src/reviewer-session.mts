@@ -10,16 +10,16 @@ import { spawn } from "node:child_process";
 import { defineTool, type CopilotSession, type ResumeSessionConfig, type Tool } from "@github/copilot-sdk";
 import {
     explainCopilotError,
-    prSessionOptions,
     replyText,
     resumeCommand,
     sendAndSettle,
     sendReply,
     sessionWorkingDirectory,
     withCopilotClient,
-} from "./copilot-runtime.mjs";
+} from "./core/copilot-runtime.mjs";
+import { prSessionOptions } from "./review-runtime.mjs";
 import { ADD_REVIEW_FINDINGS_SCHEMA, addReviewFindings } from "./review-publish.mjs";
-import { sharedMcpServers } from "./shared-playwright.mjs";
+import { sharedMcpServers } from "./core/shared-playwright.mjs";
 import { askAside, type AsideTurn } from "./chat-commands.mjs";
 import { askFork, type ForkOptions } from "./side-sessions.mjs";
 import { runReply } from "./reply-turns.mjs";

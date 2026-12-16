@@ -54,7 +54,10 @@ try {
     assert.ok(Date.now() - closing < http.BODY_DRAIN_MS + 2_000, `a stalled refused body doesn't hold the server open (${Date.now() - closing} ms)`);
 
     // ---- the app server closes with keep-alive sockets open ----
-    const running = await startServer(join(root, "web"));
+    const running = await startServer(join(root, "web"), {
+        api: async (_req, res, url) => http.sendJson(res, 200, { path: url.pathname }),
+    });
+    assert.deepEqual(await (await fetch(`${running.url}api/ping`)).json(), { path: "/api/ping" });
     const url = new URL(running.url);
     const agent = new (await import("node:http")).Agent({ keepAlive: true });
     await new Promise((resolve) =>

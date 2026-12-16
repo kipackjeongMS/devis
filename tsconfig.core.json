@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.backend.json",
+  "compilerOptions": {
+    "rootDir": "src/core",
+    "outDir": "out/core",
+    "declaration": true,
+    "noEmitOnError": true
+  },
+  "include": ["src/core/**/*.mts"]
+}

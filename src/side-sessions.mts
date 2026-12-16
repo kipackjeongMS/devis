@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { CopilotSession, MessageOptions, ResumeSessionConfig } from "@github/copilot-sdk";
-import { explainCopilotError, getCopilotClient, replyText, sendReply } from "./copilot-runtime.mjs";
+import { explainCopilotError, getCopilotClient, replyText, sendReply } from "./core/copilot-runtime.mjs";
 import { chatMessagesFromEvents, type EventLike } from "./chat-transcript.mjs";
 import { JarvisError, setMeta, savedAsideForks } from "./jarvis-store.mjs";
 import type { WorkItem } from "./service-files.mjs";

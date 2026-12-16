@@ -1,6 +1,6 @@
 import https from "node:https";
 import type { IncomingHttpHeaders, OutgoingHttpHeaders } from "node:http";
-import { getAzToken } from "./azauth.mjs";
+import { getAzToken } from "./core/azauth.mjs";
 
 const ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798";
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;

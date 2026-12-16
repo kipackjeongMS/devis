@@ -5,8 +5,8 @@
 
 import { mkdirSync } from "node:fs";
 import { defineTool, type CopilotSession, type ExitPlanModeResult, type PermissionRequest, type ResumeSessionConfig, type Tool } from "@github/copilot-sdk";
-import { CLIENT_NAME, explainCopilotError, sendAndSettle, TurnStoppedError, WEB_BRIEF, withCopilotClient } from "./copilot-runtime.mjs";
-import { sharedMcpServers } from "./shared-playwright.mjs";
+import { CLIENT_NAME, explainCopilotError, sendAndSettle, TurnStoppedError, withCopilotClient } from "./core/copilot-runtime.mjs";
+import { sharedMcpServers } from "./core/shared-playwright.mjs";
 import type { WorkItem } from "./service-files.mjs";
 import { endParentAsides } from "./side-sessions.mjs";
 import { runNotesAction } from "./jarvis-notes.mjs";
@@ -15,7 +15,7 @@ import { chatSelection, effortProblem, carriedEffort, getModelCatalog, sessionMo
 import { MessageQueue, sendMode, steer, type QueuedMessage } from "./chat-queue.mjs";
 import { imageAttachments, requestImages, type ChatImage } from "./chat-images.mjs";
 import { ChatTranscript, promptFor, withOpenSteps, type EventLike } from "./chat-transcript.mjs";
-import { CHAT_REPLY_RULE } from "./chat-output.mjs";
+import { CHAT_REPLY_RULE, WEB_BRIEF } from "./chat-output.mjs";
 import { applyCommandResult, askAside, asideHistory, asideReply, note, pickCommand, readSessionCommands, type ChatCommand, type CommandOutcome, type CommandResult } from "./chat-commands.mjs";
 import { chatMessagesFromEvents, type ChatMessage } from "./reviewer-session.mjs";
 import {

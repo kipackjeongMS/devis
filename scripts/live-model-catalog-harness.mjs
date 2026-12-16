@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const [models, runtime, settings] = await Promise.all([
-    readFile(new URL("../src/models.mts", import.meta.url), "utf8"),
-    readFile(new URL("../src/copilot-runtime.mts", import.meta.url), "utf8"),
+    readFile(new URL("../src/core/models.mts", import.meta.url), "utf8"),
+    readFile(new URL("../src/core/copilot-runtime.mts", import.meta.url), "utf8"),
     readFile(new URL("../web/src/app.ts", import.meta.url), "utf8"),
 ]);
 
@@ -53,7 +53,7 @@ await assert.rejects(m.chatSelection({ model: "haiku", effort: "high" }, catalog
 await assert.rejects(m.chatSelection({ model: "absent", effort: "" }, catalog), /isn't available/);
 await assert.rejects(m.chatSelection({ model: "", effort: "low" }, catalog), /Choose a model/);
 await assert.rejects(m.chatSelection(null, catalog), /Expected a model/);
-const { oneShotConfig } = await import("../copilot-runtime.mjs");
+const { oneShotConfig } = await import("../review-runtime.mjs");
 assert.match(oneShotConfig({ chat: true }).systemMessage.content, /answer the user directly in this chat/);
 assert.equal(oneShotConfig({}).systemMessage, undefined, "non-chat one-shots keep their exact output contract");
 const fresh = oneShotConfig(await m.chatSelection({ model: "gpt-x", effort: "high" }, catalog));

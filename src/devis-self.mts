@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { branchOwner } from "./jarvis-codebase.mjs";
 import { withDomainKeys } from "./domain-migration.mjs";
 import { JarvisError, clip, getMeta, jarvisDir, recordEvent, setMeta, domainSlug } from "./jarvis-store.mjs";
-import { outsideEnv } from "./outside-env.mjs";
+import { outsideEnv } from "./core/outside-env.mjs";
 import { buildCommit } from "./service-files.mjs";
 
 /** The branch Devis ships from. */

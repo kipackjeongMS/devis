@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const originalExecFile = childProcess.execFile;
 const originalExtensionDir = process.env.AZURE_EXTENSION_DIR;
 const originalConfigDir = process.env.AZURE_CONFIG_DIR;
-const extensionDir = fileURLToPath(new URL("../az-core-extensions", import.meta.url));
+const extensionDir = fileURLToPath(new URL("../core/az-core-extensions", import.meta.url));
 const calls = [];
 let failNext = false;
 
@@ -36,7 +36,7 @@ try {
         return { pid: 123 };
     };
     syncBuiltinESMExports();
-    const { getAzToken } = await import("../azauth.mjs");
+    const { getAzToken } = await import("../core/azauth.mjs");
 
     const results = await Promise.all([
         getAzToken("ado-resource"),

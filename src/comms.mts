@@ -19,27 +19,21 @@
 // and action items for two weeks.
 
 import { createHash } from "node:crypto";
-import { getMe, getPrThreads, getPullRequestById, type Pr } from "./ado.mjs";
+import type { CommsNeed, ChatsDigest, MeetingsDigest } from "./comms-contract.js";
+export type { CommsNeed, ChatsDigest, MeetingsDigest } from "./comms-contract.js";
 import { readConfig } from "./config.mjs";
 import { jarvisDb, JarvisError } from "./jarvis-store.mjs";
 import { snapshotOf } from "./jarvis-prs.mjs";
 import { addTodo, type Todo } from "./jarvis-notes.mjs";
-import { McpError, openMcp, type McpClient } from "./mcp-stdio.mjs";
-import { agencyExePath } from "./copilot-runtime.mjs";
-import { meFrom, scanTeams, TEAMS_LIMITS, type AskAudience, type ChatKind, type ChatLine, type SeenAsk, type TeamsMe, type TeamsScan } from "./comms-teams.mjs";
-import { CHAT_BRIEF, CHAT_LIMITS, MAIL_BRIEF, chatPrompt, mailPrompt, packInputs, parseSummaries, summarizeWithCopilot, type ChatInput, type ChatSummary, type Importance } from "./comms-chats.mjs";
-import { MAIL_LIMITS, scanMail, type MailLine, type MailScan, type MailTo } from "./comms-mail.mjs";
-import { openableOutlookLink } from "./outlook-link.mjs";
+import { CHAT_BRIEF, MAIL_BRIEF, chatPrompt, mailPrompt, summarizeWithCopilot } from "./comms-chats.mjs";
 import {
-    MEETING_LIMITS,
-    listMeetings,
-    readRecap,
-    type CalendarMeeting,
-    type MeetingAction,
-    type MeetingNote,
-    type Recap,
-    type RecapState,
-} from "./comms-meetings.mjs";
+    getMe, getPrThreads, getPullRequestById, type Pr,
+    McpError, openMcp, withMcp, agencyExePath, type McpClient,
+    readProfile, scanTeams, TEAMS_LIMITS, type AskAudience, type ChatKind, type ChatLine, type SeenAsk, type TeamsMe,
+    CHAT_LIMITS, packInputs, parseSummaries, type ChatInput, type ChatSummary, type Importance,
+    MAIL_LIMITS, scanMail, openableOutlookLink, type MailLine, type MailTo,
+    MEETING_LIMITS, listMeetings, readRecap, type CalendarMeeting, type MeetingAction, type MeetingNote, type Recap, type RecapState,
+} from "./core/index.mjs";
 
 export const COMMS_LIMITS = {
     everyMs: 30 * 60_000,
@@ -236,12 +230,6 @@ export interface CommsChat {
     updatedAt: string;
 }
 
-/** What the Today poll carries of the chats: when to read them again, and when flagged ones last moved (the tab's badge). */
-export interface ChatsDigest {
-    version: string;
-    flagged: string[];
-}
-
 export interface MeetingScanInfo {
     at: string;
     ok: boolean;
@@ -272,13 +260,6 @@ export interface CommsMeeting {
     actions: MeetingAction[];
     readyAt: string | null;
     updatedAt: string;
-}
-
-/** What the Today poll carries of the meetings: enough to know when to read them again, and for the tab's badge. */
-export interface MeetingsDigest {
-    version: string;
-    /** When each recap of the last two weeks came in. */
-    ready: string[];
 }
 
 // ---- where the data comes from ------------------------------------------------------
@@ -1421,28 +1402,6 @@ async function digestOf(stream: Stream): Promise<ChatsDigest> {
     return { version: String(await readState<number>(`${stream.name}.version`, 0)), flagged: flagged.map((r) => r.updated_at) };
 }
 
-/**
- * A chat or email thread someone waits on the user in, as Needs you shows it: its latest day that
- * says so, this week. One per conversation, so a to-do made from it stays the same as the ask moves on.
- */
-export interface CommsNeed {
-    /** need:chat:<hash> or need:mail:<hash> of the conversation. */
-    key: string;
-    source: "chat" | "mail";
-    /** The chat or thread, and the day its ask was last seen. */
-    id: string;
-    day: string;
-    title: string;
-    /** A chat's kind (oneOnOne, group), or how an email reached the user (you, cc, list). */
-    kind: string;
-    people: string[];
-    needsYou: string;
-    summary: string;
-    lastAt: string;
-    /** The chat in Teams, or the email in Outlook on the web; "" when there's none. */
-    link: string;
-}
-
 /** The Needs you key of a conversation: the same for as long as it waits on the user. */
 export const commsNeedKey = (source: CommsNeed["source"], id: string): string => `need:${source}:${createHash("sha256").update(id).digest("hex").slice(0, 16)}`;
 
@@ -1542,15 +1501,9 @@ export type CommsSource = "teams" | "meetings" | "chats" | "mail" | "reviews";
 async function whoAmI(): Promise<TeamsMe> {
     const cached = await readState<{ me: TeamsMe; at: number } | null>("teams.me", null);
     if (cached?.me?.id && runtime.now() - cached.at < COMMS_LIMITS.meMs) return cached.me;
-    const client = await runtime.open("m365-user");
-    try {
-        const me = meFrom((await client.call("GetMyDetails", { select: "id,displayName,givenName,mail,userPrincipalName" })).json);
-        if (!me) throw new Error("Couldn't tell who you are from your Microsoft 365 profile.");
-        await writeState("teams.me", { me, at: runtime.now() });
-        return me;
-    } finally {
-        client.close();
-    }
+    const me = await withMcp("m365-user", readProfile, runtime.open);
+    await writeState("teams.me", { me, at: runtime.now() });
+    return me;
 }
 
 async function cursorsNow(): Promise<Map<string, string>> {
@@ -1573,13 +1526,8 @@ async function scanOnce(want: { asks: boolean; chats: boolean } = { asks: true, 
     const at = iso();
     const me = await whoAmI();
     const cursors = await cursorsNow();
-    const client = await runtime.open("teams");
-    let scan: TeamsScan;
-    try {
-        scan = await scanTeams(client, me, (id) => cursors.get(id) ?? null, runtime.now(), TEAMS_LIMITS);
-    } finally {
-        client.close();
-    }
+    const scan = await withMcp("teams", client =>
+        scanTeams(client, me, (id) => cursors.get(id) ?? null, runtime.now(), TEAMS_LIMITS), runtime.open);
     const found = want.asks ? await recordAsks(scan.asks, await runtime.orgs()) : 0;
     if (want.chats && (await commsEnabled("chats"))) await queueChatLines(scan.lines);
     await saveCursors(scan.cursors);
@@ -1612,13 +1560,8 @@ async function scanMailOnce(): Promise<MailScanInfo> {
     const known = new Set(
         (d.prepare("SELECT chat_id FROM comms_mail_lines UNION SELECT chat_id FROM comms_mail_days WHERE day >= ?").all(localDay(iso(runtime.now() - 3 * 86_400_000))) as Array<{ chat_id: string }>).map((r) => r.chat_id),
     );
-    const client = await runtime.open("mail");
-    let scan: MailScan;
-    try {
-        scan = await scanMail(client, me, { inbox: cursor("mail:inbox"), sent: cursor("mail:sent") }, (id) => known.has(id), (id) => kept.has(id), runtime.now(), MAIL_LIMITS);
-    } finally {
-        client.close();
-    }
+    const scan = await withMcp("mail", client =>
+        scanMail(client, me, { inbox: cursor("mail:inbox"), sent: cursor("mail:sent") }, (id) => known.has(id), (id) => kept.has(id), runtime.now(), MAIL_LIMITS), runtime.open);
     // Turned off while it read: what was read isn't kept.
     const found = (await commsEnabled("mail")) ? await queueMailLines(scan.lines) : 0;
     const put = d.prepare("INSERT INTO comms_cursors (key, at) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET at = excluded.at");

@@ -7,7 +7,8 @@ import type { PR } from "./types.js";
 import type { ChatImage } from "./chatImages.js";
 import type { RunMode } from "./modelChoice.js";
 import type { Review } from "./reviewPreview.js";
-import type { ChatsDigest, MeetingsDigest } from "./commsModel.js";
+import type { CommsNeed, ChatsDigest, MeetingsDigest } from "../../src/comms-contract.js";
+export type { CommsNeed } from "../../src/comms-contract.js";
 import { s360NeedLine, s360TodoKey, s360Why, type S360Item, type S360Need, type S360Today } from "./s360Model.js";
 
 export type WorkerState = "working" | "needsInput" | "turnDone" | "idle" | "stopped" | "error";
@@ -1085,25 +1086,6 @@ export interface TodayData {
   devis?: DevisBanner | null;
   /** A release ready, installing, just live, failed, or paused by your source: the other banner. */
   update?: UpdateBanner | null;
-}
-
-/** A chat or email thread someone waits on the user in: its latest day that says so (comms.mts commsNeeds). */
-export interface CommsNeed {
-  /** need:chat:<hash> or need:mail:<hash>: the same while the conversation waits on the user. */
-  key: string;
-  source: "chat" | "mail";
-  id: string;
-  day: string;
-  /** A group's topic, the other person of a 1:1, or the email's subject. */
-  title: string;
-  /** A chat's kind (oneOnOne, group), or how an email reached the user (you, cc, list). */
-  kind: string;
-  people: string[];
-  needsYou: string;
-  summary: string;
-  lastAt: string;
-  /** The chat in Teams, or the email in Outlook on the web; "" when there's none. */
-  link: string;
 }
 
 /** Who waits, in a few words: "Dana Lee", "Dana and Lee", "Dana and 2 others". */

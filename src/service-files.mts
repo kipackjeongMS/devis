@@ -72,8 +72,12 @@ export function writeServicePort(userData: string, port: number): void {
 /** The installed backend's identity: a hash of its modules. A client only reuses a service built from the same code. */
 export function buildId(appDir: string): string {
     const hash = createHash("sha256");
-    for (const name of readdirSync(appDir).filter((n) => n.endsWith(".mjs")).sort()) {
-        hash.update(name).update("\0").update(readFileSync(join(appDir, name))).update("\0");
+    for (const dir of ["", "core"]) {
+        const path = join(appDir, dir);
+        if (dir && !existsSync(path)) continue;
+        for (const name of readdirSync(path).filter((n) => n.endsWith(".mjs")).sort()) {
+            hash.update(join(dir, name)).update("\0").update(readFileSync(join(path, name))).update("\0");
+        }
     }
     return hash.digest("hex").slice(0, 16);
 }

@@ -4,7 +4,7 @@
 
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { findAzureCli } from "./machine-tools.mjs";
+import { findAzureCli } from "./cli.mjs";
 
 interface TokenCache {
     value: string;

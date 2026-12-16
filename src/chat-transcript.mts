@@ -5,7 +5,7 @@
 // other without a visible change.
 
 import { REVIEW_RESULT, REVIEW_TOOL, readReview, type Review } from "./worker-review.mjs";
-import { completedSummary, isChatAnswer } from "./chat-output.mjs";
+import { completedSummary, isChatAnswer } from "./core/chat-output.mjs";
 
 /** An image the user pasted into a chat: its file name in the app's images folder, and what to call it. */
 export interface ChatImage {

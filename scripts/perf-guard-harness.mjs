@@ -7,8 +7,8 @@ const [cssRaw, notifyWatch, reviewPanel, azauth, ado, main] = await Promise.all(
   read("../web/style.css"),
   read("../web/src/notifyWatch.ts"),
   read("../web/src/reviewPanel.ts"),
-  read("../src/azauth.mts"),
-  read("../src/ado.mts"),
+  read("../src/core/azauth.mts"),
+  read("../src/core/ado-http.mts"),
   read("../src/main.mts"),
 ]);
 
@@ -55,7 +55,7 @@ assert.match(reviewPanel, /if \(panel\.isConnected\) void refreshReviewPanel\(/,
 assert.match(azauth, /const _inflight = new Map<string, Promise<string>>\(\);/, "concurrent token requests share one az call");
 assert.match(azauth, /"taskkill", \["\/pid", String\(pid\), "\/T", "\/F"\]/, "a stuck az call is killed with its whole tree");
 assert.match(azauth, /TOKEN_TIMEOUT_MS = \d/, "az calls time out");
-assert.match(ado, /req\.setTimeout\(REQUEST_TIMEOUT_MS,/, "ADO requests time out");
+assert.match(ado, /const timeoutMs = opts\.timeoutMs \?\? REQUEST_TIMEOUT_MS;\s*req\.setTimeout\(timeoutMs,/, "ADO requests time out");
 assert.match(
   ado,
   /!retried && method === "GET" && req\.reusedSocket && err\.code === "ECONNRESET"/,

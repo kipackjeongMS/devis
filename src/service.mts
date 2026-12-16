@@ -188,7 +188,7 @@ async function main(): Promise<void> {
     (await import("./machine-tools.mjs")).prepareGit();
 
     const { startServer } = await import("./server.mjs");
-    const { apiActivity } = await import("./api.mjs");
+    const { apiActivity, handleApi } = await import("./api.mjs");
     const { sendJson, readBody } = await import("./http.mjs");
     const { startReviewRunner, stopReviewRunner, reviewRunnerActivity } = await import("./review-runner.mjs");
     const { startPipelineRunner, stopPipelineRunner, pipelineActivity } = await import("./pipeline-runner.mjs");
@@ -206,7 +206,7 @@ async function main(): Promise<void> {
     const { startMaintenance, stopMaintenance } = await import("./maintenance.mjs");
     const { watchShips } = await import("./devis-self.mjs");
     const { startUpdates, stopUpdates, updatesActivity } = await import("./updates.mjs");
-    const { stopCopilotClient, warmCopilot } = await import("./copilot-runtime.mjs");
+    const { stopCopilotClient, warmCopilot } = await import("./core/copilot-runtime.mjs");
     const { setupActivity } = await import("./setup-actions.mjs");
     const { closeDb } = await import("./store.mjs");
 
@@ -271,7 +271,7 @@ async function main(): Promise<void> {
         return true;
     };
 
-    const running = await startServer(join(appDir, "web"), { routes, port: readServicePort(userData) });
+    const running = await startServer(join(appDir, "web"), { api: handleApi, routes, port: readServicePort(userData) });
     info.url = running.url;
     writeServicePort(userData, Number(new URL(running.url).port));
     let stopShipWatch = (): void => undefined;

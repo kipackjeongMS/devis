@@ -1,6 +1,4 @@
-// One Copilot CLI runtime shared by every SDK session the desktop app runs:
-// background reviewers, the reviewer chat, Ask/Elaborate, rephrase, the model
-// catalog, and the Workspace's Lead, workers and write-ups. It runs through Agency
+// One Copilot CLI runtime shared by every SDK session in the process. It runs through Agency
 // (`agency copilot`), so every session gets Agency's MCP servers, plugins and
 // session tracking, on the user's own Copilot login and session store (a
 // session can be reopened with `agency copilot --resume <id>`). Agency would run
@@ -15,18 +13,15 @@
 // Every session has tool search on (withToolSearch), so the MCP servers' tool definitions
 // load only as the model looks them up instead of filling its prompt.
 
-import { sessionModelState, type ModelState } from "./session-model.mjs";
-import { CHAT_REPLY_RULE, completedSummary, isChatAnswer } from "./chat-output.mjs";
+import { completedSummary, isChatAnswer } from "./chat-output.mjs";
 import { outsideEnv } from "./outside-env.mjs";
 import {
     CopilotClient,
     RuntimeConnection,
     type CopilotSession,
-    type MCPServerConfig,
     type MessageOptions,
     type SessionConfig,
     type SessionEvent,
-    type PermissionHandler,
     type ToolSearchConfig,
 } from "@github/copilot-sdk";
 import { execFile } from "node:child_process";
@@ -35,9 +30,8 @@ import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { APP_NAME } from "./brand.mjs";
 import { keepTreeLow } from "./runtime-priority.mjs";
-import { sharedMcpServers, sharedPlaywrightReady, startSharedPlaywright, stopSharedPlaywright } from "./shared-playwright.mjs";
+import { sharedPlaywrightReady, startSharedPlaywright, stopSharedPlaywright } from "./shared-playwright.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -117,7 +111,7 @@ export const copilotVersion = (): string | null => runningVersion;
 /** What to say when the runtime is too old for something Devis asked of it. */
 export function explainCopilotError(message: string): string {
     if (!/Unhandled method session\.options\.update/i.test(message)) return message;
-    return `Copilot ${runningVersion ? `CLI ${runningVersion} is` : "is"} too old for ${APP_NAME}: it needs ${MIN_COPILOT_VERSION} or newer. Run copilot update in a terminal, then restart ${APP_NAME}.`;
+    return `Copilot ${runningVersion ? `CLI ${runningVersion} is` : "is"} too old for Devis: it needs ${MIN_COPILOT_VERSION} or newer. Run copilot update in a terminal, then restart Devis.`;
 }
 
 /**
@@ -312,54 +306,6 @@ export function agencyExePath(): string | null {
     const path = agencyExpectedPath();
     return existsSync(path) ? path : null;
 }
-
-// Agency MCP servers attached to PR sessions, scoped to the PR's own org and
-// project: ADO (related PRs, repos) and Bluebird (code search). They replace
-// Agency's unscoped servers of the same names in that session.
-export function reviewMcpServers(org: string, project: string): Record<string, MCPServerConfig> {
-    const agency = agencyExePath();
-    if (!agency) return {};
-    return {
-        ado: { type: "local", command: agency, args: ["mcp", "ado", "--org", org], tools: ["*"] },
-        bluebird: {
-            type: "local",
-            command: agency,
-            args: ["mcp", "bluebird", "--org", org, "--project", project],
-            tools: ["*"],
-        },
-    };
-}
-
-/**
- * PR sessions process untrusted PR content. They may read files, use the app's
- * tools and call any MCP tool (every server Agency and the user's config provide
- * is on, by the user's choice); shell commands, file writes and URL fetches are
- * refused.
- */
-export const reviewPermissionHandler: PermissionHandler = (request) => {
-    if (request.kind === "read" || request.kind === "custom-tool" || request.kind === "mcp") return { kind: "approve-once" };
-    return {
-        kind: "reject",
-        feedback: `${request.kind} access is disabled in PR sessions because they process untrusted PR content. Use the PR data you were given and your MCP tools.`,
-    };
-};
-
-export function prSessionOptions(org: string, project: string) {
-    return {
-        clientName: CLIENT_NAME,
-        workingDirectory: sessionWorkingDirectory(),
-        mcpServers: { ...sharedMcpServers(), ...reviewMcpServers(org, project) },
-        onPermissionRequest: reviewPermissionHandler,
-    };
-}
-
-/**
- * What the Lead and workers are told about the web. web_fetch is the runtime's own tool
- * (a "url" permission request, approved without asking); web_search comes from the
- * GitHub MCP server, which may be deferred behind tool_search_tool.
- */
-export const WEB_BRIEF =
-    "You have the web: search it with web_search and read any page with web_fetch, without asking the user. If web_search isn't in your tool list, find it with tool_search_tool. Use them for docs, release notes, error messages and anything the repositories and MCP servers don't cover, and say which pages you used.";
 
 /** Last top-level assistant reply text, or "" when the turn produced none. */
 export function replyText(reply: AssistantReply): string {
@@ -564,52 +510,23 @@ export async function sendReply(session: SettleSession & Pick<CopilotSession, "a
     }
 }
 
-export interface OneShotOptions {
-    chat?: boolean;
-    signal?: AbortSignal;
-    model?: string;
-    effort?: string;
-    onModel?: (state: ModelState) => void;
-    attachments?: MessageOptions["attachments"];
-    timeoutMs?: number;
-}
-
-export function oneShotConfig(options: OneShotOptions): SessionConfig {
-    const model = options.model?.trim();
-    return {
-        clientName: CLIENT_NAME,
-        workingDirectory: sessionWorkingDirectory(),
-        model: model && model !== "auto" ? model : undefined,
-        reasoningEffort: (options.effort || undefined) as SessionConfig["reasoningEffort"],
-        skipCustomInstructions: true,
-        ...(options.chat ? { systemMessage: { mode: "append" as const, content: CHAT_REPLY_RULE } } : {}),
-        mcpServers: sharedMcpServers(),
-        onPermissionRequest: reviewPermissionHandler,
-    };
-}
-
-/** Answer one prompt in a throwaway session that is deleted afterwards. */
-export function runOneShot(prompt: string, options: OneShotOptions = {}): Promise<string> {
+/** Own just this session. The process still owns the shared client. */
+export function withTemporarySession<T>(
+    config: () => SessionConfig,
+    run: (session: CopilotSession) => Promise<T>,
+    signal?: AbortSignal,
+): Promise<T> {
     return withCopilotClient(async (client) => {
-        options.signal?.throwIfAborted();
-        const session = await client.createSession(oneShotConfig(options));
+        signal?.throwIfAborted();
+        const session = await client.createSession(config());
         try {
-            if (options.onModel) options.onModel(await sessionModelState(session));
-            const reply = await sendReply(
-                session,
-                { prompt, attachments: options.attachments },
-                options.timeoutMs ?? 180_000,
-                { chat: options.chat, signal: options.signal, onMissedIdle: () => console.warn("[copilot] a one-shot reply ended without session.idle; recovered") },
-            );
-            const text = replyText(reply);
-            if (!text) throw new Error("Copilot returned an empty reply");
-            return text;
+            return await run(session);
         } catch (error) {
-            if (!options.signal?.aborted) await session.abort().catch(() => undefined);
+            if (!signal?.aborted) await session.abort().catch(() => undefined);
             throw error;
         } finally {
-            await session.disconnect().catch(() => undefined);
-            await client.deleteSession(session.sessionId).catch(() => undefined);
+            await session.disconnect().catch((e: Error) => console.warn(`[copilot] disconnect: ${e.message}`));
+            await client.deleteSession(session.sessionId).catch((e: Error) => console.warn(`[copilot] delete session: ${e.message}`));
         }
     });
 }
