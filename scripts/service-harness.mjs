@@ -4,7 +4,7 @@
 // from stale files.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,6 +17,18 @@ const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 for (const key of Object.keys(process.env)) if (/^(ADO_PR_OPS_|DEVIS_|ELECTRON_)/i.test(key)) delete process.env[key];
 const svc = await import("../service-files.mjs");
 const { ServiceLifecycle } = await import("../service-lifecycle.mjs");
+
+const build = mkdtempSync(join(tmpdir(), "devis-build-"));
+try {
+    mkdirSync(join(build, "core"));
+    const module = join(build, "core", "runtime.mjs");
+    writeFileSync(module, "v1");
+    const first = svc.buildId(build);
+    writeFileSync(module, "v2");
+    assert.notEqual(svc.buildId(build), first, "a Core-only change replaces the service");
+} finally {
+    rmSync(build, { recursive: true, force: true });
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(check, label, timeoutMs = 15_000) {

@@ -8,8 +8,8 @@
 
 import { JarvisError, asJarvisId, getDomain, jarvisDb, onDomainDone } from "./jarvis-store.mjs";
 import { NEED_KEY, type NeedKind } from "./jarvis-needs.mjs";
-import { openableOutlookLink } from "./outlook-link.mjs";
-import { s360Link } from "./s360-link.mjs";
+import { openableOutlookLink } from "./core/outlook-link.mjs";
+import { s360Link } from "./core/s360-link.mjs";
 
 export interface Todo {
     id: number;

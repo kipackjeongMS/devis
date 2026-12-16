@@ -4,7 +4,8 @@
 
 import { randomUUID } from "node:crypto";
 import { defineTool, type Tool } from "@github/copilot-sdk";
-import { explainCopilotError, prSessionOptions, sendAndSettle, withCopilotClient, type SettleSession } from "./copilot-runtime.mjs";
+import { explainCopilotError, sendAndSettle, withCopilotClient, type SettleSession } from "./core/copilot-runtime.mjs";
+import { prSessionOptions } from "./review-runtime.mjs";
 import { publishReview, PUBLISH_REVIEW_SCHEMA } from "./review-publish.mjs";
 import {
     acknowledgeReviewJobs,

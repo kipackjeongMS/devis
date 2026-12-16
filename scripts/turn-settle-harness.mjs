@@ -2,7 +2,7 @@
 // idle never arrives but the runtime says it's done; a stop always ends the wait.
 import assert from "node:assert/strict";
 
-const rt = await import("../copilot-runtime.mjs");
+const rt = await import("../core/copilot-runtime.mjs");
 const { sendAndSettle, SETTLE, TurnStoppedError } = rt;
 Object.assign(SETTLE, { checkMs: 20, checkTimeoutMs: 40, stopPollMs: 10, stopGraceMs: 200 });
 
@@ -398,10 +398,11 @@ for (const label of ["busy", "no answer"]) {
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const src = (name) => readFileSync(join(import.meta.dirname, "..", "src", name), "utf8").replace(/\r\n/g, "\n");
-    for (const file of ["jarvis-workers.mts", "jarvis-lead.mts", "jarvis-overview.mts", "reviewer-session.mts", "review-runner.mts", "copilot-runtime.mts"]) {
+    const runtime = join("core", "copilot-runtime.mts");
+    for (const file of ["jarvis-workers.mts", "jarvis-lead.mts", "jarvis-overview.mts", "reviewer-session.mts", "review-runner.mts", runtime]) {
         const code = src(file).replace(/^\s*(\/\/|\*).*$/gm, "");
         assert.doesNotMatch(code.replace(/session\.sendAndWait\(message, timeoutMs\)/, ""), /\.sendAndWait\(/, `${file} waits through sendAndSettle`);
-        if (file !== "copilot-runtime.mts") assert.match(code, /sendAndSettle\(/, `${file} uses sendAndSettle`);
+        if (file !== runtime) assert.match(code, /sendAndSettle\(/, `${file} uses sendAndSettle`);
     }
     const workers = src("jarvis-workers.mts");
     assert.match(workers, /signal: stopTurn\.signal/, "a worker's Stop ends its turn's wait");

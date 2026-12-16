@@ -27,7 +27,8 @@ import {
     runInReviewerSession,
     sendReviewerChat,
 } from "./reviewer-session.mjs";
-import { resolveCopilotRuntime, runOneShot } from "./copilot-runtime.mjs";
+import { resolveCopilotRuntime } from "./core/copilot-runtime.mjs";
+import { runOneShot } from "./review-runtime.mjs";
 import { queueReviewTargets } from "./review-task.mjs";
 import {
     listAssignedPRs,

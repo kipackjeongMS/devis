@@ -17,7 +17,8 @@ const id = "0a1b2c3d-0000-4000-8000-000000000000";
 
 // Each import with its own query is a fresh module, so each reads the environment again.
 let fresh = 0;
-const load = () => import(`../copilot-runtime.mjs?case=${++fresh}`);
+const load = () => import(`../core/copilot-runtime.mjs?case=${++fresh}`);
+const review = await import("../review-runtime.mjs");
 
 try {
     // ---- with Agency: pointed at the Copilot built into Devis, the version the SDK is built for ----
@@ -33,7 +34,7 @@ try {
         warning: null,
     });
     assert.deepEqual(await rt.resumeCommand(id), { command: agency, args: ["copilot", "--resume", id] }, "terminals reopen through Agency too");
-    assert.deepEqual(Object.keys(rt.reviewMcpServers("msazure", "Azure AppConfig")).sort(), ["ado", "bluebird"], "PR sessions scope ado and bluebird to the PR");
+    assert.deepEqual(Object.keys(review.reviewMcpServers("msazure", "Azure AppConfig")).sort(), ["ado", "bluebird"], "PR sessions scope ado and bluebird to the PR");
     // Opting out leaves Agency to its own Copilot.
     process.env.ADO_PR_OPS_AGENCY_OWN_COPILOT = "1";
     rt = await load();
@@ -76,15 +77,15 @@ try {
     assert.deepEqual(plain.args, []);
     assert.match(plain.warning, /Agency isn't installed \(looked for .+missing.+agency\.exe\), so Copilot runs on the Copilot CLI/);
     assert.deepEqual(await rt.resumeCommand(id), { command: copilot, args: ["--resume", id] });
-    assert.deepEqual(rt.reviewMcpServers("msazure", "P"), {}, "no Agency, no Agency MCP servers");
+    assert.deepEqual(review.reviewMcpServers("msazure", "P"), {}, "no Agency, no Agency MCP servers");
 
     // ---- every MCP server on in every session, and callable ----
-    const options = rt.prSessionOptions("msazure", "P");
+    const options = review.prSessionOptions("msazure", "P");
     assert.equal("disabledMcpServers" in options, false, "no MCP server is turned off");
     // ... found by tool search, so their definitions can't fill the prompt and block every turn.
     assert.deepEqual(rt.withToolSearch({ model: "m" }), { model: "m", toolSearch: { enabled: true } }, "tool search is on by default");
     assert.deepEqual(rt.withToolSearch({ toolSearch: { enabled: false } }), { toolSearch: { enabled: false } }, "a session's own choice stands");
-    const allow = rt.reviewPermissionHandler;
+    const allow = review.reviewPermissionHandler;
     assert.deepEqual(allow({ kind: "mcp", serverName: "mail", toolName: "SendEmailWithAttachments", readOnly: false }), { kind: "approve-once" }, "writes included");
     assert.deepEqual(allow({ kind: "mcp", serverName: "ado", toolName: "repo_pull_request", readOnly: true }), { kind: "approve-once" });
     assert.deepEqual(allow({ kind: "read", path: "x" }), { kind: "approve-once" });
@@ -94,10 +95,10 @@ try {
 
     // ---- the runtime's environment: everything but the app's own settings ----
     // A worker's shell inherits it, and a harness run there must not open the running app's data.
-    const { outsideEnv } = await import("../outside-env.mjs");
+    const { outsideEnv } = await import("../core/outside-env.mjs");
     const appEnv = { ADO_PR_OPS_DB_PATH: "live.db", ado_pr_ops_jarvis_dir: "live", DEVIS_X: "1", ELECTRON_RUN_AS_NODE: "1" };
     assert.deepEqual(outsideEnv({ ...appEnv, PATH: "p", TOOL_SEARCH: "true", UNSET: undefined }), { PATH: "p", TOOL_SEARCH: "true" });
-    const source = readFileSync(new URL("../src/copilot-runtime.mts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../src/core/copilot-runtime.mts", import.meta.url), "utf8");
     assert.match(source, /const env = \{ \.\.\.outsideEnv\(\), \.\.\.runtime\.env \};/, "the runtime always starts on the outside environment");
     assert.match(source, /RuntimeConnection\.forStdio\(\{ path: runtime\.command, args: runtime\.args, env \}\)/);
     console.log("copilot-runtime harness: ok");

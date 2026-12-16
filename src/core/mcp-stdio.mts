@@ -35,6 +35,20 @@ export interface McpClient {
     close(): void;
 }
 
+/** Use one connection for a scan and release it even if a page fails. */
+export async function withMcp<S extends string, T>(
+    server: S,
+    read: (client: McpClient) => Promise<T>,
+    open: (server: S) => Promise<McpClient> = openMcp,
+): Promise<T> {
+    const client = await open(server);
+    try {
+        return await read(client);
+    } finally {
+        client.close();
+    }
+}
+
 const THROTTLED = /\b429\b|too ?many ?requests|throttl/i;
 
 /** The first JSON object or array in a tool's text: whole, or on a line of its own between notes. */

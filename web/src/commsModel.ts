@@ -3,6 +3,7 @@
 // Pure, so the harness can test it.
 
 import type { Todo } from "./jarvisModel.js";
+export type { ChatsDigest, MeetingsDigest } from "../../src/comms-contract.js";
 
 export type RecapState = "upcoming" | "pending" | "ready" | "none" | "noaccess";
 
@@ -35,12 +36,6 @@ export interface CommsMeeting {
   actions: MeetingAction[];
   readyAt: string | null;
   updatedAt: string;
-}
-
-/** What the Today poll carries of the meetings: when to read them again, and when each recap came in. */
-export interface MeetingsDigest {
-  version: string;
-  ready: string[];
 }
 
 export interface MeetingScanInfo {
@@ -139,12 +134,6 @@ export interface CommsChat {
   /** The chat in Teams. */
   link: string;
   updatedAt: string;
-}
-
-export interface ChatsDigest {
-  version: string;
-  /** When each important or waiting-on-you conversation last moved. */
-  flagged: string[];
 }
 
 export interface ChatsInfo {

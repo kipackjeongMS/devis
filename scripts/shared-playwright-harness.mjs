@@ -29,7 +29,7 @@ if (mode === "listen") {
 const userConfig = { mcpServers: { ado: { type: "http", url: "https://example.test" }, browser: { type: "local", command: "npx", args: ["-y", "@playwright/mcp@latest"], tools: ["browser_navigate"] } } };
 
 let fresh = 0;
-const load = () => import(`../shared-playwright.mjs?case=${++fresh}`);
+const load = () => import(`../core/shared-playwright.mjs?case=${++fresh}`);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check, what, ms = 15_000) {
     const end = Date.now() + ms;
@@ -185,7 +185,7 @@ try {
         const pidFile = nextPidFile();
         writeFileSync(
             service,
-            `const sp = await import(${JSON.stringify(new URL("../shared-playwright.mjs", import.meta.url).href)});
+            `const sp = await import(${JSON.stringify(new URL("../core/shared-playwright.mjs", import.meta.url).href)});
 let guard = 0;
 const instance = new sp.SharedPlaywright({
     readConfig: () => (${JSON.stringify(userConfig)}),

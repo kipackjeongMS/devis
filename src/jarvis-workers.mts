@@ -20,8 +20,8 @@ import {
     type SessionConfig,
     type Tool,
 } from "@github/copilot-sdk";
-import { CLIENT_NAME, replyText, resumeCommand, sendAndSettle, TurnStoppedError, WEB_BRIEF, withCopilotClient } from "./copilot-runtime.mjs";
-import { sharedMcpServers } from "./shared-playwright.mjs";
+import { CLIENT_NAME, replyText, resumeCommand, sendAndSettle, TurnStoppedError, withCopilotClient } from "./core/copilot-runtime.mjs";
+import { sharedMcpServers } from "./core/shared-playwright.mjs";
 import { chatSelection, effortProblem, carriedEffort, getModelCatalog, sessionModelState, switchSessionModel, type ModelChoice, type ModelState } from "./models.mjs";
 import {
     applyCommandResult,
@@ -41,7 +41,7 @@ import {
 import { MessageQueue, sendMode, steer, type QueuedMessage } from "./chat-queue.mjs";
 import { imageAttachments, requestImages, type ChatImage } from "./chat-images.mjs";
 import { promptFor, sameImages } from "./chat-transcript.mjs";
-import { CHAT_REPLY_RULE } from "./chat-output.mjs";
+import { CHAT_REPLY_RULE, WEB_BRIEF } from "./chat-output.mjs";
 import { ChatTranscript, type ChatMessage, type EventLike } from "./chat-transcript.mjs";
 import {
     JarvisError,
@@ -96,13 +96,13 @@ import { isPrCreateCall, linkFromWorker, notePrCreated, noteWorkerTurn, type Too
 import type { WorkItem } from "./service-files.mjs";
 import { sideInvocation, endParentAsides } from "./side-sessions.mjs";
 import { REVIEW_RESULT, REVIEW_TOOL, readReview, teamsMessageBody, type Review } from "./worker-review.mjs";
-import { openMcp, type McpClient } from "./mcp-stdio.mjs";
+import { openMcp, type McpClient } from "./core/mcp-stdio.mjs";
 import { runNotesAction } from "./jarvis-notes.mjs";
 import { domainValidationTool } from "./jarvis-validation-agent.mjs";
 import { domainPrBuildsTool } from "./jarvis-pr-builds.mjs";
 import { domainPrCommentsTool } from "./jarvis-pr-comments.mjs";
 import { openWorkspaceIde } from "./workspace-ide.mjs";
-import { outsideEnv } from "./outside-env.mjs";
+import { outsideEnv } from "./core/outside-env.mjs";
 import { APP_NAME, LEAD_NAME } from "./brand.mjs";
 import {
     MAIN,

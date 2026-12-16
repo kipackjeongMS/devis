@@ -7,7 +7,7 @@
 //   - broad: in a group or meeting chat, asks for a review in so many words, and
 //     isn't addressed to someone else (an @mention of another person, not a group).
 
-import { parsePrRefs, type PrRef } from "./jarvis-prs.mjs";
+import { parsePrRefs, type PrRef } from "./pr-links.mjs";
 import { McpError, type McpClient } from "./mcp-stdio.mjs";
 
 export interface TeamsMe {
@@ -201,6 +201,12 @@ export function meFrom(json: any): TeamsMe | null {
     if (typeof u?.id !== "string" || !u.id) return null;
     const name = String(u.displayName || "").trim();
     return { id: u.id, name, given: String(u.givenName || "").trim() || name.split(" ")[0] || "", mail: String(u.mail || u.userPrincipalName || "").trim() };
+}
+
+export async function readProfile(client: McpClient): Promise<TeamsMe> {
+    const me = meFrom((await client.call("GetMyDetails", { select: "id,displayName,givenName,mail,userPrincipalName" })).json);
+    if (!me) throw new Error("Couldn't tell who you are from your Microsoft 365 profile.");
+    return me;
 }
 
 export interface TeamsScan {

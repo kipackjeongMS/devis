@@ -234,9 +234,9 @@ export async function readGhAccount(exe: string, timeoutMs = 20_000): Promise<Gh
 /** The real machine. */
 export async function machineProbes(): Promise<SetupProbes> {
     const [{ resolveCopilotRuntime, resolveCopilotCliPath, withCopilotClient, agencyExePath, olderThan, MIN_COPILOT_VERSION }, tools, { getAzToken }, { ADO_RESOURCE }, { installedIdes }] = await Promise.all([
-        import("./copilot-runtime.mjs"),
+        import("./core/copilot-runtime.mjs"),
         import("./machine-tools.mjs"),
-        import("./azauth.mjs"),
+        import("./core/azauth.mjs"),
         import("./ado.mjs"),
         import("./workspace-ide.mjs"),
     ]);

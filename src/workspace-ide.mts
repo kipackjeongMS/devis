@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { JarvisError } from "./jarvis-store.mjs";
-import { outsideEnv } from "./outside-env.mjs";
+import { outsideEnv } from "./core/outside-env.mjs";
 
 const IDES = {
     vscode: { label: "VSCode", folder: "Microsoft VS Code", exe: "Code.exe" },

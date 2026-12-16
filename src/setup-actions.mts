@@ -243,7 +243,7 @@ const realEnv: SetupEnv = {
     openConsole: openConsoleWindow,
     azureCli: () => null,
     async azureAccount() {
-        const [{ clearAzTokenCache, getAzToken }, { ADO_RESOURCE }, { tokenAccount }] = await Promise.all([import("./azauth.mjs"), import("./ado.mjs"), import("./setup-checks.mjs")]);
+        const [{ clearAzTokenCache, getAzToken }, { ADO_RESOURCE }, { tokenAccount }] = await Promise.all([import("./core/azauth.mjs"), import("./ado.mjs"), import("./setup-checks.mjs")]);
         clearAzTokenCache();
         return tokenAccount(await getAzToken(ADO_RESOURCE));
     },
@@ -256,19 +256,19 @@ const realEnv: SetupEnv = {
         };
     },
     async restartForAgency() {
-        const { resolveCopilotRuntime } = await import("./copilot-runtime.mjs");
+        const { resolveCopilotRuntime } = await import("./core/copilot-runtime.mjs");
         const runtime = await resolveCopilotRuntime().catch(() => null);
         return runtime?.via !== "agency";
     },
     async copilotLogin() {
-        const { agencyExePath, resolveCopilotCliPath } = await import("./copilot-runtime.mjs");
+        const { agencyExePath, resolveCopilotCliPath } = await import("./core/copilot-runtime.mjs");
         const agency = agencyExePath();
         if (agency) return [agency, "copilot", "login"];
         const cli = await resolveCopilotCliPath().catch(() => null);
         return cli ? [cli, "login"] : null;
     },
     async copilotAccount() {
-        const { withCopilotClient, stopCopilotClient } = await import("./copilot-runtime.mjs");
+        const { withCopilotClient, stopCopilotClient } = await import("./core/copilot-runtime.mjs");
         const read = () => withCopilotClient((client) => client.getAuthStatus());
         let auth = await read();
         // A runtime that started signed out may not notice the new sign-in. Nothing runs on it while
@@ -324,7 +324,7 @@ let machineLoaded = false;
 /** The machine lookups load lazily, so the harness can run this module without them. */
 async function machine(): Promise<SetupEnv> {
     if (env !== realEnv || machineLoaded) return env;
-    const [tools, { agencyExePath }] = await Promise.all([import("./machine-tools.mjs"), import("./copilot-runtime.mjs")]);
+    const [tools, { agencyExePath }] = await Promise.all([import("./machine-tools.mjs"), import("./core/copilot-runtime.mjs")]);
     realEnv.azureCliDir = tools.devisAzureCliDir;
     realEnv.azureCli = () => tools.findAzureCli().command;
     realEnv.agencyPath = agencyExePath;

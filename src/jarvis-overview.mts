@@ -12,9 +12,9 @@
 
 import { createHash } from "node:crypto";
 import type { CopilotSession } from "@github/copilot-sdk";
-import { CLIENT_NAME, replyText, sendAndSettle, sessionWorkingDirectory, withCopilotClient } from "./copilot-runtime.mjs";
-import { sharedMcpServers } from "./shared-playwright.mjs";
-import { getAvailableModels } from "./models.mjs";
+import { CLIENT_NAME, replyText, sendAndSettle, sessionWorkingDirectory, withCopilotClient } from "./core/copilot-runtime.mjs";
+import { sharedMcpServers } from "./core/shared-playwright.mjs";
+import { getAvailableModels, PREFERRED_MODELS } from "./models.mjs";
 import {
     clip,
     countWriteups,
@@ -52,9 +52,6 @@ export const OVERVIEW_LIMITS = {
     maxBulletChars: 200,
     maxChars: 600,
 };
-
-/** Small, fast models first. The first one the user's Copilot offers is used. */
-export const PREFERRED_MODELS = ["claude-haiku-4.5", "claude-haiku-5.5", "gpt-5.4-mini", "gpt-5-mini"];
 
 // ---- inputs -------------------------------------------------------------------------
 

@@ -113,18 +113,23 @@ export function meetingChatLink(joinUrl: string): string | null {
 
 export const meetingId = (eventId: string): string => createHash("sha256").update(eventId).digest("hex").slice(0, 24);
 
-/** The Teams meetings in a ListCalendarView result: online, not cancelled, not all-day, not declined. */
-export function meetingsFrom(json: any): CalendarMeeting[] {
+export interface CalendarEntry extends Omit<CalendarMeeting, "joinUrl"> {
+    allDay: boolean;
+    /** Only Teams meetings have a join link here. */
+    joinUrl: string | null;
+}
+
+function calendarEntries(json: any): CalendarEntry[] {
     const events = (Array.isArray(json?.value) ? json.value : []) as any[];
-    const out: CalendarMeeting[] = [];
+    const out: CalendarEntry[] = [];
     for (const e of events) {
-        if (!e || typeof e.id !== "string" || e.isCancelled || e.isAllDay) continue;
-        const joinUrl = typeof e.onlineMeeting?.joinUrl === "string" ? e.onlineMeeting.joinUrl : "";
-        if (!e.isOnlineMeeting || !/^https:\/\/teams\.microsoft\.com\//i.test(joinUrl)) continue;
+        if (!e || typeof e.id !== "string" || e.isCancelled) continue;
         if (String(e.responseStatus?.response || "").toLowerCase() === "declined") continue;
         const start = calendarTime(e.start);
         const end = calendarTime(e.end);
         if (!start || !end) continue;
+        const link = e.onlineMeeting?.joinUrl;
+        const joinUrl = e.isOnlineMeeting && typeof link === "string" && /^https:\/\/teams\.microsoft\.com\//i.test(link) ? link : null;
         out.push({
             id: meetingId(e.id),
             subject: clip(e.subject, MEETING_LIMITS.titleChars) || "(no title)",
@@ -132,18 +137,28 @@ export function meetingsFrom(json: any): CalendarMeeting[] {
             end,
             organizer: clip(e.organizer?.emailAddress?.name, 120),
             attendees: Array.isArray(e.attendees) ? e.attendees.length : 0,
+            allDay: !!e.isAllDay,
             joinUrl,
-            chatLink: meetingChatLink(joinUrl),
+            chatLink: joinUrl ? meetingChatLink(joinUrl) : null,
         });
     }
     return out;
 }
 
+function teamsMeetings(entries: CalendarEntry[]): CalendarMeeting[] {
+    return entries.flatMap(({ allDay, joinUrl, ...event }) => !allDay && joinUrl ? [{ ...event, joinUrl }] : []);
+}
+
+/** The subset of a calendar view eligible for meeting recaps. */
+export function meetingsFrom(json: unknown): CalendarMeeting[] {
+    return teamsMeetings(calendarEntries(json));
+}
+
 /** The fields a meetings list asks the calendar for. */
 export const MEETING_FIELDS = "subject,start,end,isOnlineMeeting,onlineMeeting,organizer,attendees,isCancelled,isAllDay,responseStatus";
 
-/** The user's Teams meetings between two times. */
-export async function listMeetings(client: McpClient, from: string, to: string): Promise<CalendarMeeting[]> {
+/** All scheduled events, including offline appointments and time blocks. */
+export async function listCalendar(client: McpClient, from: string, to: string): Promise<CalendarEntry[]> {
     const res = await client.call("ListCalendarView", {
         startDateTime: from,
         endDateTime: to,
@@ -151,7 +166,11 @@ export async function listMeetings(client: McpClient, from: string, to: string):
         select: MEETING_FIELDS,
         top: MEETING_LIMITS.listTop,
     });
-    return meetingsFrom(res.json);
+    return calendarEntries(res.json);
+}
+
+export async function listMeetings(client: McpClient, from: string, to: string): Promise<CalendarMeeting[]> {
+    return teamsMeetings(await listCalendar(client, from, to));
 }
 
 /**

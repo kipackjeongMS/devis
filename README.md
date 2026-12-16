@@ -35,3 +35,23 @@ npm run deploy     # package and install this build for you
 ```
 
 Pull requests run the same checks in GitHub Actions. A merge to master publishes a preview release, and a `v*` tag that matches `package.json`'s version publishes a stable one. [DESIGN.md](DESIGN.md) explains how it all fits together.
+
+## Using Devis Core without the desktop app
+
+`npm run build:core` builds the [Node entry point](src/core/index.mts) and TypeScript declarations in `out/core`. It uses the installed Copilot SDK, Agency for Microsoft 365 and the Azure CLI for Azure DevOps. No window, app database or background runner is needed.
+
+```js
+import { listAssignedPRs, readProfile, scanTeams, stopCopilotClient, summarize, withMcp } from "./out/core/index.mjs";
+
+const me = await withMcp("m365-user", readProfile);
+const chats = await withMcp("teams", client => scanTeams(client, me, () => null, Date.now()));
+const prs = await listAssignedPRs("your-org");
+try {
+    const counts = { reviewRequests: chats.asks.length, activePRs: prs.length };
+    console.log(await summarize(JSON.stringify(counts), "Describe these counts in one sentence."));
+} finally {
+    await stopCopilotClient();
+}
+```
+
+Save `chats.cursors` after processing the results and pass `id => cursors.get(id) ?? null` on later scans. Check `errors`, `left` and `throttled` before treating a scan as complete. `summarize` disables all tools. The consumer chooses the prompts, polling schedule, storage and actions. Stop the shared client once, at shutdown.

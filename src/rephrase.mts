@@ -5,7 +5,7 @@
 // When the review recorded which session produced it, api.mts instead runs
 // buildRephrasePrompt inside that session (see reviewer-session.mts) and falls
 // back to this throwaway path.
-import { runOneShot } from "./copilot-runtime.mjs";
+import { runOneShot } from "./review-runtime.mjs";
 
 export interface RephraseInput {
     comment: string;

@@ -12,6 +12,7 @@ config.json
 
 # Compiled backend output (src/*.mts -> root *.mjs)
 /*.mjs
+/core/
 
 # Compiled frontend output (web/src/*.ts -> web/*.js)
 /web/*.js

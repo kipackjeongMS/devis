@@ -6,6 +6,7 @@
   "description": "Desktop console for reviewing Azure DevOps pull requests with GitHub Copilot.",
   "main": "main.mjs",
   "scripts": {
+    "build:core": "tsc -p tsconfig.core.json",
     "build:backend": "tsc -p tsconfig.backend.json",
     "build:web": "tsc -p tsconfig.web.json",
     "build": "npm run build:backend && npm run build:web",

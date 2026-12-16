@@ -17,6 +17,7 @@ assert.ok(realGit && /[\\/]cmd[\\/]git\.exe$/i.test(realGit), "this machine has 
 
 let fresh = 0;
 const load = () => import(`../machine-tools.mjs?case=${++fresh}`);
+const loadCli = () => import(`../core/cli.mjs?case=${++fresh}`);
 
 try {
     // A stand-in MinGit: Git for Windows has the same cmd\git.exe layout.
@@ -52,20 +53,20 @@ try {
     process.env.LOCALAPPDATA = join(root, "local");
     process.env.ProgramFiles = join(root, "pf");
     process.env["ProgramFiles(x86)"] = join(root, "pf86");
-    tools = await load();
+    tools = await loadCli();
     assert.deepEqual(tools.findAzureCli(), { source: null, command: null });
     const msi = join(root, "pf", "Microsoft SDKs", "Azure", "CLI2", "wbin", "az.cmd");
     mkdirSync(join(msi, ".."), { recursive: true });
     writeFileSync(msi, "@echo off\r\n");
     assert.deepEqual(tools.findAzureCli(), { source: "installer", command: msi }, "not found isn't remembered: a later install counts");
-    tools = await load();
+    tools = await loadCli();
     const local = join(tools.devisAzureCliDir(), "bin", "az.cmd");
     assert.equal(local, join(root, "local", "Devis", "azure-cli", "bin", "az.cmd"));
     mkdirSync(join(local, ".."), { recursive: true });
     writeFileSync(local, "@echo off\r\n");
     assert.deepEqual(tools.findAzureCli(), { source: "devis", command: local }, "Devis' own beats the installer's");
     process.env.PATH = [join(local, ".."), system32].join(delimiter);
-    tools = await load();
+    tools = await loadCli();
     assert.deepEqual(tools.findAzureCli(), { source: "path", command: "az.cmd" }, "PATH beats both");
     console.log("machine-tools harness: ok");
 } finally {
