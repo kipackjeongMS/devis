@@ -29,6 +29,7 @@ import {
 } from "./reviewer-session.mjs";
 import { resolveCopilotRuntime, runOneShot } from "./copilot-runtime.mjs";
 import { queueReviewTargets } from "./review-task.mjs";
+import { stopReviews } from "./review-runner.mjs";
 import {
     listAssignedPRs,
     listActivePRs,
@@ -575,6 +576,15 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
             } finally {
                 preparingReviews--;
             }
+        }
+        // Stop Copilot reviews: Body { prs: ReviewIdentity[] } or { all: true }.
+        if (p === "/api/review/stop" && req.method === "POST") {
+            const b = await readBody(req);
+            const identities: ReviewIdentity[] = Array.isArray(b.prs)
+                ? b.prs.map((item: Record<string, unknown>) => asReviewIdentity(item)).filter((identity: ReviewIdentity) => identity.prId)
+                : [];
+            if (b.all !== true && !identities.length) return sendJson(res, 400, { error: "prs or all required" });
+            return sendJson(res, 200, { stopped: await stopReviews(b.all === true ? "all" : identities) });
         }
 
         // ---- chat with the session that reviewed a PR ----

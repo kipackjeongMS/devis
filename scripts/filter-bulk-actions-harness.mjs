@@ -19,4 +19,13 @@ assert.match(jarvis, /case "pr-bulk-review":\s*return void bulkReview\(selectedP
 assert.match(jarvis, /reviewPhase\(p\) !== "active"/, "PRs already being reviewed are skipped");
 assert.match(styles, /\.pp-bulk\s*\{[\s\S]*display:\s*flex/);
 
+// The Copilot review queue can be stopped: per PR, for the selection, or all at once.
+assert.match(panel, /data-act="pr-bulk-stop"/);
+assert.match(panel, /data-act="review-stop-all"/);
+assert.match(panel, /data-act="copilot-review-stop"/);
+assert.match(panel, /reviewQueueStrip\(ctx\) \+/, "the queue strip shows above the list");
+assert.match(jarvis, /case "pr-bulk-stop":\s*return void stopReviews\(selectedPrs\(\)\.filter\(\(p\) => reviewPhase\(p\) === "active"\)\)/);
+assert.match(jarvis, /case "review-stop-all":\s*return void stopReviews\("all"\)/);
+assert.match(styles, /\.pp-queue\s*\{[\s\S]*display:\s*flex/);
+
 console.log("Filter bulk actions harness passed");

@@ -18,6 +18,8 @@ import {
     isReviewJobActive,
     listActiveReviewJobs,
     requeueOrphanedReviewJobs,
+    stopReviewJobs,
+    type ReviewIdentity,
     type ReviewJobInput,
     type ReviewJobRow,
 } from "./store.mjs";
@@ -75,6 +77,10 @@ let pumping = false;
 let stopping = false;
 const inFlight = new Set<Promise<void>>();
 const openSessions = new Set<ReviewSession>();
+/** The open reviewer session of each run, so stopping a review can abort it. */
+const sessionsByRun = new Map<string, ReviewSession>();
+/** Runs the user stopped while their session was open. */
+const stoppedRuns = new Set<string>();
 /** Reviews running here, by run id, for the background service's idle check. */
 const running = new Map<string, string>();
 
@@ -151,6 +157,7 @@ async function runReviewJobInner(job: ReviewJobRow): Promise<void> {
         return;
     }
     openSessions.add(session);
+    sessionsByRun.set(job.run_id, session);
     try {
         acknowledgeReviewJobs(RUNNER_ID, job.batch_id!, [
             { runId: job.run_id, ok: true, appSessionId: session.sessionId },
@@ -176,12 +183,40 @@ async function runReviewJobInner(job: ReviewJobRow): Promise<void> {
         }
     } catch (error) {
         await session.abort().catch(() => undefined);
-        // On shutdown the job stays active so the next launch requeues it.
+        // On shutdown the job stays active so the next launch requeues it. A
+        // stopped job is already finished, so this changes nothing for it.
         if (!stopping) failActiveReviewJob(job.run_id, `The review failed: ${errorMessage(error)}`);
     } finally {
         openSessions.delete(session);
+        sessionsByRun.delete(job.run_id);
+        stoppedRuns.delete(job.run_id);
         await session.disconnect().catch(() => undefined);
     }
+}
+
+/**
+ * Stop reviews for the given PRs, or every unfinished one: queued reviews never
+ * start and running ones have their session aborted. Returns the stopped PRs.
+ */
+export async function stopReviews(target: ReviewIdentity[] | "all"): Promise<
+    Array<{ prId: string; org: string; project: string; repoId: string; runId: string; was: string }>
+> {
+    await ensureDb();
+    const stopped = stopReviewJobs(target);
+    for (const job of stopped) {
+        const session = sessionsByRun.get(job.run_id);
+        if (!session || stoppedRuns.has(job.run_id)) continue;
+        stoppedRuns.add(job.run_id);
+        void session.abort().catch(() => undefined);
+    }
+    return stopped.map((job) => ({
+        prId: job.pr_id,
+        org: job.org,
+        project: job.project,
+        repoId: job.repo_id,
+        runId: job.run_id,
+        was: job.status,
+    }));
 }
 
 async function pump(): Promise<void> {

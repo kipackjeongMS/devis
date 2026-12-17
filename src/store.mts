@@ -1018,6 +1018,49 @@ export function failActiveReviewJob(runId: string, error: string): boolean {
     }
 }
 
+export const REVIEW_STOPPED_ERROR = "You stopped this review.";
+
+/**
+ * Stop unfinished review jobs, for the given PRs or every one. Queued jobs never
+ * start; the runner aborts the session of a running one. The PR's review shows
+ * "stopped" unless a newer run owns it. Returns the jobs as they were.
+ */
+export function stopReviewJobs(target: ReviewIdentity[] | "all"): ReviewJobRow[] {
+    const connection = requireDb();
+    connection.exec("BEGIN IMMEDIATE");
+    try {
+        const active = connection
+            .prepare(
+                `SELECT * FROM review_jobs
+                 WHERE status IN ('queued','dispatching','created','running')`,
+            )
+            .all() as unknown as ReviewJobRow[];
+        const wanted =
+            target === "all" ? null : new Set(target.map((identity) => reviewIdentityKey(identity)));
+        const update = connection.prepare(
+            `UPDATE review_jobs
+             SET status = 'error', task_prompt = NULL, error = ?, updated_at = ?
+             WHERE run_id = ? AND status IN ('queued','dispatching','created','running')`,
+        );
+        const stopped: ReviewJobRow[] = [];
+        const now = new Date().toISOString();
+        for (const row of active) {
+            if (wanted && !wanted.has(reviewIdentityKey(jobReviewInput(row)))) continue;
+            if (Number(update.run(REVIEW_STOPPED_ERROR, now, row.run_id).changes || 0) !== 1) continue;
+            stopped.push(row);
+            const current = getReview(jobReviewInput(row));
+            if (!current?.run_id || current.run_id === row.run_id) {
+                upsertReview({ ...jobReviewInput(row), status: "stopped", error: REVIEW_STOPPED_ERROR });
+            }
+        }
+        connection.exec("COMMIT");
+        return stopped;
+    } catch (e) {
+        connection.exec("ROLLBACK");
+        throw e;
+    }
+}
+
 export function isReviewJobActive(runId: string): boolean {
     const status = getReviewJob(runId)?.status;
     return status === "dispatching" || status === "created" || status === "running";

@@ -48,6 +48,8 @@ export interface PrPanelContext {
   asks: CommsAsk[] | undefined;
   /** PRs whose Copilot review is being queued, by identity. */
   queuing: ReadonlySet<string>;
+  /** PRs whose Copilot review is being stopped, by identity. */
+  stopping: ReadonlySet<string>;
   /** The keys of the open to-dos made from something (openTodoKeys): a PR's marks its row. */
   todoKeys: ReadonlySet<string>;
 }
@@ -177,6 +179,13 @@ function bulkBar(queuing: ReadonlySet<string>): string {
   const tail = n ? ` (${n})` : "";
   // While every selected PR is still being queued, a second Review would only repeat the first.
   const sending = n > 0 && [...selected].every((id) => queuing.has(id));
+  const active = [...selected].filter((id) => {
+    const pr = listed.get(id);
+    return !!pr && reviewPhase(pr) === "active";
+  }).length;
+  const stop = active
+    ? `<button type="button" class="btn sm ghost" data-act="pr-bulk-stop" title="Stop the queued or running Copilot review of each selected pull request">${icon("stop")}<span>Stop reviews (${active})</span></button>`
+    : "";
   return `
     <div class="pp-bulk" data-key="bulk" role="toolbar" aria-label="Selected pull requests">
       <label class="pp-all" title="Select every listed pull request"><input type="checkbox" class="pp-check-box" data-act="pr-select-all" data-role="select-all" aria-label="Select all listed pull requests"${
@@ -185,9 +194,29 @@ function bulkBar(queuing: ReadonlySet<string>): string {
       <button type="button" class="btn sm ghost" data-act="pr-bulk-clear"${n ? "" : " disabled"}>Clear</button>
       <span class="pp-bulk-sp"></span>
       <button type="button" class="btn sm ghost" data-act="pr-bulk-copy" title="Copy a link to each selected pull request"${n ? "" : " disabled"}>${icon("copy")}<span>Copy links${tail}</span></button>
-      <button type="button" class="btn sm" data-act="pr-bulk-review" title="Queue a Copilot review for each selected pull request"${n && !sending ? "" : " disabled"}${sending ? ' aria-busy="true"' : ""}>${icon("sparkle")}<span>Review${tail}</span></button>
+      ${stop}<button type="button" class="btn sm" data-act="pr-bulk-review" title="Queue a Copilot review for each selected pull request"${n && !sending ? "" : " disabled"}${sending ? ' aria-busy="true"' : ""}>${icon("sparkle")}<span>Review${tail}</span></button>
     </div>`;
 }
+
+/** The Copilot review queue: how many run and wait, with Stop all. Empty when nothing is queued. */
+function reviewQueueStrip(ctx: PrPanelContext): string {
+  const jobs = Object.values(state.activeReviewJobs);
+  if (!jobs.length) return "";
+  const waiting = jobs.filter((job) => job.status === "queued" || job.status === "dispatching").length;
+  const reviewing = jobs.length - waiting;
+  const text = [reviewing ? `Copilot is reviewing ${reviewing}` : "", waiting ? `${waiting} waiting` : ""].filter(Boolean).join(" · ");
+  const stopping = ctx.stopping.has(STOP_ALL);
+  return `
+    <div class="pp-queue" data-key="review-queue" title="Copilot runs up to 3 reviews at a time; the rest wait their turn.">
+      ${reviewing ? '<span class="spinner"></span>' : icon("clock")}<span class="pp-queue-t" role="status">${esc(text)}</span>
+      <button type="button" class="btn sm ghost" data-act="review-stop-all" title="Stop every queued and running Copilot review"${stopping ? ' disabled aria-busy="true"' : ""}>${icon("stop")}<span>${
+        stopping ? "Stopping…" : "Stop all"
+      }</span></button>
+    </div>`;
+}
+
+/** The `stopping` entry while Stop all is in flight. */
+export const STOP_ALL = "*";
 
 export function toggleFold(which: string | undefined): void {
   if (!isFold(which)) return;
@@ -314,6 +343,13 @@ const iso = (t: number): string => (t ? new Date(t).toISOString() : "");
 function copilotButton(pr: PR, ctx: PrPanelContext): string {
   const control = copilotReviewControl(reviewPhase(pr));
   const queued = ctx.queuing.has(prIdentity(pr));
+  // A queued or running review can be stopped from its row.
+  if (control.disabled && !queued) {
+    const stopping = ctx.stopping.has(prIdentity(pr));
+    return `<button type="button" class="icon-btn copilot-review is-stop" data-act="copilot-review-stop" title="${stopping ? "Stopping…" : "Stop the Copilot review"}" aria-label="${esc(
+      `${stopping ? "Stopping the Copilot review" : "Stop the Copilot review"}: ${pr.title}`
+    )}"${stopping ? " disabled" : ""}>${stopping ? '<span class="spinner"></span>' : icon("stop")}</button>`;
+  }
   const busy = control.disabled || queued;
   const label = `${queued ? "Queuing" : control.label}: ${pr.title}`;
   return `<button type="button" class="icon-btn copilot-review" data-act="copilot-review" title="${esc(queued ? "Queuing…" : control.title)}" aria-label="${esc(label)}"${
@@ -484,7 +520,7 @@ export function prPanelHtml(ctx: PrPanelContext): PrPanelView {
 
   const newCount = mine.filter((r) => r.attention === "activity").length;
   return {
-    html: (selecting ? bulkBar(ctx.queuing) : "") + subSection("mine", "My PRs", mine.length, mineBody) + subSection("reviews", "Reviews", reviews.length, reviewsBody),
+    html: reviewQueueStrip(ctx) + (selecting ? bulkBar(ctx.queuing) : "") + subSection("mine", "My PRs", mine.length, mineBody) + subSection("reviews", "Reviews", reviews.length, reviewsBody),
     count: mine.length + reviews.length,
     newCount,
     newLabel: `${newCount} with new comments`,

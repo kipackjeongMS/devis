@@ -202,6 +202,52 @@ try {
         "error",
     );
 
+    // Stop: a queued review never starts, a running one has its session aborted,
+    // and Stop all ends the rest. Each PR's review shows as stopped.
+    const identity = (prId) => ({ prId, org: "org", project: "project", repoId: "repo-guid" });
+    for (const prId of ["20", "21", "22", "23"]) {
+        behaviors.set(prId, (_options, turn, session) =>
+            turn === 1
+                ? new Promise((resolve) => {
+                      session.release = resolve;
+                  }).then(() => (session.aborted ? undefined : session.publish(donePayload(prId))))
+                : undefined,
+        );
+    }
+    await runner.queueReviewJobs({ jobs: ["20", "21", "22", "23"].map((prId) => job(prId)) });
+    await until(() => sessions.filter((session) => ["20", "21", "22"].includes(session.prId) && session.release).length === 3, "stop: three running");
+    assert.equal(store.getReviewJob("run-23").status, "queued");
+    const stoppedQueued = await runner.stopReviews([identity("23")]);
+    assert.deepEqual(stoppedQueued.map((item) => [item.prId, item.was]), [["23", "queued"]]);
+    assert.equal(store.getReviewJob("run-23").status, "error");
+    assert.equal(store.getReviewJob("run-23").error, store.REVIEW_STOPPED_ERROR);
+    assert.equal(store.getReview(identity("23")).status, "stopped");
+    const stoppedRunning = await runner.stopReviews([identity("20")]);
+    assert.deepEqual(stoppedRunning.map((item) => [item.prId, item.was]), [["20", "running"]]);
+    const session20 = sessions.find((session) => session.prId === "20");
+    await until(() => session20.aborted && session20.disconnected, "stop aborts the running session");
+    assert.equal(session20.prompts.length, 1, "a stopped review is not nudged");
+    assert.equal(store.getReviewJob("run-20").error, store.REVIEW_STOPPED_ERROR, "the stop reason is kept");
+    assert.equal(store.getReview(identity("20")).status, "stopped");
+    await assert.rejects(() => session20.publish(donePayload("20")), /no unfinished review/, "a stopped review cannot publish");
+    assert.equal((await runner.stopReviews([identity("20")])).length, 0, "stopping twice is a no-op");
+    const stoppedAll = await runner.stopReviews("all");
+    assert.deepEqual(stoppedAll.map((item) => item.prId).sort(), ["21", "22"]);
+    await until(
+        () => sessions.filter((session) => ["21", "22"].includes(session.prId)).every((session) => session.aborted && session.disconnected),
+        "stop all aborts every running session",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(sessions.some((session) => session.prId === "23"), false, "a stopped queued review never starts");
+    for (const prId of ["21", "22"]) assert.equal(store.getReview(identity(prId)).status, "stopped");
+    // A stopped PR can be reviewed again.
+    behaviors.set("23", async (_options, turn, session) => {
+        if (turn === 1) await session.publish(donePayload("23", { runId: "run-23b" }));
+    });
+    assert.equal((await runner.queueReviewJobs({ jobs: [job("23", { runId: "run-23b" })] })).accepted.length, 1);
+    await until(() => store.getReviewJob("run-23b").status === "done", "review again after stop");
+    assert.equal(store.getReview(identity("23")).status, "done");
+
     // At most three reviewer sessions run at once.
     maxActiveSessions = activeSessions;
     for (const prId of ["10", "11", "12", "13", "14"]) {

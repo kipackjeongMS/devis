@@ -146,7 +146,7 @@ export interface SemanticFinding {
 /** A stored background-review result (GET /api/review-result[s]). */
 export interface Review {
   pr_id?: string;
-  status: string; // "pending" | "queued" | "running" | "done" | "error"
+  status: string; // "pending" | "queued" | "running" | "done" | "error" | "stopped"
   summary?: string;
   story?: string;
   findings?: string;

@@ -5,7 +5,7 @@ import { postJSON } from "./api.js";
 import { toast } from "./toast.js";
 import { state } from "./state.js";
 import { refreshReviewPanel } from "./reviewPanel.js";
-import { markTriggered } from "./notify.js";
+import { markTriggered, unmarkTriggered } from "./notify.js";
 import { startNotifyWatch } from "./notifyWatch.js";
 import { activeJobKey, reviewStateKey } from "./reviewKey.js";
 import type { PR, Detail } from "./types.js";
@@ -130,4 +130,28 @@ export async function sendPrsToCopilot(
   onProgress?: (done: number, total: number, pr: PR) => void
 ): Promise<BulkReviewResult> {
   return enqueueTargets(prs, onProgress);
+}
+
+/**
+ * Stop Copilot reviews of these PRs, or of every queued and running one. Updates
+ * the list state right away and returns how many stopped.
+ */
+export async function stopCopilotReviews(prs: Array<Pick<PR, "org" | "project" | "repoId" | "id">> | "all"): Promise<number> {
+  const res = await postJSON(
+    "/api/review/stop",
+    prs === "all"
+      ? { all: true }
+      : { prs: prs.map((pr) => ({ org: pr.org, project: pr.project, repoId: pr.repoId, prId: String(pr.id) })) }
+  );
+  const stopped: any[] = Array.isArray(res?.stopped) ? res.stopped : [];
+  for (const item of stopped) {
+    const key = responseKey(item);
+    delete state.activeReviewJobs[key];
+    unmarkTriggered(key);
+    const review = state.reviews[key];
+    if (review && (!review.run_id || review.run_id === String(item.runId))) {
+      state.reviews[key] = { ...review, status: "stopped", error: "You stopped this review." };
+    }
+  }
+  return stopped.length;
 }

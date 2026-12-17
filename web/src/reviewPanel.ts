@@ -14,6 +14,7 @@ import type { PR, Review, SemanticFinding } from "./types.js";
 import { reviewStateKey } from "./reviewKey.js";
 import { refreshSeverityLights } from "./severityLights.js";
 import { icon } from "./icons.js";
+import { stopCopilotReviews } from "./bridge.js";
 import type { RevealableFile } from "./reveal.js";
 
 const SEMANTIC_SEVERITY_RANK: Record<string, number> = {
@@ -98,6 +99,27 @@ function schedulePanelPoll(pr: PR, panel: HTMLElement, onUpdate?: () => void): v
   }, 4000);
 }
 
+const STOP_BUTTON =
+  '<button type="button" class="btn sm rev-stop" title="Stop this review. Queued reviews never start; a running one ends now.">' +
+  icon("stop") + "Stop</button>";
+
+// A queued or running panel's Stop button.
+function wireStop(pr: PR, panel: HTMLElement, onUpdate?: () => void): void {
+  const button = panel.querySelector<HTMLButtonElement>(".rev-stop");
+  button?.addEventListener("click", async () => {
+    button.disabled = true;
+    button.lastChild!.textContent = "Stopping…";
+    try {
+      const stopped = await stopCopilotReviews([pr]);
+      toast(stopped ? `Stopped the review of PR #${pr.id}` : `PR #${pr.id}'s review had already finished`, "ok");
+      window.dispatchEvent(new CustomEvent("ado-pr-updated"));
+    } catch (e) {
+      toast("Could not stop the review: " + (e as Error).message, "err");
+    }
+    if (panel.isConnected) await refreshReviewPanel(pr, panel, onUpdate);
+  });
+}
+
 // Populate (and, while running, poll) the background-review panel for one PR.
 // Renders the semantic story + findings as markdown once a result exists.
 // `onUpdate` fires after every refresh (including polls), so dependent UI such
@@ -138,8 +160,9 @@ export async function refreshReviewPanel(
     if (panel.className !== "rev-panel queued") {
       panel.className = "rev-panel queued";
       panel.innerHTML =
-        '<div class="rev-head">' + icon("clock") + 'Review queued</div>' +
+        '<div class="rev-head">' + icon("clock") + '<span class="rev-head-text">Review queued</span>' + STOP_BUTTON + "</div>" +
         '<div class="rev-note">Waiting for an independent reviewer session to become available.</div>';
+      wireStop(pr, panel, onUpdate);
     }
     schedulePanelPoll(pr, panel, onUpdate);
     return;
@@ -150,10 +173,19 @@ export async function refreshReviewPanel(
     if (panel.className !== "rev-panel running") {
       panel.className = "rev-panel running";
       panel.innerHTML =
-        '<div class="rev-head"><span class="spinner"></span> Copilot is reviewing this PR in the background…</div>' +
+        '<div class="rev-head"><span class="spinner"></span><span class="rev-head-text">Copilot is reviewing this PR in the background…</span>' + STOP_BUTTON + "</div>" +
         '<div class="rev-note">Results will appear here automatically when the review completes.</div>';
+      wireStop(pr, panel, onUpdate);
     }
     schedulePanelPoll(pr, panel, onUpdate);
+    return;
+  }
+
+  if (review.status === "stopped") {
+    panel.className = "rev-panel stopped";
+    panel.innerHTML =
+      '<div class="rev-head">' + icon("stop") + "Review stopped</div>" +
+      '<div class="rev-note">You stopped this review. Review PR with Copilot starts a new one.</div>';
     return;
   }
 

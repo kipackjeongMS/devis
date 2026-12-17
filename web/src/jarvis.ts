@@ -67,7 +67,7 @@ import { openPrWindow } from "./prWindow.js";
 import { openActionDialog } from "./prActions.js";
 import { attachWorkItemPicker, type WorkItemPicker } from "./workItemPicker.js";
 import { classifyQuery, type WorkItemOption } from "./workItemPickerModel.js";
-import { sendPrsToCopilot } from "./bridge.js";
+import { sendPrsToCopilot, stopCopilotReviews } from "./bridge.js";
 import { requestNotifyPermission } from "./notifyWatch.js";
 import { closeDomainModal, openDomainModal, pruneDomainModalState, reposFromCard, requestCardHtml, shipFromCard, submitDraftDecision, updateDomainModal, warnUnsaved, type LeftTab, type DomainModalHost } from "./jarvisDomain.js";
 import { copyReview } from "./reviewPreview.js";
@@ -167,7 +167,7 @@ import {
   type TodayWorker,
   type WorkerRequest,
 } from "./jarvisModel.js";
-import { clearSearch, clearSelection, clickRow, contextIsSelectedRow, contextRow, initPrPanel, isSelecting, loadOlder, prAt, prPanelHtml, selectedPrs, selectionSize, setContextRow, setQuery, setSelecting, showMore, syncSelectionUi, toggleAll, toggleFilter, toggleFold, watchSentinel } from "./prPanel.js";
+import { clearSearch, clearSelection, clickRow, contextIsSelectedRow, contextRow, initPrPanel, isSelecting, loadOlder, prAt, prPanelHtml, selectedPrs, selectionSize, setContextRow, setQuery, setSelecting, showMore, STOP_ALL, syncSelectionUi, toggleAll, toggleFilter, toggleFold, watchSentinel } from "./prPanel.js";
 import { inboxItems, markPrRead } from "./inboxPanel.js";
 import { matchNotificationPr } from "./inboxRoute.js";
 import type { NeedsIn, PR } from "./types.js";
@@ -288,6 +288,8 @@ let leadToken = 0;
 let service = readPref(SERVICE_KEY, ALL_SERVICES);
 /** PRs whose Copilot review request is on its way to the queue. */
 const queuing = new Set<string>();
+/** PRs whose Copilot review is being stopped; STOP_ALL while Stop all runs. */
+const stoppingReviews = new Set<string>();
 const prKey = (pr: PR): string => JSON.stringify([pr.org, pr.project, pr.repoId, String(pr.id)]);
 const drafts = new Map<string, string>();
 let overviewCollapsed = readPref(OVERVIEW_KEY, "0") === "1";
@@ -1682,6 +1684,7 @@ function renderPrs(force = false): void {
     loaded: prsLoaded || state.prs.length > 0,
     asks: data?.comms?.asks,
     queuing,
+    stopping: stoppingReviews,
     todoKeys: openTodoKeys(data?.todos),
   });
   // The HTML carries every age and state on screen, so it's the panel's signature.
@@ -3138,6 +3141,26 @@ async function bulkReview(prs: PR[]): Promise<void> {
   }
 }
 
+/** Stop Copilot reviews of these PRs, or every queued and running one. */
+async function stopReviews(prs: PR[] | "all"): Promise<void> {
+  const keys = prs === "all" ? [STOP_ALL] : prs.map(prIdentity).filter((key) => !stoppingReviews.has(key));
+  if (!keys.length || stoppingReviews.has(STOP_ALL)) return;
+  for (const key of keys) stoppingReviews.add(key);
+  renderPrs(true);
+  try {
+    const stopped = await stopCopilotReviews(prs);
+    toast(
+      stopped ? `Stopped ${stopped === 1 ? "1 Copilot review" : `${stopped} Copilot reviews`}` : "Those reviews had already finished.",
+      "ok"
+    );
+  } catch (e) {
+    toast("Could not stop the reviews: " + ((e as Error).message || e), "err");
+  } finally {
+    for (const key of keys) stoppingReviews.delete(key);
+    window.dispatchEvent(new CustomEvent("ado-pr-updated"));
+  }
+}
+
 // ---- events -------------------------------------------------------------------------
 
 function domainFor(node: Element): TodayDomain | undefined {
@@ -3495,6 +3518,15 @@ function onClick(e: MouseEvent): void {
     }
     case "pr-bulk-review":
       return void bulkReview(selectedPrs());
+    case "pr-bulk-stop":
+      return void stopReviews(selectedPrs().filter((p) => reviewPhase(p) === "active"));
+    case "review-stop-all":
+      return void stopReviews("all");
+    case "copilot-review-stop": {
+      const pr = prFor(node);
+      if (pr) void stopReviews([pr]);
+      return;
+    }
     case "copilot-review": {
       const pr = prFor(node);
       if (pr) void queueCopilotReview(pr);

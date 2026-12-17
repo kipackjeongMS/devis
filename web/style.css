@@ -1456,6 +1456,11 @@ body.layout-stacked .pane-back { display: inline-grid; }
   color: var(--text-1);
 }
 .rev-panel.queued .rev-head svg.ic { color: var(--text-3); }
+.rev-head-text { flex: 1 1 auto; min-width: 0; }
+.rev-stop { flex: none; }
+.rev-stop svg.ic { width: 12px; height: 12px; }
+.rev-panel.queued .rev-stop svg.ic, .rev-panel.running .rev-stop svg.ic { color: currentColor; }
+.rev-panel.stopped .rev-head svg.ic { color: var(--text-3); }
 .rev-panel.running { border-color: rgb(var(--accent-rgb) / .3); box-shadow: 0 0 24px -12px var(--accent-glow); }
 .rev-panel.error { border-color: transparent; background: var(--critical-bg); }
 .rev-panel.error .rev-head svg.ic { color: var(--critical); }
@@ -4520,6 +4525,25 @@ button.rr-main { cursor: pointer; }
 .pp-bulk-sp { flex: 1 1 auto; }
 .pp-bulk .btn { flex: none; }
 .pp-bulk .btn svg.ic { width: 14px; height: 14px; }
+/* The Copilot review queue: what runs and waits, with Stop all. */
+.pp-queue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 4px 4px 4px 10px;
+  border: 1px solid rgb(var(--accent-rgb) / .24);
+  border-radius: var(--r-control);
+  background: var(--accent-tint);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.pp-queue > svg.ic { width: 14px; height: 14px; color: var(--text-3); }
+.pp-queue .spinner { flex: none; width: 13px; height: 13px; }
+.pp-queue-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pp-queue .btn { flex: none; }
+.pp-queue .btn svg.ic { width: 12px; height: 12px; }
 .icon-btn[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent-text); }
 /* A PR that starts needing you lights up once as it moves to the top. */
 .rr.flash { animation: rr-flash 1.4s var(--ease); }
@@ -5402,6 +5426,8 @@ button.todo-chip:focus-visible { outline: 2px solid var(--focus); outline-offset
 .done-card .domain-title { color: var(--text-2); font-weight: 400; }
 .review-card .domain-row { cursor: pointer; }
 .copilot-review svg.ic { color: var(--accent-text); }
+.copilot-review.is-stop svg.ic { color: var(--text-2); }
+.copilot-review.is-stop:hover:not(:disabled) svg.ic { color: var(--critical); }
 .copilot-review .spinner { width: 13px; height: 13px; }
 .review-card:hover { border-color: rgb(var(--accent-rgb) / .34); }
 
