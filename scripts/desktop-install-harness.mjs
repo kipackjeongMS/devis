@@ -31,7 +31,7 @@ const definitions = `
     $dest = Join-Path $env:FIXTURE 'Devis'
     $pkg = Join-Path $env:FIXTURE 'package'
 `;
-const prelude = definitions + `. (Read-Definition 'deploy-desktop.ps1' 'Install-AppPackage')\n`;
+const prelude = definitions + ["Get-FolderUser", "Move-InstallFolder", "Install-AppPackage"].map((name) => `. (Read-Definition 'deploy-desktop.ps1' '${name}')\n`).join("");
 const ping = join(process.env.SystemRoot, "System32", "ping.exe");
 try {
     for (const dir of [dest, pkg, legacy]) mkdirSync(dir);
@@ -52,12 +52,29 @@ try {
     // A late owner that prevents the directory rename cannot leave any new files in the old install.
     r = ps(prelude + `
         $here = [Environment]::CurrentDirectory
-        try { Install-AppPackage -Package $pkg -Destination $dest -StopApp { [Environment]::CurrentDirectory = $dest } }
+        try { Install-AppPackage -Package $pkg -Destination $dest -MoveSeconds 2 -StopApp { [Environment]::CurrentDirectory = $dest } }
         finally { [Environment]::CurrentDirectory = $here }
     `);
     assert.notEqual(r.code, 0, r.out);
+    assert.match(r.out, /Trying again for up to 2 s/, r.out);
+    assert.match(r.out, /Nothing was replaced/, r.out);
     assert.equal(readFileSync(join(dest, "devis.exe"), "utf8"), "old binary");
     assert.equal(readFileSync(join(dest, "marker"), "utf8"), "old build");
+    // Windows can hold the old folder a moment longer than the processes in it run (ship 32): wait it out.
+    r = ps(prelude + `
+        $holder = @{ proc = $null }
+        try {
+            Install-AppPackage -Package $pkg -Destination $dest -StopApp {
+                if (!$holder.proc) { $holder.proc = Start-Process '${ping}' -ArgumentList '-n 3 127.0.0.1' -WorkingDirectory $dest -WindowStyle Hidden -PassThru }
+            }
+        } finally {
+            if ($holder.proc -and !$holder.proc.HasExited) { $holder.proc.Kill(); $holder.proc.WaitForExit() }
+        }
+    `);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Couldn't move the old install aside yet/, r.out);
+    assert.equal(readFileSync(join(dest, "marker"), "utf8"), "new build");
+    writeFileSync(join(dest, "marker"), "old build");
     // Reopen a bundled helper immediately after shutdown's initial process snapshot.
     copyFileSync(ping, join(legacy, "fixture-runtime.exe"));
     r = ps(prelude + `

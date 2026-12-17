@@ -14,7 +14,9 @@
   5. Close the app window (graceful first, then by PID), leaving the service alone.
      A window still running from the old ADO PR Ops install folder closes too.
   6. Stop the service and remaining install processes, then switch the staged folder
-     into place. If new work started in the meantime, wait for it first.
+     into place. If new work started in the meantime, wait for it first. When Windows
+     still holds the old folder, try again for up to a minute, stopping anything that
+     started there again; past that, name what holds it and replace nothing.
   7. Create/refresh the Start menu shortcut (the app removes the old ADO PR Ops one)
   8. Remove the old ADO PR Ops install folder, if there is one
   9. Launch the app (unless -NoLaunch), which starts a fresh service. It's launched
@@ -46,7 +48,8 @@
 .OUTPUTS
   Progress lines on the console. Exit code 0 when deployed; 3 when the work in flight
   didn't finish within -WaitMinutes (nothing was replaced); 1 (a thrown error) when
-  building, packaging, stopping the service or copying fails.
+  building, packaging, stopping the service or copying fails, or the old install stays
+  in use.
 #>
 [CmdletBinding()]
 param(
@@ -132,7 +135,81 @@ function Wait-AppServiceIdle {
     }
 }
 
-function Install-AppPackage([string]$Package, [string]$Destination, [scriptblock]$StopApp) {
+function Get-FolderUser([string]$Folder) {
+    # The processes Windows says have a program file in $Folder open, as "name (pid)", through Restart
+    # Manager. Only executables, libraries and the app archive: every file takes most of a minute.
+    try {
+        if (-not ('DevisDeploy.RestartManager' -as [type])) {
+            Add-Type -Namespace DevisDeploy -Name RestartManager -UsingNamespace System.Text -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)]
+public struct RmUniqueProcess { public int ProcessId; public uint StartLow; public uint StartHigh; }
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct RmProcessInfo {
+    public RmUniqueProcess Process;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string AppName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string ServiceShortName;
+    public int ApplicationType;
+    public uint AppStatus;
+    public uint SessionId;
+    [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
+}
+[DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint session, int flags, StringBuilder key);
+[DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
+[DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint session, uint fileCount, string[] files, uint appCount, RmUniqueProcess[] apps, uint serviceCount, string[] services);
+[DllImport("rstrtmgr.dll")] static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] RmProcessInfo[] infos, ref uint reasons);
+public static int[] Users(string[] files) {
+    uint session;
+    if (RmStartSession(out session, 0, new StringBuilder(64)) != 0) return new int[0];
+    try {
+        if (RmRegisterResources(session, (uint)files.Length, files, 0, null, 0, null) != 0) return new int[0];
+        uint needed, count = 0, reasons = 0;
+        // ERROR_MORE_DATA: there are users to list. Anything else: none, or no answer.
+        if (RmGetList(session, out needed, ref count, null, ref reasons) != 234) return new int[0];
+        var infos = new RmProcessInfo[needed];
+        count = needed;
+        if (RmGetList(session, out needed, ref count, infos, ref reasons) != 0) return new int[0];
+        var ids = new int[count];
+        for (int i = 0; i < count; i++) ids[i] = infos[i].Process.ProcessId;
+        return ids;
+    } finally { RmEndSession(session); }
+}
+'@
+        }
+        $files = @([IO.Directory]::GetFiles($Folder, '*', 'AllDirectories') | Where-Object { $_ -match '\.(exe|dll|node|asar)$' })
+        if (-not $files.Count) { return @() }
+        return @([DevisDeploy.RestartManager]::Users($files) | Sort-Object -Unique | ForEach-Object {
+            $p = Get-Process -Id $_ -ErrorAction SilentlyContinue
+            "$(if ($p) { $p.ProcessName } else { 'process' }) ($_)"
+        })
+    } catch { return @() }
+}
+
+function Move-InstallFolder([string]$From, [string]$To, [scriptblock]$StopApp, [int]$Seconds) {
+    # Windows can keep the folder in use for a moment after the last process in it is stopped: one
+    # still exiting, a scan. Try again for up to $Seconds, stopping anything that started there meanwhile.
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $tries = 0
+    while ($true) {
+        try { [IO.Directory]::Move($From, $To); return }
+        catch {
+            $why = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+            $tries++
+            if ((Get-Date) -ge $deadline) {
+                $users = @(Get-FolderUser $From)
+                $by = if ($users.Count) { "It's in use by $($users -join ', ')." } else { 'No process has a program file open there: one may be working in the folder.' }
+                throw "Couldn't move the old install at $From aside for $Seconds s: $why $by Nothing was replaced."
+            }
+            if ($tries -eq 1) {
+                $users = @(Get-FolderUser $From)
+                Write-Host "   Couldn't move the old install aside yet$(if ($users.Count) { ", in use by $($users -join ', ')" }): $why Trying again for up to $Seconds s..."
+            }
+        }
+        Start-Sleep -Seconds 1
+        & $StopApp
+    }
+}
+
+function Install-AppPackage([string]$Package, [string]$Destination, [scriptblock]$StopApp, [int]$MoveSeconds = 60) {
     $target = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
     if (-not [IO.Path]::GetDirectoryName($target)) { throw "Expected an install folder, not a drive root: $Destination" }
     if ([IO.Directory]::Exists($target) -and -not [IO.File]::Exists((Join-Path $target 'devis.exe')) -and
@@ -148,7 +225,7 @@ function Install-AppPackage([string]$Package, [string]$Destination, [scriptblock
         if (-not [IO.File]::Exists((Join-Path $stage 'devis.exe'))) { throw 'The staged package has no devis.exe.' }
         & $StopApp
         $hadInstall = [IO.Directory]::Exists($target)
-        if ($hadInstall) { [IO.Directory]::Move($target, $retired) }
+        if ($hadInstall) { Move-InstallFolder $target $retired $StopApp $MoveSeconds }
         # Also the updater's boundary between a pre-install failure and one requiring rollback.
         Write-Host ">> Installing to $target"
         try { [IO.Directory]::Move($stage, $target) }
@@ -169,11 +246,14 @@ function Install-AppPackage([string]$Package, [string]$Destination, [scriptblock
 }
 
 $stopScript = Join-Path $RepoRoot 'build\stop-devis.ps1'
+$closing = $false
 Install-AppPackage $packaged $Dest {
     $deadline = (Get-Date).AddMinutes($WaitMinutes)
     do {
         if (-not $Force) { Wait-AppServiceIdle }
-        Write-Host '>> Closing Devis and its background service...'
+        # Once: it runs again while the old install is still in use.
+        if (-not $script:closing) { Write-Host '>> Closing Devis and its background service...' }
+        $script:closing = $true
         & $stopScript -InstallDir $Dest -LegacyInstallDir $LegacyRoot -Force:$Force | Out-Host
         $code = $LASTEXITCODE
         if ($code -notin 0, 2) { throw "Could not stop the install processes (exit $code). No files were replaced." }

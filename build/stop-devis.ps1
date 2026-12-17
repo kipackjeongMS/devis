@@ -12,7 +12,8 @@
      -WaitMinutes for it, then exit 2 listing that work. Nothing is closed.
   2. Close the Devis windows that run from the install folder: gracefully, then by PID.
   3. Ask the service to stop (once idle, unless -Force). If it took on new work meanwhile, exit 2.
-  4. Stop anything still running from the install folder.
+  4. Stop anything still running from the install folder, and wait until every process stopped
+     here has exited, so its files are released.
 
   The service is found through service.json in the data folder: %APPDATA%\ADO PR Ops, or
   $env:ADO_PR_OPS_USER_DATA when that's set (a test install).
@@ -109,6 +110,17 @@ function Get-InstallProcess {
     }
 }
 
+function Wait-Exited([int[]]$Ids, [int]$Seconds) {
+    # A stopped process can drop out of the list above (its path no longer readable) while Windows
+    # still tears it down, holding its files. Wait on each one itself.
+    $until = (Get-Date).AddSeconds($Seconds)
+    foreach ($id in $Ids) {
+        $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if (-not $p) { continue }
+        try { [void]$p.WaitForExit([int][Math]::Max(0, ($until - (Get-Date)).TotalMilliseconds)) } catch { }
+    }
+}
+
 try {
     $service = Get-ServiceStatus
     if ($service -and -not $Force) {
@@ -132,6 +144,7 @@ try {
         Start-Sleep -Milliseconds 500
     }
     foreach ($proc in $windows) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }
+    $stopped = @($windows | ForEach-Object { [int]$_.ProcessId })
 
     # The service. With the window gone, nothing restarts it.
     $unanswered = 0
@@ -160,6 +173,7 @@ try {
         $deadline = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $deadline -and (Get-Process -Id $service.pid -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 250 }
         Stop-Process -Id $service.pid -Force -ErrorAction SilentlyContinue
+        $stopped += [int]$service.pid
         break
     }
 
@@ -175,9 +189,10 @@ try {
         if ((Get-Date) -ge $deadline) {
             throw "Still running from $($installRoots -join ', '): $(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', ')."
         }
-        $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        $left | ForEach-Object { $stopped += [int]$_.ProcessId; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Milliseconds 500
     }
+    Wait-Exited $stopped 10
     exit 0
 } catch {
     Write-Output $_.Exception.Message
