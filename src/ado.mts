@@ -702,6 +702,67 @@ export async function getFileDiff(
     return { hunks: diffLines(oldLines, newLines) };
 }
 
+/** One commit pushed to a PR's source branch, for the Changed files commit picker. */
+export interface PrCommit {
+    id: string;
+    /** ADO's commit message; the list's copy can be cut short (`truncated`). */
+    message: string;
+    truncated: boolean;
+    author: string;
+    email?: string;
+    date?: string;
+}
+
+/** One commit's own changes: the files it touched and the parent to diff them against. */
+export interface PrCommitChanges {
+    commit: PrCommit & { parent?: string };
+    files: FileEntry[];
+}
+
+export const COMMIT_ID = /^[0-9a-f]{40}$/i;
+
+function mapCommit(c: any): PrCommit {
+    return {
+        id: c.commitId,
+        message: c.comment || "",
+        truncated: !!c.commentTruncated,
+        author: c.author?.name || c.committer?.name || "unknown",
+        email: c.author?.email || undefined,
+        date: c.author?.date || c.committer?.date || undefined,
+    };
+}
+
+/** The PR's commits, newest first, as Azure DevOps lists them. */
+export async function getPrCommits(org: string, project: string, repoId: string, prId: string | number): Promise<PrCommit[]> {
+    const data = await adoJson(
+        "GET",
+        `${repoBase(org, project, repoId)}/pullRequests/${enc(String(prId))}/commits?$top=500&${API}`,
+    );
+    return ((data.value || []) as any[]).filter((c) => c?.commitId).map(mapCommit);
+}
+
+/** A commit's full message, first parent and changed files (paged, folders dropped). */
+export async function getCommitChanges(org: string, project: string, repoId: string, commitId: string): Promise<PrCommitChanges> {
+    if (!COMMIT_ID.test(commitId)) throw new Error("Not a commit id");
+    const base = `${repoBase(org, project, repoId)}/commits/${commitId}`;
+    const PAGE = 1000;
+    const listChanges = async (): Promise<FileEntry[]> => {
+        const files: FileEntry[] = [];
+        for (let skip = 0; skip < 10 * PAGE; skip += PAGE) {
+            const page = await adoJson("GET", `${base}/changes?top=${PAGE}&skip=${skip}&${API}`);
+            const changes = (page.changes || []) as any[];
+            for (const c of changes) {
+                if (!c.item?.path || c.item.isFolder || (c.item.gitObjectType && c.item.gitObjectType !== "blob")) continue;
+                files.push({ path: c.item.path, changeType: c.changeType });
+            }
+            if (changes.length < PAGE) break;
+        }
+        return files;
+    };
+    const [commit, files] = await Promise.all([adoJson("GET", `${base}?${API}`), listChanges()]);
+    return { commit: { ...mapCommit(commit), parent: (commit.parents || [])[0] || undefined }, files };
+}
+
 /** The raw ADO comment JSON returned by a POST /comments call. Field names
  *  mirror ADO's wire shape exactly (the web client already reads them that
  *  way); `author.id` is what lets the inbox attribute the new comment to the

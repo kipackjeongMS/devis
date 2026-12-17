@@ -14,6 +14,14 @@ export interface RevealableFile extends HTMLElement {
 const reducedMotion = (): boolean =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** Brings back All changes before a reveal: findings and threads live there, not in one commit's diff. */
+let showAllChanges: (() => void) | null = null;
+
+/** The Changed files commit picker registers how to get back to All changes. */
+export function setShowAllChanges(fn: (() => void) | null): void {
+  showAllChanges = fn;
+}
+
 function flash(target: HTMLElement): void {
   target.classList.remove("reveal-flash");
   void target.offsetWidth; // reflow, so the animation restarts if it is already running
@@ -30,6 +38,7 @@ function flash(target: HTMLElement): void {
 export async function revealFinding(finding: Finding): Promise<boolean> {
   const findingPath = canonicalReviewFilePath(finding.file);
   if (!findingPath) return false;
+  showAllChanges?.();
   const box = Array.from(
     document.querySelectorAll<RevealableFile>(".file[data-path]")
   ).find(
@@ -75,6 +84,7 @@ export function revealSemanticFinding(finding: SemanticFinding): boolean {
 export async function revealThread(thread: Thread): Promise<boolean> {
   let scope: ParentNode = document;
   if (thread.filePath) {
+    showAllChanges?.();
     const file = document.querySelector<RevealableFile>(
       `.file[data-path="${CSS.escape(thread.filePath)}"]`
     );

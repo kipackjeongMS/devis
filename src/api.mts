@@ -39,6 +39,9 @@ import {
     getPrSummary,
     getPrDetail,
     getFileDiff,
+    getPrCommits,
+    getCommitChanges,
+    COMMIT_ID,
     postReply,
     createThread,
     createGeneralThread,
@@ -476,6 +479,20 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
                 q.get("src")!, q.get("base")!, q.get("changeType")!,
             );
             return sendJson(res, 200, diff);
+        }
+
+        // ---- a PR's commits, for the Changed files commit picker ----
+        if (p === "/api/pr-commits" && req.method === "GET") {
+            const commits = await getPrCommits(q.get("org")!, q.get("project")!, q.get("repoId")!, q.get("id")!);
+            return sendJson(res, 200, { commits });
+        }
+
+        // ---- one commit's changed files, message and parent ----
+        if (p === "/api/pr-commit" && req.method === "GET") {
+            const commit = q.get("commit") || "";
+            if (!COMMIT_ID.test(commit)) return sendJson(res, 400, { error: "commit must be a commit id" });
+            const changes = await getCommitChanges(q.get("org")!, q.get("project")!, q.get("repoId")!, commit);
+            return sendJson(res, 200, changes);
         }
 
         // ---- post a reply (ADO write — user-initiated from the reply box) ----

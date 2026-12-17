@@ -56,7 +56,8 @@ export function getDiffSelection(tbody: HTMLElement): DiffSelection | null {
 
 // ── Floating toolbar (a single shared instance) ─────────────────────────────
 interface ToolbarOpts {
-  onComment: (sel: DiffSelection) => void;
+  /** Absent on a read-only diff: the toolbar offers only Ask Copilot. */
+  onComment?: (sel: DiffSelection) => void;
   onAsk: (sel: DiffSelection) => void;
 }
 let toolbar: HTMLElement | null = null;
@@ -98,7 +99,7 @@ function ensureToolbar(): HTMLElement {
   tb.querySelector(".sel-comment")!.addEventListener("click", () => {
     const c = current;
     hideToolbar();
-    if (c) c.opts.onComment(c.sel);
+    if (c) c.opts.onComment?.(c.sel);
   });
   document.body.appendChild(tb);
   toolbar = tb;
@@ -206,6 +207,11 @@ export function installSelectionToolbar(tbody: HTMLElement, opts: ToolbarOpts): 
       if (!rect) return hideToolbar();
       current = { sel, opts };
       trackedTbody = tbody;
+      const comment = ensureToolbar().querySelector<HTMLElement>(".sel-comment")!;
+      if (comment.hidden !== !opts.onComment) {
+        comment.hidden = !opts.onComment;
+        tbW = 0; // re-measure: the toolbar changed width
+      }
       positionToolbar(rect);
       startTracking();
     }, 0);

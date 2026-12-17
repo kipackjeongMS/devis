@@ -9,6 +9,7 @@ import { renderMarkdown } from "./markdown.js";
 import { renderMermaid } from "./mermaid.js";
 import { renderThread } from "./threads.js";
 import { renderFile } from "./diff.js";
+import { mountCommitPicker, type CommitView } from "./commitPicker.js";
 import { refreshReviewPanel } from "./reviewPanel.js";
 import { mountSeverityLights, refreshSeverityLights, unmountSeverityLights } from "./severityLights.js";
 import { sendPrToCopilot } from "./bridge.js";
@@ -83,20 +84,21 @@ function syncPrSummary(pr: PR, detail: Detail): void {
 }
 
 // Render a fully-loaded PR into the reading pane.
-function buildDetail(container: HTMLElement, pr: PR, detail: Detail): void {
+function buildDetail(container: HTMLElement, pr: PR, detail: Detail, keepCommit = ""): void {
   syncPrSummary(pr, detail);
   closePrActionMenu();
   state.current = { pr, detail };
   container.innerHTML = "";
+  let pickedCommit = (): string => "";
 
-  // Re-fetch and re-render in place, keeping the pane's scroll position.
+  // Re-fetch and re-render in place, keeping the pane's scroll position and the picked commit.
   const reload = async (): Promise<void> => {
     const panel = container.closest<HTMLElement>(".pane-scroll");
     const scrollTop = panel?.scrollTop || 0;
     const next = await fetchDetail(pr, true);
     if (!container.isConnected) return;
     stopReviewPoll();
-    buildDetail(container, pr, next);
+    buildDetail(container, pr, next, pickedCommit());
     window.dispatchEvent(new CustomEvent("ado-pr-updated"));
     requestAnimationFrame(() => {
       if (panel) panel.scrollTop = scrollTop;
@@ -253,17 +255,44 @@ function buildDetail(container: HTMLElement, pr: PR, detail: Detail): void {
     sections.push({ label: "Discussion", count: general.length, target: section });
   }
 
-  // Files
+  // Files: the whole branch, or one commit's own changes from the commit picker.
   const files = paneSection("Changed files", detail.files.length);
+  const countEl = files.querySelector<HTMLElement>(".section-count")!;
+  const fileList = el(`<div class="file-list"></div>`);
   const threadsByFile = new Map<string, Thread[]>();
   for (const t of detail.threads) {
     if (!t.filePath) continue;
     if (!threadsByFile.has(t.filePath)) threadsByFile.set(t.filePath, []);
     threadsByFile.get(t.filePath)!.push(t);
   }
-  for (const f of detail.files) {
-    files.appendChild(renderFile(pr, detail, f, threadsByFile.get(f.path) || []));
-  }
+  const showFiles = (view: CommitView): void => {
+    fileList.replaceChildren();
+    fileList.setAttribute("aria-busy", String(view.kind === "loading"));
+    if (view.kind === "all") {
+      countEl.textContent = String(detail.files.length);
+      for (const f of detail.files) fileList.appendChild(renderFile(pr, detail, f, threadsByFile.get(f.path) || []));
+    } else if (view.kind === "loading") {
+      fileList.appendChild(el(`<div class="diff-note"><span class="spinner"></span> Loading the commit's changes…</div>`));
+    } else if (view.kind === "error") {
+      const note = el(
+        `<div class="diff-note cp-error"><span>Couldn't load this commit's changes: ${esc(view.message)}</span>
+           <button type="button" class="btn sm">Try again</button></div>`
+      );
+      note.querySelector("button")!.addEventListener("click", view.retry);
+      fileList.appendChild(note);
+    } else {
+      const { commit, files: changed } = view.changes;
+      countEl.textContent = String(changed.length);
+      if (!changed.length) fileList.appendChild(el(`<div class="diff-note">This commit changes no files.</div>`));
+      for (const f of changed) {
+        fileList.appendChild(renderFile(pr, detail, f, [], { commit: commit.id, src: commit.id, base: commit.parent || "" }));
+      }
+    }
+  };
+  const picker = mountCommitPicker(pr, { initial: keepCommit, show: showFiles });
+  pickedCommit = picker.selected;
+  showFiles({ kind: "all" });
+  files.append(picker.root, fileList);
   container.appendChild(files);
   sections.push({ label: "Files", count: detail.files.length, target: files });
 

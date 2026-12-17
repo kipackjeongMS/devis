@@ -59,6 +59,23 @@ export interface FileChange {
   _diff?: Diff;
 }
 
+/** One commit on a PR's branch (GET /api/pr-commits), newest first. */
+export interface PrCommit {
+  id: string;
+  /** The list's copy can be cut short (`truncated`); /api/pr-commit has it whole. */
+  message: string;
+  truncated: boolean;
+  author: string;
+  email?: string;
+  date?: string;
+}
+
+/** One commit's own changes (GET /api/pr-commit): diff `files` from `commit.parent` to `commit.id`. */
+export interface PrCommitChanges {
+  commit: PrCommit & { parent?: string };
+  files: FileChange[];
+}
+
 /** A single comment inside a thread. */
 export interface Comment {
   id: number;

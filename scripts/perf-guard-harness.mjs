@@ -25,7 +25,7 @@ const allowed = new Set([
   ".detail-head",
   ".ask-overlay",
   ".ask-dialog",
-  ".sl-pop, .pr-comments-pop, .detail-menu, .sel-toolbar, .inbox-flyout, .toast",
+  ".sl-pop, .pr-comments-pop, .detail-menu, .cp-pop, .sel-toolbar, .inbox-flyout, .toast",
   ".chain-zoom",
 ]);
 for (const selector of blurred) {

@@ -38,10 +38,28 @@ export function chgClass(t: string | undefined): [string, string] {
   return ["chg-edit", "edit"];
 }
 
-export function renderFile(pr: PR, detail: Detail, file: FileChange, threads: Thread[]): HTMLElement {
+/** One commit's own changes: diff `src` against `base` (its parent), read-only. */
+export interface CommitDiffView {
+  commit: string;
+  src: string;
+  base: string;
+}
+
+export function renderFile(
+  pr: PR,
+  detail: Detail,
+  file: FileChange,
+  threads: Thread[],
+  view?: CommitDiffView
+): HTMLElement {
   const [cls, label] = chgClass(file.changeType);
   const box = el<RevealableFile>(`<div class="file"></div>`);
   box.dataset.path = file.path; // lookup key for revealFinding()
+  if (view) box.dataset.commit = view.commit;
+  // Comments and findings anchor to the whole PR's lines, so a commit's diff shows neither.
+  const stagedFor = (path: string): Finding[] => (view ? [] : stagedForFile(pr, path));
+  const src = view ? view.src : detail.commits.source || "";
+  const base = view ? view.base : detail.commits.base || "";
   const slash = file.path.lastIndexOf("/");
   const name = file.path.slice(slash + 1);
   const dir = slash > 0 ? file.path.slice(0, slash).replace(/^\/+/, "") : "";
@@ -78,12 +96,12 @@ export function renderFile(pr: PR, detail: Detail, file: FileChange, threads: Th
       const diff = await getJSON(
         `/api/diff?org=${encodeURIComponent(pr.org)}&project=${encodeURIComponent(pr.project)}` +
           `&repoId=${encodeURIComponent(pr.repoId)}&path=${encodeURIComponent(file.path)}` +
-          `&src=${detail.commits.source || ""}&base=${detail.commits.base || ""}` +
+          `&src=${encodeURIComponent(src)}&base=${encodeURIComponent(base)}` +
           `&changeType=${encodeURIComponent(file.changeType)}`
       );
       body.innerHTML = "";
       file._diff = diff; // cache for bridge
-      const staged = stagedForFile(pr, file.path);
+      const staged = stagedFor(file.path);
       if (staged.length && !head.querySelector(".file-ai-dot")) syncAiDot(staged.length);
       for (const f of staged) renderedStaged.add(String(f.id));
       // File-level threads (no line) render above the diff; line threads render inline.
@@ -93,7 +111,7 @@ export function renderFile(pr: PR, detail: Detail, file: FileChange, threads: Th
       const stagedLine = staged.filter((f) => f.line != null);
       for (const t of fileLevel) body.appendChild(renderThread(pr, t));
       for (const f of stagedFile) body.appendChild(renderStagedFinding(pr, file, f));
-      diffWrap = renderDiff(pr, detail, file, diff, lineThreads, stagedLine);
+      diffWrap = renderDiff(pr, detail, file, diff, lineThreads, stagedLine, !!view);
       body.appendChild(diffWrap);
     } catch (e: any) {
       body.innerHTML = '<div class="diff-note">Could not load diff: ' + esc(e.message) + "</div>";
@@ -120,7 +138,7 @@ export function renderFile(pr: PR, detail: Detail, file: FileChange, threads: Th
   // Add findings staged after this diff loaded. Unloaded files pick them up on load.
   box._refreshStaged = () => {
     if (!diffWrap?.isConnected) return;
-    const staged = stagedForFile(pr, file.path);
+    const staged = stagedFor(file.path);
     const added = staged.filter((f) => !renderedStaged.has(String(f.id)));
     for (const f of added) {
       renderedStaged.add(String(f.id));
@@ -141,7 +159,8 @@ export function renderDiff(
   file: FileChange,
   diff: Diff,
   lineThreads?: Thread[],
-  stagedLine?: Finding[]
+  stagedLine?: Finding[],
+  readOnly = false
 ): StagedHost {
   lineThreads = lineThreads || [];
   stagedLine = stagedLine || [];
@@ -280,11 +299,14 @@ export function renderDiff(
   });
 
   // Highlight text in the diff to reveal an Ask Copilot / comment toolbar.
+  // A read-only diff (one commit's changes) can be asked about, not commented on.
   installSelectionToolbar(tbody, {
-    onComment: (s) => {
-      window.getSelection()?.removeAllRanges();
-      openComposer(s.anchor.side, s.anchor.startLine, s.anchor.endLine);
-    },
+    onComment: readOnly
+      ? undefined
+      : (s) => {
+          window.getSelection()?.removeAllRanges();
+          openComposer(s.anchor.side, s.anchor.startLine, s.anchor.endLine);
+        },
     onAsk: (s) => {
       window.getSelection()?.removeAllRanges();
       openAskModal(pr, file, s);
