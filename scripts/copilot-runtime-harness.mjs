@@ -78,6 +78,45 @@ try {
     assert.deepEqual(await rt.resumeCommand(id), { command: copilot, args: ["--resume", id] });
     assert.deepEqual(rt.reviewMcpServers("msazure", "P"), {}, "no Agency, no Agency MCP servers");
 
+    // ---- Agency refuses an MCP server name in the user's config: say what to rename, and run without it ----
+    const refused = [
+        "🔌 Loaded 1 MCP server(s) from C:\\home\\.copilot/mcp-config.json",
+        "Error: MCP server 'microsoft.docs.mcp' in C:\\home\\.copilot/mcp-config.json contains invalid characters: '..'. Only alphanumeric characters, underscores, and hyphens are allowed. Consider renaming to 'microsoft-docs-mcp'.",
+    ].join("\n");
+    const disposed = `Pending response rejected since connection got disposed\n${refused}`;
+    assert.deepEqual(rt.agencyMcpNameError(disposed), { server: "microsoft.docs.mcp", file: "C:\\home\\.copilot/mcp-config.json", rename: "microsoft-docs-mcp" });
+    assert.equal(rt.agencyMcpNameError("Pending response rejected since connection got disposed"), null);
+    const viaAgency = { via: "agency", command: agency, args: ["copilot"], builtIn: true, warning: null };
+    const fell = rt.agencyFallback(viaAgency, disposed, "C:\\devis\\copilot-runtime.exe");
+    assert.deepEqual([fell.runtime.via, fell.runtime.command, fell.runtime.args, fell.runtime.builtIn], ["bundled", "C:\\devis\\copilot-runtime.exe", [], true]);
+    assert.equal(fell.runtime.warning, fell.runtime.agencyError);
+    assert.match(fell.runtime.warning, /^Agency won't start: rename MCP server 'microsoft\.docs\.mcp' to 'microsoft-docs-mcp' in .+mcp-config\.json, then restart Devis\. Agency allows only .+ Until then Copilot runs on the runtime built into Devis, without Agency's MCP servers and plugins\.$/);
+    const stuck = rt.agencyFallback(viaAgency, disposed, null);
+    assert.equal(stuck.runtime, null, "no built-in runtime to fall back to");
+    assert.match(stuck.error.message, /^Agency won't start: rename MCP server 'microsoft\.docs\.mcp' to 'microsoft-docs-mcp' in .+, then restart Devis\. Agency allows only letters, digits, _ and - in these names\.$/);
+    for (const other of ["Pending response rejected since connection got disposed", "Not authenticated", "CLI server exited with code 1\nstderr: boom"]) {
+        assert.equal(rt.agencyFallback(viaAgency, other, "C:\\devis\\copilot-runtime.exe"), null, `no fallback on: ${other}`);
+    }
+    assert.equal(rt.agencyFallback({ ...viaAgency, via: "bundled" }, disposed, "C:\\devis\\copilot-runtime.exe"), null, "only Agency's failures");
+
+    // ... from a real start: an Agency that prints that and exits, with no built-in runtime here.
+    process.env.ADO_PR_OPS_NO_SHARED_PLAYWRIGHT = "1";
+    const fakeAgency = (name, stderr) => {
+        const file = join(root, name);
+        writeFileSync(file, `process.stderr.write(${JSON.stringify(stderr)}); process.exit(1);\n`);
+        return file;
+    };
+    process.env.ADO_PR_OPS_AGENCY_PATH = fakeAgency("agency-refuses.js", refused);
+    rt = await load();
+    await assert.rejects(rt.getCopilotClient(), /^Error: Agency won't start: rename MCP server 'microsoft\.docs\.mcp' to 'microsoft-docs-mcp'/, "not a generic disconnect");
+    await assert.rejects(rt.activeCopilotRuntime(), /Agency won't start/, "the banner and Setup say why");
+    // Any other failure is left as it was.
+    process.env.ADO_PR_OPS_AGENCY_PATH = fakeAgency("agency-fails.js", "Error: something else\n");
+    rt = await load();
+    await assert.rejects(rt.getCopilotClient(), (error) => !/Agency won't start/.test(error.message));
+    assert.equal((await rt.activeCopilotRuntime()).via, "agency");
+    delete process.env.ADO_PR_OPS_NO_SHARED_PLAYWRIGHT;
+
     // ---- every MCP server on in every session, and callable ----
     const options = rt.prSessionOptions("msazure", "P");
     assert.equal("disabledMcpServers" in options, false, "no MCP server is turned off");

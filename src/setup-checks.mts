@@ -34,6 +34,8 @@ export interface CopilotProbe {
     canSignIn: boolean;
     /** The oldest Copilot Devis works with, when this one is older; else null. */
     needsVersion?: string | null;
+    /** Set when Agency wouldn't start on the user's config, so Copilot runs without it: why, and the fix. */
+    agencyError?: string | null;
 }
 
 export interface GitHubProbe {
@@ -104,23 +106,30 @@ async function copilotCheck(probes: SetupProbes, ms: number): Promise<SetupCheck
     const row = { id: "copilot", label: "GitHub Copilot" } as const;
     try {
         const c = await within(probes.copilot(), ms);
-        const base = runtimeLine(c);
-        if (c.needsVersion) {
-            return {
-                ...row,
-                status: "warn",
-                detail: `${base}, older than the ${c.needsVersion} ${APP_NAME} needs, so the Lead, reviews and summaries fail. Run \`copilot update\` in a terminal, then restart ${APP_NAME}.`,
-            };
-        }
-        if (!c.signedIn) {
-            if (c.canSignIn) return { ...row, status: "warn", detail: `${base}. Not signed in to GitHub, so reviews and the Lead wait.`, action: { id: "copilot-signin", label: "Sign in" } };
-            return { ...row, status: "warn", detail: `${base}. Not signed in to GitHub, so reviews and the Lead wait. Install Agency to sign in, or run \`copilot login\`, then check again.` };
-        }
-        return { ...row, status: "ok", detail: [base, c.login].filter(Boolean).join(" · ") };
+        const check = copilotRow(c);
+        if (!c.agencyError) return check;
+        return { ...check, status: check.status === "ok" ? "warn" : check.status, detail: `${check.detail}. ${c.agencyError}` };
     } catch (error) {
         if (error instanceof TimedOut) return { ...row, status: "warn", detail: `Copilot didn't answer in ${Math.round(ms / 1000)} s. Check again in a minute.` };
         return { ...row, status: "missing", detail: `Copilot didn't start, so reviews and the Lead wait: ${firstLine(error)}` };
     }
+}
+
+function copilotRow(c: CopilotProbe): SetupCheck {
+    const row = { id: "copilot", label: "GitHub Copilot" } as const;
+    const base = runtimeLine(c);
+    if (c.needsVersion) {
+        return {
+            ...row,
+            status: "warn",
+            detail: `${base}, older than the ${c.needsVersion} ${APP_NAME} needs, so the Lead, reviews and summaries fail. Run \`copilot update\` in a terminal, then restart ${APP_NAME}.`,
+        };
+    }
+    if (!c.signedIn) {
+        if (c.canSignIn) return { ...row, status: "warn", detail: `${base}. Not signed in to GitHub, so reviews and the Lead wait.`, action: { id: "copilot-signin", label: "Sign in" } };
+        return { ...row, status: "warn", detail: `${base}. Not signed in to GitHub, so reviews and the Lead wait. Install Agency to sign in, or run \`copilot login\`, then check again.` };
+    }
+    return { ...row, status: "ok", detail: [base, c.login].filter(Boolean).join(" · ") };
 }
 
 async function azureCheck(probes: SetupProbes, ms: number): Promise<SetupCheck> {
@@ -242,11 +251,12 @@ export async function machineProbes(): Promise<SetupProbes> {
     ]);
     return {
         copilot: async () => {
-            const { via, builtIn } = await resolveCopilotRuntime();
             const [status, auth] = await withCopilotClient((client) => Promise.all([client.getStatus(), client.getAuthStatus()]));
+            // Read after the start: Agency may have refused the user's config, and Copilot fell back.
+            const { via, builtIn, agencyError } = await resolveCopilotRuntime();
             const canSignIn = !!agencyExePath() || !!(await resolveCopilotCliPath().catch(() => null));
             const needsVersion = olderThan(status.version, MIN_COPILOT_VERSION) ? MIN_COPILOT_VERSION : null;
-            return { via, builtIn, version: status.version, signedIn: auth.isAuthenticated, login: auth.login ?? null, canSignIn, needsVersion };
+            return { via, builtIn, version: status.version, signedIn: auth.isAuthenticated, login: auth.login ?? null, canSignIn, needsVersion, agencyError: agencyError ?? null };
         },
         azureCli: () => tools.findAzureCli().command,
         adoToken: () => getAzToken(ADO_RESOURCE),

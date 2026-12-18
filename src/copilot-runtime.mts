@@ -7,7 +7,9 @@
 // whatever `copilot` it finds, so Devis points it (AGENCY_COPILOT_PATH) at the Copilot
 // runtime that ships inside Devis (the SDK's platform package), the version this SDK
 // is built for. Without Agency it runs that runtime directly, and only when that's
-// missing too, the `copilot` CLI on PATH; either way it says so.
+// missing too, the `copilot` CLI on PATH; either way it says so. When Agency refuses to start on
+// an MCP server name in the user's config (one the runtime itself takes), it runs that runtime
+// directly too, and says what to rename (agencyFallback).
 //
 // To keep the machine responsive, the runtime and every MCP server under it run at
 // below-normal CPU priority (runtime-priority.mts), and sessions share one
@@ -90,6 +92,8 @@ export interface CopilotRuntime {
     builtIn: boolean;
     /** Set when Copilot runs without Agency: what's missing, for the user to see. */
     warning: string | null;
+    /** Set when Agency is installed but wouldn't start, so Copilot runs without it: why, and the fix. */
+    agencyError?: string;
 }
 
 /**
@@ -175,6 +179,62 @@ export function resolveCopilotRuntime(): Promise<CopilotRuntime> {
     return runtimePromise;
 }
 
+/** The runtime the shared client runs on: once a starting client settles, the one it fell back to, if any. */
+export async function activeCopilotRuntime(): Promise<CopilotRuntime> {
+    if (clientPromise) await clientPromise.catch(() => undefined);
+    return resolveCopilotRuntime();
+}
+
+/** An MCP server name in the user's config that Agency refuses at startup (it allows only letters, digits, _ and -). */
+export interface AgencyMcpNameError {
+    server: string;
+    file: string;
+    rename: string | null;
+}
+
+/** Agency's startup error for such a name, from its output: `Error: MCP server 'a.b' in <file> contains invalid characters ...`. */
+export function agencyMcpNameError(output: string): AgencyMcpNameError | null {
+    const line = /MCP server '([^']+)' in (.+?) contains invalid characters.*$/m.exec(output);
+    if (!line) return null;
+    const rename = /Consider renaming to '([^']+)'/.exec(line[0])?.[1] ?? null;
+    return { server: line[1]!, file: line[2]!.trim(), rename };
+}
+
+/**
+ * After Agency failed to start: for an MCP server name Agency refuses (the runtime itself takes it),
+ * what to tell the user, and the runtime built into Devis to run on until it's renamed. Null for any
+ * other failure, which stays as it was.
+ */
+export function agencyFallback(runtime: CopilotRuntime, output: string, bundled = bundledRuntimePath()): { error: Error; runtime: CopilotRuntime | null } | null {
+    if (runtime.via !== "agency") return null;
+    const bad = agencyMcpNameError(output);
+    if (!bad) return null;
+    const fix = `Agency won't start: rename MCP server '${bad.server}'${bad.rename ? ` to '${bad.rename}'` : ""} in ${bad.file}, then restart ${APP_NAME}. Agency allows only letters, digits, _ and - in these names.`;
+    if (!bundled) return { error: new Error(fix), runtime: null };
+    const agencyError = `${fix} Until then Copilot runs on the runtime built into ${APP_NAME}, without Agency's MCP servers and plugins.`;
+    return { error: new Error(fix), runtime: { via: "bundled", command: bundled, args: [], builtIn: true, warning: agencyError, agencyError } };
+}
+
+/**
+ * What the runtime printed to stderr, kept past a failed start: the SDK keeps it only in a private
+ * field, which it clears as it cleans up, before the start rejects (often with just "connection got disposed").
+ */
+const runtimeStderr = new WeakMap<CopilotClient, string>();
+
+function keepStderr(client: CopilotClient): void {
+    let buffer = "";
+    Object.defineProperty(client, "stderrBuffer", {
+        configurable: true,
+        get: () => buffer,
+        set: (next: string) => {
+            buffer = next;
+            if (next) runtimeStderr.set(client, next);
+        },
+    });
+}
+
+const startupOutput = (client: CopilotClient, error: unknown): string => `${(error as Error)?.message ?? ""}\n${runtimeStderr.get(client) ?? ""}`;
+
 /**
  * The command line that reopens a session in an interactive CLI, through Agency when it's there.
  * The built-in runtime has no terminal of its own, so then it takes the `copilot` CLI on PATH,
@@ -194,25 +254,44 @@ const RUNTIME_LABEL: Record<CopilotRuntime["via"], string> = {
     copilot: "the plain Copilot CLI",
 };
 
+function newClient(runtime: CopilotRuntime): CopilotClient {
+    // `env` replaces the inherited environment, so it carries all of it, less the app's own
+    // settings (a worker's shell must not run harnesses on the app's data), plus the additions.
+    const env = { ...outsideEnv(), ...runtime.env };
+    const client = new CopilotClient({
+        connection: RuntimeConnection.forStdio({ path: runtime.command, args: runtime.args, env }),
+        // Agency gives the runtime access to the folder it starts in: start it in the empty one.
+        workingDirectory: sessionWorkingDirectory(),
+    });
+    keepStderr(client);
+    // Every session, made or resumed anywhere in the app, finds its MCP tools by search.
+    const create = client.createSession.bind(client);
+    const resume = client.resumeSession.bind(client);
+    client.createSession = (config) => create(withToolSearch(config));
+    client.resumeSession = (sessionId, config) => resume(sessionId, withToolSearch(config));
+    return client;
+}
+
 export function getCopilotClient(): Promise<CopilotClient> {
     if (!clientPromise) {
         clientPromise = (async () => {
-            const runtime = await resolveCopilotRuntime();
-            // `env` replaces the inherited environment, so it carries all of it, less the app's own
-            // settings (a worker's shell must not run harnesses on the app's data), plus the additions.
-            const env = { ...outsideEnv(), ...runtime.env };
-            const client = new CopilotClient({
-                connection: RuntimeConnection.forStdio({ path: runtime.command, args: runtime.args, env }),
-                // Agency gives the runtime access to the folder it starts in: start it in the empty one.
-                workingDirectory: sessionWorkingDirectory(),
-            });
-            // Every session, made or resumed anywhere in the app, finds its MCP tools by search.
-            const create = client.createSession.bind(client);
-            const resume = client.resumeSession.bind(client);
-            client.createSession = (config) => create(withToolSearch(config));
-            client.resumeSession = (sessionId, config) => resume(sessionId, withToolSearch(config));
+            let runtime = await resolveCopilotRuntime();
+            let client = newClient(runtime);
             startSharedPlaywright(sessionWorkingDirectory());
-            await client.start();
+            try {
+                await client.start();
+            } catch (error) {
+                const fallback = runtime.via === "agency" ? agencyFallback(runtime, startupOutput(client, error)) : null;
+                if (!fallback) throw error;
+                // Until Devis restarts: the user's config has to change first.
+                runtimePromise = fallback.runtime ? Promise.resolve(fallback.runtime) : Promise.reject(fallback.error);
+                runtimePromise.catch(() => undefined);
+                if (!fallback.runtime) throw fallback.error;
+                runtime = fallback.runtime;
+                console.warn(`[copilot] ${runtime.warning}`);
+                client = newClient(runtime);
+                await client.start();
+            }
             runningVersion = await client
                 .getStatus()
                 .then((s) => s.version || null)
